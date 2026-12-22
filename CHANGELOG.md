@@ -7,6 +7,7 @@ project had a repository.
 
 - New character: **Loki**. Hold up an open hand and turn it around, and green light passes through you.
 - New character: **Thor**. Hold up an open hand and make a fist, and the Bifrost takes you.
+  It lasts as long as its sound, also if you use your own.
 - Gestures can be turned off in Settings. Discord then just gets your webcam.
 - New window with buttons instead of number keys. The everyday ones are on the main page, and the rest
   are in Settings.

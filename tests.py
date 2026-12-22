@@ -791,6 +791,20 @@ class Leaving(unittest.TestCase):
             config = app.load_config(standard, old)
         self.assertEqual((config["sound_volume"], config["illusion_seconds"]), (0.3, 1.7))
 
+    def test_the_bifrost_follows_its_sound(self):
+        from characters import Thor
+        for quiet, loud, fading in ((0.45, 2.9, 1.1), (0, 2.4, 0.6), (0.3, 0.6, 0.2), (0, 6, 0)):
+            volume = np.concatenate([np.full(round(20 * quiet), 0.1), np.full(round(20 * loud), 0.5),
+                                     np.linspace(0.3, 0, round(20 * fading))])
+            length = quiet + loud + fading
+            pause, seconds = Thor.fit(volume, length)
+            self.assertAlmostEqual(pause + Bifrost.SLAM * seconds, quiet, delta=0.4)  # lands
+            self.assertLessEqual(pause + Bifrost.GONE * seconds, quiet + loud + 0.41)  # the flash
+            self.assertLess(pause + seconds, length + 1)
+        pause, seconds = Thor.fit(np.array([0.1] * 9 + [0.5] * 58 + [0.1] * 30), 4.85)
+        self.assertAlmostEqual(pause + Bifrost.SLAM * seconds, 0.45, delta=0.03)
+        self.assertAlmostEqual(pause + Bifrost.GONE * seconds, 3.35, delta=0.1)
+
     def test_every_character_has_working_sounds(self):
         from characters import CHARACTERS
         import app

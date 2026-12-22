@@ -160,6 +160,7 @@ front, because Windows doesn't let MSeeYou press keys there.
 - To use your own sound, save it in `C:\Users\<you>\.mseeyou` as `snap.mp3` for Thanos, `loki.mp3`
   for Loki or `thor.mp3` for Thor. WAV and M4A work too. The first 6 seconds are used. Then quit MSeeYou and
   open it again.
+- Thor's beam lasts as long as his sound does, and lands when it gets loud.
 - Your voice breaks up and dies away in the call. Windows has one level per microphone, so this
   turns it down for every program for a few seconds, then puts it back. If MSeeYou is cut off in
   the middle, the level is put back the next time it starts.

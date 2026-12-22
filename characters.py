@@ -4,6 +4,8 @@ To add one, write a class like these and put it in CHARACTERS.
 """
 from pathlib import Path
 
+import numpy as np
+
 import sound
 from effect import Bifrost, Dust, Illusion
 from hands import CatchDetector, FlipDetector
@@ -71,7 +73,8 @@ class Thor:
     farewell = "Heimdall, open the Bifrost!"
 
     def __init__(self, config):
-        self.pause, self.seconds = 0.1, config["bifrost_seconds"]
+        self.pause, self.seconds = 0.1, config["bifrost_seconds"] or 2.4
+        self.fitted = not config["bifrost_seconds"]
         self.detector = CatchDetector()
 
     def reset(self):
@@ -82,8 +85,22 @@ class Thor:
 
     def sounds(self, yours):
         beam = sound.yours(yours, "thor")
-        beam = 0.8 * (sound.load(SOUNDS / "thor.mp3") if beam is None else beam)
+        beam = sound.load(SOUNDS / "thor.mp3") if beam is None else beam
+        level = sound.levels(beam)
+        if self.fitted:
+            self.pause, self.seconds = self.fit(level, len(beam) / sound.RATE)
+        beam = beam * min(0.8, 0.25 / level.max())  # a long roar is louder than a short snap
         return {1: beam, -1: beam}
+
+    @staticmethod
+    def fit(level, length):
+        """When to start the effect and how long it takes, so that the beam lands when the sound
+        first gets loud, and you're gone when it stops being loud."""
+        loud = np.nonzero(level > 0.7 * level.max())[0] * sound.STEP
+        lands, ends = loud[0], loud[-1] + sound.STEP
+        seconds = (ends - lands) / (Bifrost.GONE - Bifrost.SLAM)
+        seconds = float(np.clip(min(seconds, length + 0.3 - lands), 1.5, 6))
+        return max(0.0, float(lands) - Bifrost.SLAM * seconds), seconds
 
     def effect(self, room, person, side):
         return Bifrost(room, person, side, self.seconds)

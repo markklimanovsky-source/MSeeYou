@@ -6,6 +6,7 @@ import logging
 import numpy as np
 
 RATE = 48000
+STEP = 0.05  # seconds, for measuring loudness
 TAIL = 0.3  # seconds the whoosh lasts after the body has gone
 LOUDNESS = 0.06  # of the whoosh at its peak, well below the snap
 log = logging.getLogger("mseeyou")
@@ -86,6 +87,13 @@ def load(path, longest=6.0):
     fade = min(len(samples), RATE // 2)
     samples[-fade:] *= np.linspace(1, 0, fade)[:, None]
     return samples.astype(np.float32)
+
+
+def levels(samples):
+    """How loud it is in each STEP."""
+    size = int(RATE * STEP)
+    whole = samples[:max(1, len(samples) // size) * size].mean(axis=1)
+    return np.sqrt((whole.reshape(-1, min(size, len(whole))) ** 2).mean(axis=1))
 
 
 def yours(folder, name):
