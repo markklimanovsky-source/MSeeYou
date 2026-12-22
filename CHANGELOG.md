@@ -6,8 +6,14 @@ project had a repository.
 ## Unreleased
 
 - New character: **Loki**. Hold up an open hand and turn it around, and green light passes through you.
-- Key 6 switches between characters, and the choice is remembered.
-- Key 7 adds MSeeYou to the Start menu, or takes it out. The app also has its own icon.
+- New window with buttons instead of number keys. The everyday ones are on the main page, and the rest
+  are in Settings.
+- Press Ctrl+Shift+Alt+M to show the window while it's hidden. You can choose other keys in Settings.
+- With "Start with Discord" on, closing the window now always hides it. Quit is in Settings.
+- Switch between characters in the window. The choice is remembered.
+- MSeeYou can add itself to the Start menu, and has its own icon.
+- "Try the effect" starts the webcam by itself, so you only click once.
+- Tapping Alt in the window can no longer freeze the picture.
 - Settings files from older versions keep working when new settings are added.
 - The README now lists what to install, what to change in Discord, and fixes for common problems.
 

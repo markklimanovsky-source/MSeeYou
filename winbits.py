@@ -137,6 +137,114 @@ def press_hotkey(text):
             time.sleep(0.01)
 
 
+# ---------------------------------------------- the key that shows the window
+
+_MODIFIERS = {"ctrl": (2, 0x11), "shift": (4, 0x10), "alt": (1, 0x12), "win": (8, 0x5B)}
+MODIFIER_CODES = {0x10, 0x11, 0x12, 0x5B, 0x5C, *range(0xA0, 0xA6)}
+u32.RegisterHotKey.argtypes = [wt.HWND, ctypes.c_int, wt.UINT, wt.UINT]
+u32.GetMessageW.argtypes = [ctypes.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT]
+u32.PeekMessageW.argtypes = [ctypes.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT, wt.UINT]
+u32.PostThreadMessageW.argtypes = [wt.DWORD, wt.UINT, wt.WPARAM, wt.LPARAM]
+u32.GetAsyncKeyState.restype = ctypes.c_short
+u32.SetForegroundWindow.argtypes = [wt.HWND]
+
+
+def held_keys():
+    """Which of Ctrl, Shift, Alt and Win are down."""
+    return [name for name, (_, code) in _MODIFIERS.items()
+            if u32.GetAsyncKeyState(code) < 0 or name == "win" and u32.GetAsyncKeyState(0x5C) < 0]
+
+
+def key_name(code):
+    """The name of a letter, digit or F-key, or None for the others."""
+    if 0x30 <= code <= 0x39 or 0x41 <= code <= 0x5A:
+        return chr(code).lower()
+    return f"f{code - 0x6F}" if 0x70 <= code <= 0x87 else None
+
+
+def spell(text):
+    """'ctrl+shift+m' -> 'Ctrl + Shift + M'"""
+    return " + ".join(part.capitalize() for part in text.split("+") if part)
+
+
+def _combination(text):
+    """(modifiers, key) in the way Windows wants them."""
+    parts = text.lower().replace(" ", "").split("+")
+    keys = [part for part in parts if part not in _MODIFIERS]
+    modifiers = sum(_MODIFIERS[part][0] for part in set(parts) - set(keys))
+    return modifiers, parse_hotkey(keys[0])[0] if len(keys) == 1 else None
+
+
+def show_key_problem(text, leave):
+    """Why this can't be the key that shows the window, or "" if it can."""
+    try:
+        modifiers, key = _combination(text)
+        if (modifiers, key) == _combination(leave):  # Discord would never get to see it
+            return f"{spell(text)} already leaves the call"
+    except ValueError as problem:
+        return str(problem)
+    if key is None:
+        return "Use one letter, number or F-key"
+    if key < 0x70 and modifiers.bit_count() < 2:  # or you couldn't type it, or copy, anywhere
+        return "Hold at least two of Ctrl, Shift and Alt, or use an F-key"
+    return ""
+
+
+class Listener(threading.Thread):
+    """Calls `pressed` whenever the combination is pressed, whichever program is in front.
+
+    It has a thread of its own because Windows tells the thread that asked, and the window would
+    throw such messages away."""
+
+    def __init__(self, text, pressed):
+        super().__init__(daemon=True)
+        self.combination, self.pressed = _combination(text), pressed
+        self.works, self.ready = False, threading.Event()
+        self.start()
+        self.ready.wait(5)
+
+    def run(self):
+        message, self.number = wt.MSG(), k32.GetCurrentThreadId()
+        u32.PeekMessageW(ctypes.byref(message), None, 0, 0, 0)  # from now on it can get messages
+        modifiers, key = self.combination
+        self.works = bool(u32.RegisterHotKey(None, 1, modifiers | 0x4000, key))  # no repeats
+        self.ready.set()
+        if self.works:
+            while u32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
+                if message.message == 0x0312:  # WM_HOTKEY
+                    self.pressed()
+            u32.UnregisterHotKey(None, 1)
+
+    def stop(self):
+        u32.PostThreadMessageW(self.number, 0x0012, 0, 0)  # WM_QUIT
+        self.join(5)
+
+
+def to_front(window):
+    u32.SetForegroundWindow(window)
+
+
+_HANDLER = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM,
+                              ctypes.c_size_t, ctypes.c_size_t)
+
+
+def block_alt_menu(window):
+    """Alt would open the menu of the title bar, and everything would wait until it's closed.
+    Keep what this returns for as long as the window exists."""
+    comctl = ctypes.WinDLL("comctl32")
+    comctl.DefSubclassProc.restype = ctypes.c_ssize_t
+    comctl.DefSubclassProc.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+    comctl.SetWindowSubclass.argtypes = [wt.HWND, _HANDLER, ctypes.c_size_t, ctypes.c_size_t]
+
+    @_HANDLER
+    def handle(window, message, w, l, *_):
+        if message == 0x0112 and w & 0xFFF0 == 0xF100:  # WM_SYSCOMMAND, SC_KEYMENU
+            return 0
+        return comctl.DefSubclassProc(window, message, w, l)
+    comctl.SetWindowSubclass(window, handle, 1, 0)
+    return handle
+
+
 # ------------------------------------------------------- is Discord watching?
 
 class _PROCESSENTRY32W(ctypes.Structure):
@@ -285,12 +393,16 @@ class DiscordWatcher(threading.Thread):
 # ------------------------------------------------- running in the background
 
 PACKED = getattr(sys, "frozen", False)  # running as MSeeYou.exe
-TURNED_OFF, ALREADY_OPEN = 3, 4  # exit codes that background.py understands
+ALREADY_OPEN = 4  # exit code
+OFF = "MSeeYouOff"  # the signal that background.py waits for
 _RUN, _RUN_NAME = r"Software\Microsoft\Windows\CurrentVersion\Run", "MSeeYou"
 
 k32.CreateEventW.restype = wt.HANDLE
 k32.CreateEventW.argtypes = [ctypes.c_void_p, wt.BOOL, wt.BOOL, wt.LPCWSTR]
+k32.OpenEventW.restype = wt.HANDLE
+k32.OpenEventW.argtypes = [wt.DWORD, wt.BOOL, wt.LPCWSTR]
 k32.SetEvent.argtypes = [wt.HANDLE]
+k32.CloseHandle.argtypes = [wt.HANDLE]
 k32.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
 
 
@@ -303,6 +415,7 @@ class Instance:
         self.first = ctypes.get_last_error() != 183  # 183: it already existed
 
     def ask_to_show(self):
+        u32.AllowSetForegroundWindow(-1)  # let the first copy come to the front
         k32.SetEvent(self.signal)
 
     def asked_to_show(self):
@@ -310,6 +423,22 @@ class Instance:
 
     def close(self):
         k32.CloseHandle(self.signal)
+
+
+def is_open(name="MSeeYou"):
+    """Whether a copy with this name is running."""
+    handle = k32.OpenEventW(0x100000, False, "Local\\" + name)
+    if handle:
+        k32.CloseHandle(handle)
+    return bool(handle)
+
+
+def stay_off():
+    """Tell background.py, if it's running, not to start MSeeYou until Discord is restarted."""
+    handle = k32.OpenEventW(0x0002, False, "Local\\" + OFF)
+    if handle:
+        k32.SetEvent(handle)
+        k32.CloseHandle(handle)
 
 
 def command(*options):

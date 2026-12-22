@@ -1,5 +1,5 @@
 """Waits quietly for Discord. While Discord is open MSeeYou runs without a window; when Discord
-closes, so does MSeeYou. Windows starts this at sign-in if it's been turned on (key 4)."""
+closes, so does MSeeYou. Windows starts this at sign-in if you've turned that on in Settings."""
 import subprocess
 import time
 
@@ -10,19 +10,18 @@ def run_app():
     return subprocess.run(winbits.command("--background"), env=winbits.fresh()).returncode
 
 
-def watch(run=run_app, sleep=time.sleep):
+def watch(turned_off, run=run_app, sleep=time.sleep):
+    """`turned_off` tells whether you chose Quit since the last time it was asked."""
     while winbits.starts_with_windows():
-        if not winbits.discord_running():
-            sleep(3)
-            continue
-        result = run()
-        if result == winbits.TURNED_OFF:
+        if turned_off():
             while winbits.discord_running():  # stay off until Discord is restarted
                 sleep(3)
-        elif result != 0:
-            sleep(20)  # already open, or the camera is taken: try again in a while
+        if winbits.is_open() or not winbits.discord_running():
+            sleep(3)
+        elif run() not in (0, winbits.ALREADY_OPEN):
+            sleep(20)  # the camera is taken, for example: try again in a while
 
 
 def main():
     if winbits.Instance("MSeeYouBackground").first:
-        watch()
+        watch(winbits.Instance(winbits.OFF).asked_to_show)

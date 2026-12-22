@@ -1,0 +1,294 @@
+"""MSeeYou's window: the picture, the everyday buttons, and a page of settings."""
+import ctypes
+import logging
+import time
+import tkinter as tk
+
+import cv2
+import numpy as np
+
+import winbits
+
+BACK, PANEL, RAISED, TEXT, DIM = "#17121f", "#241c31", "#3b2e52", "#f3effa", "#a79dba"
+PURPLE, GREEN, RED = "#be96f5", "#5fd46b", "#e87878"
+SPACE, ESC, BACKSPACE = 0x20, 0x1B, 0x08
+log = logging.getLogger("mseeyou")
+
+
+def bgr(colour):
+    return tuple(int(colour[i:i + 2], 16) for i in (5, 3, 1))
+
+
+class Window:
+    """Hidden until `open`. Buttons call the app; `show` keeps what they say up to date.
+
+    Nothing here may wait for you, such as a menu or a message box: Discord's picture would freeze.
+    """
+
+    def __init__(self, app, icon=None):
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)  # sharp text on high-resolution screens
+        except OSError:
+            pass
+        self.app, self.visible, self.capturing, self.drawn = app, False, False, None
+        self.shown, self.odd, self.pressing = {}, False, ""
+        self.root = tk.Tk(className="MSeeYou")
+        self.root.withdraw()
+        self.root.title("MSeeYou")
+        self.root.configure(bg=BACK)
+        self.root.resizable(False, False)
+        self.root.report_callback_exception = lambda *error: log.error("Window", exc_info=error)
+        self.root.protocol("WM_DELETE_WINDOW", app.close)
+        self.root.bind("<KeyPress>", self._key)
+        self.root.bind("<FocusOut>", lambda event: self.capture(False))
+        if icon:
+            self.root.iconbitmap(default=str(icon))
+        self.scale = min(1.5, max(1.0, self.root.winfo_fpixels("1i") / 96))
+        self.size = self.px(640), self.px(360)
+        self.switches = {on: self._switch_picture(on) for on in (False, True)}
+        self.main, self.settings = (tk.Frame(self.root, bg=BACK) for _ in range(2))
+        for page in (self.main, self.settings):
+            page.grid(row=0, column=0, sticky="nsew")
+        self._build_main()
+        self._build_settings()
+        self.turn_to(self.main)
+        self.root.update_idletasks()
+        self.handler = winbits.block_alt_menu(self.handle)
+        dark = ctypes.c_int(1)
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(self.handle, 20, ctypes.byref(dark), 4)
+
+    # -- building
+
+    def px(self, n):
+        return round(n * self.scale)
+
+    def font(self, size, weight="normal"):
+        return "Segoe UI", -self.px(size), weight
+
+    def _button(self, parent, text, action, colour=RAISED, ink=TEXT):
+        # Not reachable with Tab: Space would press it, and Space must always mean stop
+        return tk.Button(parent, text=text, command=action, bg=colour, fg=ink, relief="flat", bd=0,
+                         activebackground=PURPLE, activeforeground=BACK, takefocus=0, cursor="hand2",
+                         font=self.font(14), padx=self.px(16), pady=self.px(8))
+
+    def _switch_picture(self, on):
+        w, h, k = self.px(42), self.px(22), 8  # drawn 8 times larger, for smooth edges
+        big = np.full((h * k, w * k, 3), bgr(PANEL), np.uint8)
+        r = h * k // 2
+        colour = bgr(GREEN if on else "#5a4f6e")
+        cv2.rectangle(big, (r, 0), (w * k - r, h * k), colour, -1)
+        for x in (r, w * k - r):
+            cv2.circle(big, (x, r), r, colour, -1)
+        cv2.circle(big, (w * k - r if on else r, r), round(r * 0.74), (255, 255, 255), -1)
+        small = cv2.resize(big, (w, h), interpolation=cv2.INTER_AREA)
+        return tk.PhotoImage(master=self.root, data=cv2.imencode(".png", small)[1].tobytes())
+
+    def _build_main(self):
+        page, gap, now = self.main, self.px(12), time.perf_counter
+        self.photo = tk.PhotoImage(master=self.root, width=self.size[0], height=self.size[1])
+        self.picture = tk.Label(page, image=self.photo, bd=0, bg=BACK)
+        self.picture.pack()
+        self.status = tk.Label(page, bg=BACK, fg=TEXT, font=self.font(15), anchor="w",
+                               justify="left", wraplength=self.size[0] - 3 * gap)
+        self.status.pack(fill="x", padx=gap, pady=(gap, 0))
+
+        self.save = self._button(page, "Save background", lambda: self.app.save_background(now()),
+                                 PURPLE, BACK)
+        self.cards = tk.Frame(page, bg=BACK)
+        self.cards.pack(fill="x", padx=gap, pady=(gap, 0))
+        self.card = {}
+        for i, (name, character) in enumerate(self.app.characters.items()):
+            card = tk.Frame(self.cards, bg=PANEL, cursor="hand2", highlightthickness=self.px(2))
+            card.grid(row=0, column=i, sticky="nsew", padx=(gap // 2 if i else 0, 0 if i else gap // 2))
+            self.cards.columnconfigure(i, weight=1, uniform="cards")
+            title = tk.Label(card, text=character.name, bg=PANEL, fg=TEXT, font=self.font(15, "bold"))
+            about = tk.Label(card, text=character.gesture, bg=PANEL, fg=DIM, font=self.font(12))
+            title.pack(anchor="w", padx=gap, pady=(self.px(6), 0))
+            about.pack(anchor="w", padx=gap, pady=(0, self.px(7)))
+            for part in (card, title, about):
+                part.bind("<Button-1>", lambda event, name=name: self.app.pick(name))
+            self.card[name] = card
+
+        self.foot = tk.Frame(page, bg=BACK)
+        self.foot.pack(side="bottom", fill="x", padx=gap, pady=gap)
+        self.everyday = tk.Frame(self.foot, bg=BACK)
+        self.practice = self._button(self.everyday, "", lambda: self.app.practice(now()))
+        self.practice.pack(side="left")
+        self._button(self.everyday, "Try the effect", lambda: self.app.try_effect(now())
+                     ).pack(side="left", padx=gap)
+        self._button(self.everyday, "Settings", lambda: self.turn_to(self.settings)
+                     ).pack(side="right")
+        self.stop = self._button(self.foot, "", lambda: self.app.stop(now()), RED, BACK)
+
+    def _build_settings(self):
+        page, gap = self.settings, self.px(12)
+        head = tk.Frame(page, bg=BACK)
+        head.pack(fill="x", padx=gap, pady=gap)
+        self._button(head, "Back", lambda: self.turn_to(self.main)).pack(side="left")
+        tk.Label(head, text="Settings", bg=BACK, fg=TEXT, font=self.font(18, "bold")
+                 ).pack(side="left", padx=gap)
+
+        def row(title, about):
+            line = tk.Frame(page, bg=PANEL)
+            line.pack(fill="x", padx=gap, pady=(0, self.px(6)))
+            words = tk.Frame(line, bg=PANEL)
+            words.pack(side="left", padx=gap, pady=self.px(8))
+            tk.Label(words, text=title, bg=PANEL, fg=TEXT, font=self.font(14)).pack(anchor="w")
+            below = tk.Label(words, text=about, bg=PANEL, fg=DIM, font=self.font(12))
+            below.pack(anchor="w")
+            return line, below
+
+        def button(line, text, action):
+            made = self._button(line, text, action)
+            made.pack(side="right", padx=gap)
+            return made
+
+        def switch(line, action):
+            made = tk.Label(line, bg=PANEL, cursor="hand2")
+            made.bind("<Button-1>", lambda event: action())
+            made.pack(side="right", padx=gap)
+            return made
+
+        line, self.background = row("Empty background", "")
+        button(line, "Save", self._save_background)
+        line, _ = row("Start with Discord", "Runs hidden while Discord is open. Closing this window hides it")
+        self.automatic = switch(line, self.app.toggle_automatic)
+        line, self.key_help = row("Key to show MSeeYou", "")
+        self.key_button = button(line, "", lambda: self.capture(not self.capturing))
+        line, _ = row("In the Start menu", "Search for MSeeYou to open it")
+        self.start_menu = switch(line, self.app.toggle_start_menu)
+        line, _ = row("Sound in the call", "Plays it only into the call, to test VB-CABLE")
+        button(line, "Test", self.app.test_call_sound)
+        line, self.quit_help = row("Quit MSeeYou", "")
+        button(line, "Quit", self.app.quit)
+        self.note = tk.Label(page, bg=BACK, fg=TEXT, font=self.font(13), anchor="w",
+                             justify="left", wraplength=self.size[0] - 3 * gap)
+        self.note.pack(fill="x", padx=gap, pady=(self.px(4), gap))
+
+    # -- what you do
+
+    def turn_to(self, page):
+        self.capture(False)
+        self.page = page
+        page.tkraise()
+
+    def _save_background(self):
+        self.turn_to(self.main)  # where you can see the countdown and yourself
+        self.app.save_background(time.perf_counter())
+
+    def _key(self, event):
+        if self.capturing:
+            self._captured(event.keycode)
+        elif event.keycode == SPACE:
+            self.app.stop(time.perf_counter())
+        elif event.keycode == ESC:
+            if self.page is self.settings:
+                self.turn_to(self.main)
+            else:
+                self.app.close()
+        return "break"
+
+    def capture(self, on):
+        """Wait for the new key combination. The old one is off meanwhile, so you can press it."""
+        if on != self.capturing:
+            self.capturing, self.pressing = on, ""
+            self.app.stop_listening() if on else self.app.listen()
+
+    def _captured(self, code):
+        held = winbits.held_keys()
+        name = winbits.key_name(code)
+        if code == ESC:
+            self.capture(False)
+        elif code == BACKSPACE:
+            self.app.set_show_key("")
+            self.capture(False)
+        elif code in winbits.MODIFIER_CODES:
+            self.pressing = winbits.spell("+".join(held)) + " + ..."
+        elif name is None:
+            self.app.say("Use a letter, a number or an F-key")
+        elif self.app.set_show_key("+".join([*held, name])):
+            self.capture(False)
+
+    # -- what you see
+
+    @property
+    def handle(self):
+        return ctypes.c_void_p(int(self.root.wm_frame(), 16))
+
+    def open(self):
+        """Show the window, in front of the others."""
+        self.refresh(time.perf_counter())
+        self.root.deiconify()
+        self.root.lift()
+        self.visible = True
+        self.root.update_idletasks()
+        winbits.to_front(self.handle)
+        self.root.focus_force()
+
+    def hide(self):
+        self.turn_to(self.main)
+        self.root.withdraw()
+        self.visible = False
+
+    def show(self, picture, now):
+        """Draw the newest picture and handle clicks. Needed while hidden too, or Windows thinks
+        that the program hangs."""
+        if self.visible:
+            self.odd = not self.odd  # the effects need the time more than this small copy does
+            if self.page is self.main and (self.odd or self.app.state != "leaving"):
+                self._draw(picture)
+            self.refresh(now)
+        self.root.update()
+
+    def _draw(self, picture):
+        if picture is None:
+            if self.drawn is None:
+                return
+            view = np.full((self.size[1], self.size[0], 3), bgr(PANEL)[::-1], np.uint8)
+        else:
+            view = cv2.flip(cv2.resize(picture, self.size, interpolation=cv2.INTER_AREA), 1)
+            view = cv2.cvtColor(view, cv2.COLOR_BGR2RGB)
+        self.drawn = None if picture is None else True
+        self.photo.configure(data=b"P6 %d %d 255 " % self.size + view.tobytes(), format="PPM")
+
+    def _set(self, part, **options):
+        """Change a part only if it's different, because that takes time."""
+        if self.shown.get(part) != options:
+            self.shown[part] = options
+            part.configure(**options)
+
+    def _place(self, part, on, **where):
+        if bool(part.winfo_manager()) != on:
+            part.pack(**where) if on else part.pack_forget()
+
+    def refresh(self, now):
+        app, gap = self.app, self.px(12)
+        self._set(self.status, text=app.status(now))
+        self._set(self.note, text=app.message if now < app.message_until else "")
+        self._place(self.save, not app.room.saved, before=self.cards, fill="x", padx=gap, pady=(gap, 0))
+        for name, card in self.card.items():
+            edge = PURPLE if name == app.choice else PANEL
+            self._set(card, highlightbackground=edge, highlightcolor=edge)
+        on = now < app.practice_until
+        self._set(self.practice, text="Practice is on" if on else "Practice",
+                  bg=GREEN if on else RAISED, fg=BACK if on else TEXT)
+        busy = app.state in ("leaving", "gone")
+        self._place(self.stop, busy, fill="x")
+        self._place(self.everyday, not busy, fill="x")
+        self._set(self.stop, text="Stop and stay in the call (Space)" if app.for_real
+                  else "Stop (Space)")
+
+        self._set(self.background, text="Saved. Do it again if the camera or the light changes"
+                  if app.room.saved else "Not saved yet, so you'll leave a smudge behind")
+        self._set(self.automatic, image=self.switches[app.automatic])
+        self._set(self.start_menu, image=self.switches[app.in_start_menu])
+        self._set(self.key_button, text=(self.pressing or "Press the keys...") if self.capturing
+                  else winbits.spell(app.show_key) or "None", bg=PURPLE if self.capturing else RAISED,
+                  fg=BACK if self.capturing else TEXT)
+        self._set(self.key_help, text="Esc cancels, Backspace removes it" if self.capturing
+                  else "Brings this window back while it's hidden")
+        self._set(self.quit_help, text="Stays off until Discord is restarted" if app.automatic
+                  else "Closing the window does the same")
+
+    def destroy(self):
+        self.root.destroy()

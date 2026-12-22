@@ -9,7 +9,7 @@ Make a character's gesture, disappear the way they would, and leave the call:
 | **Thanos** | Snap your fingers | You turn to dust |
 | **Loki** | Hold up an open hand, then turn it around | Green light passes through you. You were only an illusion |
 
-One character is active at a time. Press **6** in MSeeYou's window to switch.
+One character is active at a time. Choose it in MSeeYou's window.
 
     webcam -> MSeeYou -> OBS Virtual Camera -> Discord
 
@@ -50,14 +50,12 @@ Discord sometimes moves or renames settings, so the names may differ a little.
 
 ### 3. Set up MSeeYou
 
-Click its window first, so that it gets your key presses.
-
-1. Press **3** and step out of the picture until it says the background is saved. Leave your chair
-   where it normally is. Do it again if the camera moves or the light changes a lot.
-2. Press **6** to choose a character, then **1** for practice mode, and try the gesture a few times. Press **1** again to stop.
-3. Press **4** so that "start with Discord" says ON.
-4. Press **7** to find MSeeYou in the Start menu like any other app.
-5. Join an empty voice channel, turn your video on and make the gesture. You should disappear and leave.
+1. Press **Save background** and step out of the picture until it says the background is saved. Leave
+   your chair where it normally is. Do it again if the camera moves or the light changes a lot.
+2. Choose a character, press **Practice**, and try the gesture a few times. Press it again to stop.
+3. Open **Settings** and turn on **Start with Discord**. Turn on **In the Start menu** too, to find
+   MSeeYou like any other app.
+4. Join an empty voice channel, turn your video on and make the gesture. You should disappear and leave.
 
 ### 4. Optional: let the others hear the sounds
 
@@ -75,7 +73,8 @@ through MSeeYou, so the call still hears you when MSeeYou is closed.
    tab, tick "Listen to this device" and choose "CABLE Input" for playback.
 4. In Discord's Voice & Video settings, choose "CABLE Output" as the input device.
 5. Start Discord's mic test and speak. You should hear yourself, even with MSeeYou off.
-6. With the mic test still on, stay quiet and press 5 in MSeeYou's window. That plays the sounds only
+6. With the mic test still on, stay quiet and press **Test** next to **Sound in the call** in
+   MSeeYou's Settings. That plays the sounds only
    into the call, so if you hear them, so will the others. If you don't, turn off Noise Suppression in
    Discord. If that isn't enough, try Echo Cancellation too, but without headphones the others may
    then hear themselves.
@@ -85,26 +84,30 @@ setup program removes the cable.
 
 ## Use it
 
-With "start with Discord" on, there's nothing to open. MSeeYou starts and stops with Discord and
+With **Start with Discord** on, there's nothing to open. MSeeYou starts and stops with Discord and
 never shows a window by itself. Turn your video on, make the gesture, and you're gone.
 
-To see its window, open MSeeYou again, for example from the Start menu. Closing the window only hides it again.
+To see its window, press **Ctrl+Shift+Alt+M** or open MSeeYou from the Start menu. Closing the window
+hides it again. The keys only work while MSeeYou is running, so while Discord is open.
 
 Your webcam and microphone stay off until Discord shows your video, and gestures only count during
 that time. To have a call without them, pick your normal webcam in Discord.
 
-| Key | What it does |
+| In the window | What it does |
 |---|---|
-| 1 | Practice mode on or off. Uses the webcam without Discord, so you can play with it. If Discord video is on, the gesture still leaves the call |
-| 2 | Play the effect without snapping. Never leaves the call, but the call can see and hear it |
-| 3 | Save the empty background |
-| Space | With this window in front, stop the effect and come back. During a real snap, you stay in the call |
-| 4 | Start with Discord, on or off |
-| 5 | Play the sounds only into the call, to test VB-CABLE with Discord's mic test |
-| 6 | Switch character. Your choice is remembered |
-| 7 | Add MSeeYou to the Start menu, or take it out |
-| Esc | Hide the window. If "start with Discord" is off, quit |
-| 0 | Turn off until Discord is restarted. Only when it was started with Discord |
+| Thanos, Loki | Switch character. Your choice is remembered |
+| Practice | Uses the webcam without Discord, so you can play with it. If Discord video is on, the gesture still leaves the call |
+| Try the effect | Plays it without the gesture. Never leaves the call, but the call can see and hear it |
+| Stop, or Space | Stops the effect and brings you back. If you were leaving, you stay in the call |
+
+| In Settings | What it does |
+|---|---|
+| Empty background | Saves it again |
+| Start with Discord | Runs hidden while Discord is open. When it's off, closing the window quits MSeeYou |
+| Key to show MSeeYou | Click it and press the keys you want: an F-key, or a letter or number with at least two of Ctrl, Shift and Alt. Backspace removes it, and Esc cancels |
+| In the Start menu | Adds MSeeYou there, or takes it out |
+| Sound in the call | Plays the sounds only into the call, to test VB-CABLE with Discord's mic test |
+| Quit MSeeYou | Really closes it. With Start with Discord on, it stays off until you restart Discord |
 
 Don't run OBS's own virtual camera at the same time. Only one program can use it.
 
@@ -121,9 +124,10 @@ front, because Windows doesn't let MSeeYou press keys there.
 | No picture from the webcam | Close other programs that use the webcam, and choose OBS Virtual Camera in Discord |
 | It uses the wrong webcam | Put part of the right one's name after `camera` in [the settings](#settings) |
 | You disappear but stay in the call | Check the Disconnect from Voice Channel keybind in Discord |
-| A smudge stays behind | Press **3** to save the background again |
-| The gesture is missed | See the next section. Check with **6** that you have the right character |
-| The others can't hear the sounds | You need VB-CABLE, which is [step 4](#4-optional-let-the-others-hear-the-sounds). If you have it, press **5** during Discord's mic test |
+| A smudge stays behind | Save the background again in Settings |
+| The gesture is missed | See the next section, and check that the right character is chosen |
+| The keys don't show the window | MSeeYou only runs while Discord is open. If it does run, choose other keys in Settings |
+| The others can't hear the sounds | You need VB-CABLE, which is [step 4](#4-optional-let-the-others-hear-the-sounds). If you have it, use **Test** in Settings during Discord's mic test |
 
 ## Getting your gesture to register
 
@@ -169,7 +173,8 @@ log are kept in `C:\Users\<you>\.mseeyou`.
 - `effect.py`: the background, and the ways to disappear
 - `sound.py`, `voice.py`: the sounds, and your voice breaking up
 - `sounds`: sounds from other people, with [credits](sounds/CREDITS.md)
-- `winbits.py`: camera list, hotkey, and noticing when Discord is showing your video
+- `window.py`: the window
+- `winbits.py`: camera list, hotkeys, Start menu, and noticing when Discord is showing your video
 - `tests.py`: checks that need no webcam or Discord
 
 ## Running from the code
@@ -180,10 +185,10 @@ first time, it downloads what it needs. Settings and `snap.mp3` are then read fr
 
 To start over with a clean setup, delete the `.venv` folder and open `MSeeYou.bat` again.
 
-To remove MSeeYou, press **4** and **7** so that both say off, close it, and delete `MSeeYou.exe` and
-`C:\Users\<you>\.mseeyou`.
+To remove MSeeYou, turn off **Start with Discord** and **In the Start menu**, choose **Quit**, and
+delete `MSeeYou.exe` and `C:\Users\<you>\.mseeyou`.
 
-Turning on "start with Discord" adds MSeeYou to Windows' sign-in programs. It's listed in Task
+**Start with Discord** adds MSeeYou to Windows' sign-in programs. It's listed in Task
 Manager under Startup apps, where it may be called Python.
 
 MSeeYou also creates `%APPDATA%\obs-virtualcam.txt` if it's missing. It's OBS's own note of its

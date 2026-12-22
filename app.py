@@ -35,11 +35,12 @@ from effect import Room
 from flip import look_at
 from snap import ClickDetector, measure
 from voice import VoiceDust, put_back
+from window import Window
 
 HERE = Path(__file__).resolve().parent
 DATA = Path.home() / ".mseeyou"  # not in this folder, which may be synced or shared
 WIDTH, HEIGHT, FPS = 1280, 720, 30
-WINDOW = "MSeeYou"
+SHOW_KEY = "ctrl+shift+alt+m"  # until you choose another one
 # Your settings and sounds: beside the code, or with the other data when it's a single .exe
 YOURS = DATA if winbits.PACKED else HERE
 log = logging.getLogger("mseeyou")
@@ -188,8 +189,13 @@ class MSeeYou:
         self.effect = None
         self.for_real = False
         self.presses = 0
-        self.window = False
-        self.turned_off = False
+        self.window = self.instance = self.listener = None
+        self.trying = False
+        self.done = False
+        self.with_discord = args.background  # close when Discord does
+        self.show_key_file = DATA / "show_key.txt"
+        self.show_key = self.show_key_file.read_text().strip() if self.show_key_file.exists() \
+            else SHOW_KEY
         self.automatic = winbits.starts_with_windows()
         self.in_start_menu = winbits.in_start_menu()
         self.capture_at, self.captured = None, []
@@ -230,6 +236,7 @@ class MSeeYou:
         self.webcam.stop()
         self.mic.stop()
         self.webcam = self.effect = self.capture_at = None
+        self.trying = False
         self.end_sounds()
         self.enter("idle", now)
 
@@ -284,6 +291,9 @@ class MSeeYou:
         if self.capture_at is not None:
             self.capture_room(now, frame)
             return frame
+        if self.trying and self.frame_number > 20:
+            self.begin(now, frame, None, test=True)
+            return frame
         if self.frame_number % 5 == 0:
             self.learn_room(frame)
         hands = self.eyes.hands(frame)
@@ -310,7 +320,7 @@ class MSeeYou:
         person = self.eyes.person(frame)
         if not self.room_checked and self.frame_number > 20:
             if self.room.mismatch(frame, person) > 5:  # measured: 1.5 unmoved, 7 when 20 px off
-                self.say("The camera or the room has changed. Press 3 to save it again", 15)
+                self.say("The camera or the room has changed. Save the background again in Settings", 15)
             self.room_checked = True
         if self.room_checked and self.frame_number > 10:  # skip the first, badly lit frames
             self.room.learn(frame, person)
@@ -325,7 +335,7 @@ class MSeeYou:
             return
         occupied = max(np.mean(self.eyes.person(f) > 0.5) for f in self.captured[::7])
         if occupied > 0.02:
-            self.say("I could still see someone. Press 3 to try again")
+            self.say("I could still see someone. Save the background again")
         else:
             self.room.set(self.captured)
             self.room_checked = True
@@ -341,7 +351,7 @@ class MSeeYou:
         self.on_air = self.watcher.video_on and not test
         self.for_real = self.on_air and not self.args.no_disconnect
         self.presses = 0
-        self.started = False
+        self.started = self.trying = False
         if self.sounds:
             sound.play(self.sounds[side], self.config["sound_volume"],
                        to_call=self.watcher.video_on or test)
@@ -380,86 +390,114 @@ class MSeeYou:
             elif waited > 7 and now > self.message_until:
                 self.end_sounds()  # still in the call, so you need your microphone
                 winsound.MessageBeep(winsound.MB_ICONHAND)  # the window is usually hidden
-                self.say("Still in the call? Check that Discord's 'Disconnect from Voice Channel' "
-                         f"keybind is {self.config['leave_hotkey']}")
+                self.say("Still in the call? Discord's Disconnect keybind must be "
+                         + winbits.spell(self.config["leave_hotkey"]))
         elif waited > 0.2:
             self.come_back(now)
         return self.effect.room
 
-    # -- window
+    # -- what the window shows and does
 
-    def show(self, picture, now):
-        view = np.full((360, 640, 3), 32, np.uint8) if picture is None \
-            else cv2.flip(cv2.resize(picture, (640, 360), interpolation=cv2.INTER_AREA), 1)
+    def status(self, now):
         if now < self.message_until:
-            status = self.message
-        elif not self.room.saved and self.state in ("idle", "live"):
-            status = "Press 3 to save your background, or you'll leave a smudge behind"
-        elif self.state == "idle":
-            status = "Waiting for Discord video (webcam is off)"
-        elif self.state == "live":
-            status = (f"Discord video is on. {self.character.gesture} to leave" if self.watcher.video_on
-                      else f"Practice, you won't leave: {self.character.gesture.lower()}")
-        else:
-            status = self.character.farewell
-        bar = np.full((104, 640, 3), 20, np.uint8)
-        font = cv2.FONT_HERSHEY_SIMPLEX
-        scale = min(0.55, 0.55 * 616 / cv2.getTextSize(status, font, 0.55, 1)[0][0])
-        cv2.putText(bar, status, (12, 24), font, scale, (240, 240, 240), 1, cv2.LINE_AA)
-        hidden = self.args.background
-        for y, text in (
-                (50, "1 practice    2 test effect    3 save background"
-                     f"{' (saved)' if self.room.saved else ''}    Space stop effect"),
-                (70, f"4 start with Discord: {'ON' if self.automatic else 'off'}    5 test call sound    "
-                     + ("Esc hide    0 turn off" if hidden else "Esc quit")),
-                (90, f"6 character: {self.character.name}    "
-                     f"7 in the Start menu: {'ON' if self.in_start_menu else 'off'}")):
-            cv2.putText(bar, text, (12, y), font, 0.42, (150, 150, 150), 1, cv2.LINE_AA)
-        cv2.imshow(WINDOW, np.vstack([view, bar]))
+            return self.message
+        if self.state in ("leaving", "gone"):
+            return self.character.farewell
+        if not self.room.saved:
+            return "Save your empty background first, or you'll leave a smudge behind"
+        if self.state == "idle":
+            return "Your webcam is off until you turn on your video in Discord"
+        gesture = self.character.gesture
+        return f"Discord video is on. {gesture} to leave" if self.watcher.video_on \
+            else f"Practice, you won't leave. {gesture}"
 
-    def key(self, code, now):
-        # Digits and Esc, because letters change with the keyboard language
-        key = chr(code) if 0 < code < 128 else ""
-        if key == "1":
-            self.practice_until = 0 if now < self.practice_until else float("inf")
-        elif key == "3" and self.state in ("idle", "live"):
+    def pick(self, name):
+        """Switch to another character and remember it."""
+        if self.state in ("idle", "live") and name != self.choice:
+            self.choose(name)
+            self.choice_file.write_text(name)
+            log.info("Character: %s", self.character.name)
+
+    def practice(self, now):
+        self.practice_until = 0 if now < self.practice_until else float("inf")
+
+    def try_effect(self, now):
+        """Play the effect without leaving the call."""
+        if self.state == "idle":
+            self.practice_until = max(self.practice_until, now + 20)
+            self.say("Starting the webcam...", 3)
+        self.trying = self.state in ("idle", "live")
+
+    def save_background(self, now):
+        if self.state in ("idle", "live"):
             self.practice_until = max(self.practice_until, now + 15)
             self.capture_at, self.captured = now + 6, []
-        elif key == "2":
-            if self.state == "idle":
-                self.practice_until = now + 20
-                self.say("Webcam starting. Press 2 again once you can see yourself")
-            elif self.state == "live" and self.webcam.latest[2] is not None:
-                self.begin(now, self.webcam.latest[2], None, test=True)
-        elif key == " " and self.state in ("leaving", "gone"):
+
+    def stop(self, now):
+        """Cancel the effect, and stay in the call if you were leaving."""
+        if self.state in ("leaving", "gone"):
             self.say("Stopped" if not self.for_real or self.presses else "Stopped. You're staying", 2)
             self.come_back(now)
-        elif key == "4":
-            self.automatic = not self.automatic
-            winbits.start_with_windows(self.automatic)
-            if self.automatic:
-                subprocess.Popen(winbits.command("--watch"), env=winbits.fresh())
-            self.say("MSeeYou will run by itself whenever Discord is open" if self.automatic
-                     else "MSeeYou will only run when you open it")
-        elif key == "5" and self.state in ("idle", "live"):
-            self.test_call_sound()
-        elif key == "6" and self.state in ("idle", "live"):
-            names = list(self.characters)
-            self.choose(names[(names.index(self.choice) + 1) % len(names)])
-            self.choice_file.write_text(self.choice)
-            self.say(f"{self.character.name}: {self.character.gesture.lower()} to leave")
-        elif key == "7":
-            try:
-                winbits.put_in_start_menu(not self.in_start_menu)
-                self.say("Search for MSeeYou in the Start menu to open it" if not self.in_start_menu
-                         else "MSeeYou is no longer in the Start menu")
-            except OSError as problem:
-                log.warning("Start menu: %s", problem)
-                self.say("Couldn't change the Start menu")
-            self.in_start_menu = winbits.in_start_menu()
-        elif key == "0" and self.args.background:
-            self.turned_off = True
-        return code != 27
+
+    def toggle_automatic(self):
+        self.automatic = not self.automatic
+        winbits.start_with_windows(self.automatic)
+        if self.automatic:
+            start_watcher()
+        self.say("MSeeYou will run by itself whenever Discord is open" if self.automatic
+                 else "MSeeYou will only run when you open it")
+
+    def toggle_start_menu(self):
+        try:
+            winbits.put_in_start_menu(not self.in_start_menu)
+        except OSError as problem:
+            log.warning("Start menu: %s", problem)
+            self.say("Couldn't change the Start menu")
+        self.in_start_menu = winbits.in_start_menu()
+
+    def listen(self):
+        """Wait for the key that shows the window. Returns what's wrong with the key, if anything."""
+        self.stop_listening()
+        if not self.show_key or self.instance is None:
+            return ""
+        problem = winbits.show_key_problem(self.show_key, self.config["leave_hotkey"])
+        if not problem:
+            self.listener = winbits.Listener(self.show_key, self.instance.ask_to_show)
+            if not self.listener.works:
+                self.listener = None
+                problem = f"Another program already uses {winbits.spell(self.show_key)}"
+        return problem
+
+    def stop_listening(self):
+        if self.listener:
+            self.listener.stop()
+        self.listener = None
+
+    def set_show_key(self, keys):
+        """Use this key combination from now on. Says why and returns False if that can't be."""
+        before, self.show_key = self.show_key, keys
+        problem = self.listen()
+        if problem:
+            self.show_key = before
+            self.say(problem)
+            return False
+        self.show_key_file.write_text(keys)
+        self.say(f"{winbits.spell(keys)} now shows MSeeYou" if keys else "No key shows MSeeYou now")
+        return True
+
+    def close(self):
+        """Closing the window only hides it if MSeeYou runs along with Discord."""
+        if self.automatic and winbits.discord_running():
+            self.with_discord = True
+            self.practice_until = 0  # or the webcam would stay on
+            self.window.hide()
+        else:
+            self.done = True
+
+    def quit(self):
+        log.info("Turned off%s", " until Discord is restarted" if self.automatic else "")
+        winbits.stay_off()
+        self.done = True
 
     def test_call_sound(self):
         """Play only into the cable: if Discord's mic test plays it back, the call can hear it."""
@@ -474,59 +512,51 @@ class MSeeYou:
         sound.play(self.sounds[1], self.config["sound_volume"], to_call=True, to_you=False)
         self.say("Playing to the call only. Discord's mic test should play it back", 7)
 
-    def open_window(self):
-        cv2.namedWindow(WINDOW)
-        self.window = True
-        user32 = ctypes.WinDLL("user32")
-        user32.FindWindowW.restype = ctypes.c_void_p
-        user32.SetForegroundWindow(ctypes.c_void_p(user32.FindWindowW(None, WINDOW)))
-
-    def close_window(self):
-        cv2.destroyAllWindows()
-        cv2.waitKey(1)
-        self.window = False
-
     def run(self, instance):
+        self.instance = instance
+        icon = HERE / "icon.ico"
+        self.window = Window(self, icon if icon.exists() else None)
+        problem = self.listen()
+        if problem:
+            self.say(f"{problem}. Choose another key in Settings", 15)
         self.watcher.start()
         blank = np.full((HEIGHT, WIDTH, 3), 24, np.uint8)
         ends = time.perf_counter() + self.args.seconds if self.args.seconds else float("inf")
         look, slow = 0.0, deque(maxlen=20000)
         if not self.args.background:
-            self.open_window()
+            self.window.open()
         try:
-            while time.perf_counter() < ends and not self.turned_off:
+            while time.perf_counter() < ends and not self.done:
                 now = time.perf_counter()
                 picture = self.tick(now)
                 self.output.send(blank if picture is None else picture)
                 if instance.asked_to_show():
-                    self.close_window()
-                    self.open_window()
-                if self.window:
-                    self.show(picture, now)
+                    self.window.open()
+                self.window.show(picture, now)
                 if self.state != "idle":
                     slow.append(time.perf_counter() - now)
-                if self.window:
-                    code = cv2.waitKey(1 if self.state != "idle" else 150)
-                    if not self.key(code, now) or \
-                            cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
-                        if not self.args.background:
-                            break
-                        self.close_window()
-                elif self.state == "idle":
+                elif not self.window.visible:
                     time.sleep(0.15)
-                if self.args.background and now > look:
+                if self.with_discord and now > look:
                     look = now + 3
                     if not winbits.discord_running():
                         log.info("Discord was closed")
                         break
                 self.output.sleep_until_next_frame()
         finally:
+            self.stop_listening()
             if self.webcam:
                 self.sleep(time.perf_counter())
             if slow:
                 log.info("Work per frame: typical %.1f ms, slowest 1%% %.1f ms (limit %.0f)",
                          1000 * np.median(slow), 1000 * np.percentile(slow, 99), 1000 / FPS)
-            cv2.destroyAllWindows()
+            self.window.destroy()
+
+
+def start_watcher():
+    """Start the small program that waits for Discord, unless it's running already."""
+    if not winbits.is_open("MSeeYouBackground"):
+        subprocess.Popen(winbits.command("--watch"), env=winbits.fresh())
 
 
 def load_config(standard, yours):
@@ -554,7 +584,7 @@ def main():
                 ctypes.windll.user32.MessageBoxW(
                     None, "MSeeYou is already running, so these options were ignored:\n"
                     f"{' '.join(sys.argv[1:])}\n\nYour gesture will leave the call if Discord video is on. "
-                    "To use the options, press 0 in its window first.", "MSeeYou", 0x30)
+                    "To use the options, quit it in its Settings first.", "MSeeYou", 0x30)
         sys.exit(winbits.ALREADY_OPEN)
 
     DATA.mkdir(exist_ok=True)
@@ -570,6 +600,8 @@ def main():
         if not (args.practice or args.no_disconnect):  # in case the program was moved
             if winbits.starts_with_windows():
                 winbits.start_with_windows(True)
+                if not args.background:
+                    start_watcher()
             try:
                 if winbits.in_start_menu():
                     winbits.put_in_start_menu(True)
@@ -597,7 +629,3 @@ def main():
         if not args.background:
             ctypes.windll.user32.MessageBoxW(None, str(problem), "MSeeYou", 0x10)
         sys.exit(1)
-    if app.turned_off:
-        log.info("Turned off until Discord is restarted")
-        sys.exit(winbits.TURNED_OFF)
-
