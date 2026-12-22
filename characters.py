@@ -1,14 +1,15 @@
 """The characters: each has a gesture, sounds, and a way to disappear. One is active at a time.
 
-To add one, write a class like these and put it in CHARACTERS.
+To add one, write a class like these and put it in CHARACTERS. With `uses_face`, it also hears where
+your eyes are.
 """
 from pathlib import Path
 
 import numpy as np
 
 import sound
-from effect import Bifrost, Dust, Illusion
-from hands import CatchDetector, FlipDetector
+from effect import Bifrost, Dust, Illusion, OpticBlast
+from hands import CatchDetector, FlipDetector, TempleDetector
 from snap import SnapConfirmer, SnapDetector, measure
 
 SOUNDS = Path(__file__).resolve().parent / "sounds"
@@ -18,6 +19,7 @@ class Thanos:
     name = "Thanos"
     gesture = "Snap your fingers"
     farewell = "Mr. Stark, I don't feel so good..."
+    uses_face = False
 
     def __init__(self, config):
         self.pause, self.seconds = config["pause_seconds"], config["dust_seconds"]
@@ -26,7 +28,7 @@ class Thanos:
     def reset(self):
         self.detector.reset()
 
-    def look(self, when, hands, heard, listening):
+    def look(self, when, hands, heard, listening, face):
         """The name of the hand that made the gesture, or None. `heard` are the times of clicks."""
         seen = self.detector.update(when, {name: measure(h[0]) for name, h in hands.items()})
         return self.confirmer.update(when, seen, heard, listening)
@@ -39,7 +41,7 @@ class Thanos:
         return {side: sound.together(snap, way, self.pause)
                 for side, way in ((1, dust), (-1, dust[:, ::-1]))}  # left is mirrored
 
-    def effect(self, room, person, side):
+    def effect(self, room, person, side, face):
         return Dust(room, person, side, self.seconds)
 
 
@@ -47,6 +49,7 @@ class Loki:
     name = "Loki"
     gesture = "Hold up an open hand, then turn it around"
     farewell = "You were talking to an illusion..."
+    uses_face = False
 
     def __init__(self, config):
         self.pause, self.seconds = 0.1, config["illusion_seconds"]
@@ -55,7 +58,7 @@ class Loki:
     def reset(self):
         self.detector.reset()
 
-    def look(self, when, hands, heard, listening):
+    def look(self, when, hands, heard, listening, face):
         return self.detector.update(when, hands)
 
     def sounds(self, yours):
@@ -63,7 +66,7 @@ class Loki:
         vanish = 0.8 * (sound.load(SOUNDS / "loki.mp3") if vanish is None else vanish)
         return {1: vanish, -1: vanish}
 
-    def effect(self, room, person, side):
+    def effect(self, room, person, side, face):
         return Illusion(room, person, side, self.seconds)
 
 
@@ -71,6 +74,7 @@ class Thor:
     name = "Thor"
     gesture = "Hold up an open hand, then make a fist"
     farewell = "Heimdall, open the Bifrost!"
+    uses_face = False
 
     def __init__(self, config):
         self.pause, self.seconds = 0.1, config["bifrost_seconds"] or 2.4
@@ -80,7 +84,7 @@ class Thor:
     def reset(self):
         self.detector.reset()
 
-    def look(self, when, hands, heard, listening):
+    def look(self, when, hands, heard, listening, face):
         return self.detector.update(when, hands)
 
     def sounds(self, yours):
@@ -102,8 +106,47 @@ class Thor:
         pause = max(0.0, lands - Bifrost.SLAM * seconds)
         return pause, seconds, max(0.0, length - pause - seconds)
 
-    def effect(self, room, person, side):
+    def effect(self, room, person, side, face):
         return Bifrost(room, person, side, self.seconds, rest=self.rest)
 
 
-CHARACTERS = {"thanos": Thanos, "loki": Loki, "thor": Thor}
+class Cyclops:
+    name = "Cyclops"
+    gesture = "Hold two fingers beside your eye"
+    farewell = "To me, my X-Men!"
+    uses_face = True
+
+    def __init__(self, config):
+        self.pause, self.fires, self.ends, self.rest = 0.0, 0.4, 2.6, 0.0
+        self.seconds = self.ends
+        self.detector = TempleDetector()
+
+    def reset(self):
+        self.detector.reset()
+
+    def look(self, when, hands, heard, listening, face):
+        return self.detector.update(when, hands, face)
+
+    def sounds(self, yours):
+        blast = sound.yours(yours, "cyclops")
+        blast = sound.load(SOUNDS / "cyclops.mp3") if blast is None else blast
+        level = sound.levels(blast)
+        loud = np.nonzero(level > 0.45 * level.max())[0] * sound.STEP
+        # The beams fire when it gets loud, but your eyes light up first. So it may have to wait.
+        wait = max(0.0, 0.4 - float(loud[0]))
+        self.fires = float(loud[0]) + wait
+        self.seconds = self.ends = self.fires + float(np.clip(loud[-1] + sound.STEP - loud[0], 1.2, 3.0))
+        over = min(wait + len(blast) / sound.RATE, self.ends + 1.6)
+        self.rest = max(0.0, over - self.ends - OpticBlast.AFTER)
+        blast = np.concatenate([np.zeros((round(wait * sound.RATE), 2), np.float32), blast])
+        whole, blast = len(blast), blast[:round(over * sound.RATE)] * min(0.8, 0.25 / level.max())
+        if len(blast) < whole:
+            fade = min(len(blast), round(1.2 * sound.RATE))
+            blast[-fade:] *= np.linspace(1, 0, fade, dtype=np.float32)[:, None]
+        return {1: blast, -1: blast}
+
+    def effect(self, room, person, side, face):
+        return OpticBlast(room, person, side, self.fires, self.ends, rest=self.rest, face=face)
+
+
+CHARACTERS = {"thanos": Thanos, "loki": Loki, "thor": Thor, "cyclops": Cyclops}

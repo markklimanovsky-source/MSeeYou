@@ -5,6 +5,7 @@ project had a repository.
 
 ## Unreleased
 
+- New character: **Cyclops**. Hold two fingers beside your eye, and red beams burst out of your eyes.
 - Thor's beam shoots up in a quarter of a second, right when its sound stops being loud.
 
 ## 0.3.0

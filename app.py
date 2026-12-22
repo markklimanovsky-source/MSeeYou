@@ -126,7 +126,7 @@ class Microphone:
 
 
 class Eyes:
-    """The two MediaPipe models: where the person is, and where the hands are."""
+    """The MediaPipe models: where the person, the hands and the face are."""
 
     def __init__(self):
         def model(name):
@@ -139,6 +139,9 @@ class Eyes:
         self.person_model = vision.ImageSegmenter.create_from_options(vision.ImageSegmenterOptions(
             base_options=model("selfie_segmenter_landscape.tflite"),
             running_mode=vision.RunningMode.VIDEO, output_confidence_masks=True))
+        self.face_model = vision.FaceDetector.create_from_options(vision.FaceDetectorOptions(
+            base_options=model("blaze_face_short_range.tflite"),
+            running_mode=vision.RunningMode.VIDEO, min_detection_confidence=0.5))
         self.stamp = 0
 
     def _image(self, frame):
@@ -151,7 +154,7 @@ class Eyes:
         return np.array(mask.numpy_view(), np.float32).reshape(frame.shape[:2])
 
     def hands(self, frame):
-        """{name: (21x3 landmarks in metres, wrist x and y as 0..1 of the picture)}"""
+        """{name: (21x3 landmarks in metres, wrist x and y as 0..1 of the picture, 21x2 pixels)}"""
         found = self.hand_model.detect_for_video(*self._image(frame))
         result = {}
         for i, (label, world, flat) in enumerate(zip(
@@ -159,8 +162,17 @@ class Eyes:
             name = label[0].category_name
             name = name if name not in result else f"{name}{i}"
             result[name] = (np.array([(p.x, p.y, p.z) for p in world], np.float32),
-                            flat[0].x, flat[0].y)
+                            flat[0].x, flat[0].y,
+                            np.array([(p.x, p.y) for p in flat], np.float32) * frame.shape[1::-1])
         return result
+
+    def face(self, frame):
+        """Pixels of the right and left eye, nose, mouth, right and left ear of the nearest face."""
+        found = self.face_model.detect_for_video(*self._image(frame)).detections
+        if not found:
+            return None
+        nearest = max(found, key=lambda face: face.bounding_box.width)
+        return np.array([(p.x, p.y) for p in nearest.keypoints], np.float32) * frame.shape[1::-1]
 
 
 class MSeeYou:
@@ -303,7 +315,8 @@ class MSeeYou:
             return frame
         hands = self.eyes.hands(frame)
         heard = self.mic.heard
-        hand = self.character.look(when, hands, heard, self.mic.stream is not None)
+        face = self.eyes.face(frame) if hands and self.character.uses_face else None
+        hand = self.character.look(when, hands, heard, self.mic.stream is not None, face)
         if self.trace:
             self.write_trace(when, hands, heard, "GO" if hand else "")
         if hand:
@@ -360,7 +373,8 @@ class MSeeYou:
         if self.sounds:
             sound.play(self.sounds[side], self.config["sound_volume"],
                        to_call=self.watcher.video_on or test)
-        self.effect = self.character.effect(self.room.render(frame, person), person, side)
+        face = self.eyes.face(frame) if self.character.uses_face else None
+        self.effect = self.character.effect(self.room.render(frame, person), person, side, face)
         log.info("%s (%s, background %.0f%% known)", self.character.name,
                  "leaving the call afterwards" if self.for_real else "practice",
                  100 * self.room.coverage)
@@ -376,7 +390,12 @@ class MSeeYou:
                 self.voice = VoiceDust(self.character.seconds, self.mic_record)
                 self.voice.start()
         dt, self.last_step = min(0.1, now - self.last_step), now
-        person = self.eyes.person(frame) if self.effect.clock < self.effect.seconds else None
+        person = None
+        if self.effect.clock < self.effect.seconds:
+            if self.effect.needs_person:
+                person = self.eyes.person(frame)
+            if self.character.uses_face:
+                self.effect.aim(self.eyes.face(frame))
         picture = self.effect.step(frame, person, dt)
         if self.effect.finished:
             self.enter("gone", now)

@@ -8,6 +8,7 @@ dist/
 /snap.m4a
 /loki.*
 /thor.*
+/cyclops.*
 # Personal recordings
 test-recording.csv
 trace-*.csv

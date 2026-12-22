@@ -18,8 +18,8 @@ import numpy as np
 import sound
 import voice
 import winbits
-from effect import Bifrost, Dust, Illusion, Room
-from hands import CatchDetector, FlipDetector
+from effect import Bifrost, Dust, Illusion, OpticBlast, Room
+from hands import CatchDetector, FlipDetector, TempleDetector
 from snap import ClickDetector, SnapConfirmer, SnapDetector, measure
 
 FPS = 30
@@ -237,6 +237,70 @@ class Catches(unittest.TestCase):
                 self.assertEqual(self.times(motion, fps), 0, (what, fps))
 
 
+# Pixels of the right and left eye, nose, mouth, right and left ear of the person in `scene`
+FACE = np.float32([(600, 270), (680, 270), (640, 315), (640, 350), (545, 285), (735, 285)])
+
+
+def two_fingers(x, y, bent=(0, 0, 0.95, 0.95), size=1100):
+    """A hand with the tips of its index and middle finger at this place in the picture."""
+    points = open_hand(0)
+    for finger, curl in enumerate(bent):
+        rows = slice(5 + 4 * finger, 9 + 4 * finger)
+        points[rows] = open_hand(0, curl=curl)[rows]
+    flat = points[:, :2] * size
+    flat += np.array([x, y]) - flat[[8, 12]].mean(axis=0)
+    return points, flat[0, 0] / 1280, flat[0, 1] / 720, flat
+
+
+class Temples(unittest.TestCase):
+    """`motion` gives a hand and a face at each moment. Either can be None."""
+
+    def times(self, motion, fps=FPS, seconds=3.0):
+        rng, detector, count = np.random.default_rng(6), TempleDetector(), 0
+        for i in range(int(seconds * fps)):
+            hand, face = motion(i / fps)
+            if hand:
+                points, x, y, flat = hand
+                hand = points + rng.normal(0, 0.003, (21, 3)), x, y, flat + rng.normal(0, 3, (21, 2))
+            count += bool(detector.update(i / fps, {"Right": hand} if hand else {}, face))
+        return count
+
+    def test_two_fingers_beside_either_eye_count_once(self):
+        for x in (735, 545):
+            for fps in (30, 15):
+                self.assertEqual(self.times(lambda t: (two_fingers(x, 265) if t > 1 else None, FACE), fps), 1)
+        tilt = np.radians(20)  # a head on one side, and further away
+        turn = np.array([[np.cos(tilt), np.sin(tilt)], [-np.sin(tilt), np.cos(tilt)]])
+        def place(points):
+            return ((np.float32(points) - 640) @ turn * 0.6 + 500).astype(np.float32)
+        x, y = place([(735, 265)])[0]
+        self.assertEqual(self.times(lambda t: (two_fingers(x, y, size=660) if t > 1 else None, place(FACE))), 1)
+
+    def test_a_frame_without_the_hand_or_the_face_is_no_problem(self):
+        def motion(t):
+            return (two_fingers(735, 265) if t > 1 and not 1.2 < t < 1.3 else None,
+                    None if 1.35 < t < 1.45 else FACE)
+        self.assertEqual(self.times(motion), 1)
+
+    def test_other_things_beside_your_face_do_nothing(self):
+        cases = {
+            "an open hand": lambda t: (two_fingers(735, 265, (0, 0, 0, 0)), FACE),
+            "a fist": lambda t: (two_fingers(735, 265, (.95, .95, .95, .95)), FACE),
+            "one finger": lambda t: (two_fingers(735, 265, (0, .95, .95, .95)), FACE),
+            "a peace sign next to you": lambda t: (two_fingers(900, 265), FACE),
+            "fingers on your cheek": lambda t: (two_fingers(720, 350), FACE),
+            "fingers between your eyes": lambda t: (two_fingers(640, 265), FACE),
+            "passing by": lambda t: (two_fingers(735 + 900 * (t - 1.5), 265), FACE),
+            "only a moment": lambda t: (two_fingers(735, 265) if 1 < t < 1.3 else None, FACE),
+            "no face": lambda t: (two_fingers(735, 265), None),
+            "there from the start": lambda t: (two_fingers(735, 265), FACE),
+        }
+        for what, motion in cases.items():
+            for fps in (30, 15):
+                self.assertEqual(self.times(lambda t: motion(t) if t > 0.5 or what == "there from the start"
+                                            else (None, FACE), fps), 0, (what, fps))
+
+
 class Clicks(unittest.TestCase):
     RATE = 48000
 
@@ -424,6 +488,42 @@ class Bifrosts(unittest.TestCase):
             while not effect.finished:
                 picture = effect.step(frame, who if effect.clock < 1.0 else None, 1 / FPS)
             np.testing.assert_array_equal(picture, room)
+
+
+class OpticBlasts(unittest.TestCase):
+    def test_the_beams_come_from_the_eyes_and_leave_exactly_the_room(self):
+        room, frame, mask = scene()
+        effect, times, red = OpticBlast(room, mask, 1, 0.4, 2.6, seed=1, rest=0.3, face=FACE), [], {}
+        while not effect.finished:
+            start = time.perf_counter()
+            picture = effect.step(frame, None, 1 / FPS)
+            times.append(1000 * (time.perf_counter() - start))
+            self.assertEqual((picture.shape, picture.dtype), (room.shape, np.uint8))
+            self.assertLess(effect.clock, 5)
+            change = picture.astype(int)[..., 2] - frame[..., 2]
+            red[round(effect.clock, 1)] = [change[y - 8:y + 8, x - 8:x + 8].mean()
+                                           for x, y in ((600, 270), (680, 270), (563, 600), (200, 100))]
+            if effect.clock < 2.6:
+                last = picture
+        print(f"\n  blast: {np.median(times):.1f} ms typical, {max(times):.1f} ms worst")
+        self.assertGreater(min(red[0.4][:2]), 40)  # the eyes light up first
+        self.assertLess(red[0.4][2], 5)
+        self.assertGreater(min(red[1.5][:3]), 40)  # then the beams, but not everywhere
+        self.assertLess(red[1.5][3], 5)
+        self.assertGreater(last[..., 2].min(), 200)  # nothing of you or the room shows at the end
+        self.assertGreaterEqual(effect.clock, 2.6 + OpticBlast.AFTER + 0.3)
+        np.testing.assert_array_equal(effect.step(frame, None, 1 / FPS), room)
+
+    def test_any_face_or_none(self):
+        room, frame, mask = scene()
+        faces = [None, FACE - (590, 260), FACE + (590, 400), (FACE - 640) * 0.1 + 300, FACE * 1.0]
+        for face in faces:
+            for who in (mask, np.zeros_like(mask)):
+                effect = OpticBlast(room, who, 1, 0.1, 0.5, seed=2, face=face)
+                while not effect.finished:
+                    effect.aim(None if effect.clock > 0.3 else face)
+                    picture = effect.step(frame, None, 1 / FPS)
+                np.testing.assert_array_equal(picture, room)
 
 
 class Backgrounds(unittest.TestCase):
@@ -805,6 +905,42 @@ class Leaving(unittest.TestCase):
         self.run_for(6)
         self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
 
+    def test_cyclops_leaves_with_two_fingers_beside_the_eye(self):
+        import app
+        eyes, hand = self.app.eyes, [None]
+        eyes.face.side_effect = lambda frame: FACE
+        eyes.hands.side_effect = lambda frame: {"Right": hand[0]} if hand[0] else {}
+        self.app.watcher.video_on = True
+        for name, state in (("thor", "live"), ("cyclops", "leaving")):
+            self.app.pick(name)
+            hand[0] = None
+            self.run_for(1)
+            eyes.face.reset_mock()
+            hand[0] = two_fingers(735, 265)
+            self.run_for(1)
+            self.assertEqual((self.app.state, self.presses), (state, []))
+            self.assertEqual(eyes.face.called, name == "cyclops")  # it costs time
+        self.assertIsInstance(self.app.effect, OpticBlast)
+        self.assertTrue(self.app.effect.found)
+        self.run_for(7)
+        self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
+
+    def test_the_beams_follow_their_sound(self):
+        from characters import Cyclops
+        rate, quiet = sound.RATE, lambda s: np.full((int(s * sound.RATE), 2), 0.03, np.float32)
+        loud = lambda s: np.full((int(s * rate), 2), 0.5, np.float32)
+        for parts, fires, ends in (((loud(2), quiet(2)), 0.4, 2.4), ((quiet(1), loud(2), quiet(2)), 1, 3),
+                                   ((loud(6),), 0.4, 3.4), ((loud(0.2),), 0.4, 1.6)):
+            cyclops = Cyclops({})
+            with mock.patch.object(sound, "yours", lambda *_: np.concatenate(parts)):
+                samples = cyclops.sounds(Path("nowhere"))[1]
+            self.assertAlmostEqual(cyclops.fires, fires, delta=0.06)
+            self.assertAlmostEqual(cyclops.ends, ends, delta=0.06)
+            first = np.argmax(sound.levels(samples) > 0.1) * sound.STEP
+            self.assertAlmostEqual(first, fires, delta=0.06)
+            if len(np.concatenate(parts)) > 2 * rate:  # it was cut, but without a click
+                self.assertLess(abs(samples[-1]).max(), 0.01)
+
     def test_a_flip_does_nothing_for_thanos(self):
         self.app.watcher.video_on = self.flipping = True
         self.run_for(1)
@@ -814,7 +950,7 @@ class Leaving(unittest.TestCase):
 
     def test_the_choice_of_character_is_remembered(self):
         import app
-        self.app.all_sounds = {"thanos": {1: "snap"}, "loki": {1: "vanish"}, "thor": {1: "beam"}}
+        self.app.all_sounds = {"thanos": {1: "snap"}, "loki": {1: "vanish"}, "thor": {1: "beam"}, "cyclops": {1: "zap"}}
         self.app.pick("loki")
         self.assertEqual(self.app.sounds, {1: "vanish"})
         self.assertEqual(app.MSeeYou(self.app.config, self.args, None).character.name, "Loki")

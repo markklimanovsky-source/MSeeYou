@@ -1,5 +1,5 @@
 """Recognising a hand that's held up open and still, and what it quickly does next: turn around, or
-close into a fist.
+close into a fist. And two fingers held beside an eye.
 
 There's no click to back these up, so they're strict: a wave moves the hand and keeps the same side
 to the camera, and hands that move while you talk are rarely open, still and square to it first.
@@ -25,14 +25,18 @@ LOST = 0.30         # seconds a hand may go unseen, because it blurs as it turns
 Look = namedtuple("Look", "t x y side straight up")
 
 
-def look_at(t, points, x, y):
+def straightness(points, finger):
+    knuckle, *_, tip = finger
+    length = sum(np.linalg.norm(points[b] - points[a]) for a, b in zip(finger, finger[1:]))
+    return np.linalg.norm(points[tip] - points[knuckle]) / (length + 1e-9)
+
+
+def look_at(t, points, x, y, flat=None):
     """`side` is +1 or -1 when one side or the other squarely faces the camera. Which one is the
     palm depends on whether it's the left hand, and the camera can mix those up mid-turn."""
     across = np.cross(points[5] - points[0], points[17] - points[0])
     side = float(across[2] / (np.linalg.norm(across) + 1e-9))
-    straight = np.mean([np.linalg.norm(points[f[3]] - points[f[0]])
-                        / (sum(np.linalg.norm(points[b] - points[a]) for a, b in zip(f, f[1:])) + 1e-9)
-                        for f in FINGERS])
+    straight = np.mean([straightness(points, finger) for finger in FINGERS])
     up = points[12][1] < points[0][1]  # fingers above the wrist
     return Look(t, x, y * 9 / 16, side, float(straight), bool(up))
 
@@ -47,7 +51,7 @@ class HeldHand:
         self.past = deque()  # (time, hands seen then)
 
     def update(self, t, hands):
-        """`hands` maps a hand's name to (landmarks, wrist x, wrist y). Returns a name or None."""
+        """`hands` maps a hand's name to (landmarks, wrist x, wrist y, ...). Returns a name or None."""
         looks = {name: look_at(t, *hand) for name, hand in hands.items()}
         self.past.append((t, list(looks.values())))
         while t - self.past[0][0] > HOLD + CLOSE + GRIP + 2 * LOST:
@@ -116,3 +120,54 @@ class CatchDetector(HeldHand):
         return held is not None and closed.t - path[held].t <= CLOSE \
             and apart(closed, path[held]) < GRAB \
             and self._held(path[held:], 1 if path[held].side > 0 else -1)
+
+
+def beside_eye(hand, face):
+    """Where the index and middle finger touch the head beside an eye, in eye distances from it, or
+    None. The other two fingers must be bent, or resting your head on your hand would count."""
+    points, _, _, flat = hand
+    index, middle, ring, little = (straightness(points, finger) for finger in FINGERS)
+    if min(index, middle) < 0.80 or (ring + little) / 2 > 0.78:
+        return None
+    right, left = face[0], face[1]
+    along = (left - right) / (np.linalg.norm(left - right) + 1e-9)
+    down = np.array([-along[1], along[0]])
+    # Turning your head brings the eyes closer together in the picture, but not the ears as much
+    size = max(np.linalg.norm(left - right), 0.4 * np.linalg.norm(face[5] - face[4]), 1.0)
+    tips = flat[[8, 12]]
+    if np.linalg.norm(tips[0] - tips[1]) > 0.9 * size:
+        return None
+    for eye, way in ((left, 1), (right, -1)):
+        out, below = (tips.mean(axis=0) - eye) @ along * way / size, (tips.mean(axis=0) - eye) @ down / size
+        if 0.1 < out < 1.6 and -0.9 < below < 0.6:
+            return np.array([way * (out + 1), below])
+    return None
+
+
+class TempleDetector:
+    """Two fingers held beside an eye for a moment. They must have been away first."""
+    HOLD, AWAY, STILL = 0.45, 0.25, 0.4  # seconds, seconds, eye distances
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.away = self.since = self.where = None
+        self.ready = False
+
+    def update(self, t, hands, face):
+        """`face` has the pixels of the eyes, nose, mouth and ears, or is None. Returns a hand's name."""
+        places = {name: beside_eye(hand, face) for name, hand in hands.items()} if face is not None else {}
+        name = next((name for name, place in places.items() if place is not None), None)
+        if name is None:  # a frame or two without them can be a mistake
+            self.away = t if self.away is None else self.away
+            if t - self.away >= self.AWAY:
+                self.since, self.ready = None, True
+            return None
+        self.away = None
+        if self.since is None or np.linalg.norm(places[name] - self.where) > self.STILL:
+            self.since, self.where = t, places[name]
+        if self.ready and t - self.since >= self.HOLD:
+            self.reset()
+            return name
+        return None

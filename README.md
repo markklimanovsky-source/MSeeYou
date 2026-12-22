@@ -9,6 +9,7 @@ Make a character's gesture, disappear the way they would, and leave the call:
 | **Thanos** | Snap your fingers | You turn to dust |
 | **Loki** | Hold up an open hand, then turn it around | Green light passes through you. You were only an illusion |
 | **Thor** | Hold up an open hand, then make a fist, as if you catch your hammer | The Bifrost slams down and takes you |
+| **Cyclops** | Hold two fingers beside your eye | Red beams burst out of your eyes until nothing else is left |
 
 One character is active at a time. Choose it in MSeeYou's window.
 
@@ -98,7 +99,7 @@ that time. To have a call without them, pick your normal webcam in Discord.
 
 | In the window | What it does |
 |---|---|
-| Thanos, Loki, Thor | Switch character. Your choice is remembered |
+| Thanos, Loki, Thor, Cyclops | Switch character. Your choice is remembered |
 | Practice | Uses the webcam without Discord, so you can play with it. If Discord video is on, the gesture still leaves the call |
 | Try the effect | Plays it without the gesture. Never leaves the call, but the call can see and hear it |
 | Stop, or Space | Stops the effect and brings you back. If you were leaving, you stay in the call |
@@ -148,6 +149,13 @@ front, because Windows doesn't let MSeeYou press keys there.
 - Then close it into a fist and keep it closed for a moment. Keep your hand in the same place.
 - Waving with your fingers, or just raising a fist, doesn't count.
 
+**Cyclops**
+
+- Put your index and middle finger against the side of your head, beside your eye, and bend the other
+  two. Hold them there for half a second.
+- Your eyes and those fingers must be in the picture. Turn your head to aim the beams.
+- Resting your head on your whole hand or a fist doesn't count.
+
 **Thanos**
 
 - Keep your hand in view and snap so that it can be heard. The click has to match the movement.
@@ -159,9 +167,9 @@ front, because Windows doesn't let MSeeYou press keys there.
 - The character's sound starts the moment your gesture is recognised. Thanos' dust follows after
   `pause_seconds`.
 - To use your own sound, save it in `C:\Users\<you>\.mseeyou` as `snap.mp3` for Thanos, `loki.mp3`
-  for Loki or `thor.mp3` for Thor. WAV and M4A work too. The first 6 seconds are used. Then quit MSeeYou and
+  for Loki, `thor.mp3` for Thor or `cyclops.mp3` for Cyclops. WAV and M4A work too. The first 6 seconds are used. Then quit MSeeYou and
   open it again.
-- Thor's beam lasts as long as his sound does, and lands when it gets loud.
+- Thor's and Cyclops' beams start when their sound gets loud, and end when it stops being loud.
 - Your voice breaks up and dies away in the call. Windows has one level per microphone, so this
   turns it down for every program for a few seconds, then puts it back. If MSeeYou is cut off in
   the middle, the level is put back the next time it starts.
@@ -210,4 +218,4 @@ Manager under Startup apps, where it may be called Python.
 MSeeYou also creates `%APPDATA%\obs-virtualcam.txt` if it's missing. It's OBS's own note of its
 virtual camera's size. Without it, Discord can't open the camera unless MSeeYou is already running.
 
-The two files in `models` are Google's MediaPipe hand and person models.
+The files in `models` are Google's MediaPipe models for hands, people and faces.
