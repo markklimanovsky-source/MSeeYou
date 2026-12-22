@@ -19,7 +19,7 @@ import sound
 import voice
 import winbits
 from effect import Bifrost, Dust, Illusion, OpticBlast, Room
-from hands import CatchDetector, FlipDetector, TempleDetector
+from hands import FINGERS, CatchDetector, FlipDetector, TempleDetector, straightness
 from snap import ClickDetector, SnapConfirmer, SnapDetector, measure
 
 FPS = 30
@@ -255,14 +255,17 @@ def two_fingers(x, y, bent=(0, 0, 0.95, 0.95), size=1100):
 class Temples(unittest.TestCase):
     """`motion` gives a hand and a face at each moment. Either can be None."""
 
-    def times(self, motion, fps=FPS, seconds=3.0):
+    def times(self, motion, fps=FPS, seconds=3.0, both=False):
         rng, detector, count = np.random.default_rng(6), TempleDetector(), 0
         for i in range(int(seconds * fps)):
             hand, face = motion(i / fps)
             if hand:
                 points, x, y, flat = hand
                 hand = points + rng.normal(0, 0.003, (21, 3)), x, y, flat + rng.normal(0, 3, (21, 2))
-            count += bool(detector.update(i / fps, {"Right": hand} if hand else {}, face))
+            hands = {"Right": hand} if hand else {}
+            if both and hand:
+                hands["Left"] = two_fingers(545, 265)
+            count += bool(detector.update(i / fps, hands, face))
         return count
 
     def test_two_fingers_beside_either_eye_count_once(self):
@@ -275,6 +278,16 @@ class Temples(unittest.TestCase):
             return ((np.float32(points) - 640) @ turn * 0.6 + 500).astype(np.float32)
         x, y = place([(735, 265)])[0]
         self.assertEqual(self.times(lambda t: (two_fingers(x, y, size=660) if t > 1 else None, place(FACE))), 1)
+
+    def test_loosely_bent_fingers_are_enough_but_not_with_both_hands(self):
+        loose = (0, 0, 0.45, 0.45)  # like a real hand that was measured
+        straight = [straightness(two_fingers(0, 0, loose)[0], finger) for finger in FINGERS]
+        self.assertTrue(0.82 < straight[2] < 0.88, straight)
+        def motion(t):
+            return two_fingers(735, 265, loose) if t > 1 else None, FACE
+        for fps in (30, 15):
+            self.assertEqual(self.times(motion, fps), 1)
+            self.assertEqual(self.times(motion, fps, both=True), 0)
 
     def test_a_frame_without_the_hand_or_the_face_is_no_problem(self):
         def motion(t):
@@ -494,6 +507,7 @@ class OpticBlasts(unittest.TestCase):
     def test_the_beams_come_from_the_eyes_and_leave_exactly_the_room(self):
         room, frame, mask = scene()
         effect, times, red = OpticBlast(room, mask, 1, 0.4, 2.6, seed=1, rest=0.3, face=FACE), [], {}
+        red_share = {}
         while not effect.finished:
             start = time.perf_counter()
             picture = effect.step(frame, None, 1 / FPS)
@@ -503,13 +517,18 @@ class OpticBlasts(unittest.TestCase):
             change = picture.astype(int)[..., 2] - frame[..., 2]
             red[round(effect.clock, 1)] = [change[y - 8:y + 8, x - 8:x + 8].mean()
                                            for x, y in ((600, 270), (680, 270), (563, 600), (200, 100))]
+            red_share[round(effect.clock, 1)] = (picture[::8, ::8, 2] > 240).mean()
             if effect.clock < 2.6:
                 last = picture
         print(f"\n  blast: {np.median(times):.1f} ms typical, {max(times):.1f} ms worst")
         self.assertGreater(min(red[0.4][:2]), 40)  # the eyes light up first
         self.assertLess(red[0.4][2], 5)
-        self.assertGreater(min(red[1.5][:3]), 40)  # then the beams, but not everywhere
-        self.assertLess(red[1.5][3], 5)
+        self.assertGreater(min(red[0.7][:3]), 40)  # then the beams, but not everywhere
+        self.assertLess(red[0.7][3], 5)
+        shares = [red_share[t] for t in (0.7, 1.2, 1.7, 2.0, 2.3, 2.5)]  # they swing up to the camera
+        self.assertEqual(shares, sorted(shares))
+        self.assertLess(shares[0], 0.25)
+        self.assertGreater(shares[-1], 0.99)
         self.assertGreater(last[..., 2].min(), 200)  # nothing of you or the room shows at the end
         self.assertGreaterEqual(effect.clock, 2.6 + OpticBlast.AFTER + 0.3)
         np.testing.assert_array_equal(effect.step(frame, None, 1 / FPS), room)

@@ -19,6 +19,7 @@ CURLED = 0.65       # fingers less straight than this make a fist
 CLOSE = 0.31        # seconds from the last look at it open to the first at it closed
 GRIP = 0.30         # seconds that the fist must last, or waving with your fingers would count
 GRAB = 0.09         # how far the wrist may move meanwhile
+BENT = 0.88         # measured beside a head: loosely bent fingers are up to 0.85, straight ones from 0.95
 NEAR = 0.12         # a hand this close to where one just was is the same hand
 LOST = 0.30         # seconds a hand may go unseen, because it blurs as it turns
 
@@ -124,11 +125,8 @@ class CatchDetector(HeldHand):
 
 def beside_eye(hand, face):
     """Where the index and middle finger touch the head beside an eye, in eye distances from it, or
-    None. The other two fingers must be bent, or resting your head on your hand would count."""
-    points, _, _, flat = hand
-    index, middle, ring, little = (straightness(points, finger) for finger in FINGERS)
-    if min(index, middle) < 0.80 or (ring + little) / 2 > 0.78:
-        return None
+    None."""
+    flat = hand[3]
     right, left = face[0], face[1]
     along = (left - right) / (np.linalg.norm(left - right) + 1e-9)
     down = np.array([-along[1], along[0]])
@@ -144,8 +142,15 @@ def beside_eye(hand, face):
     return None
 
 
+def two_fingers(points):
+    """The index and middle finger are straight and the other two aren't. Or resting your head on
+    your hand would count."""
+    index, middle, ring, little = (straightness(points, finger) for finger in FINGERS)
+    return min(index, middle) > 0.85 and (ring + little) / 2 < BENT
+
+
 class TempleDetector:
-    """Two fingers held beside an eye for a moment. They must have been away first."""
+    """Two fingers of one hand held beside an eye for a moment. They must have been away first."""
     HOLD, AWAY, STILL = 0.45, 0.25, 0.4  # seconds, seconds, eye distances
 
     def __init__(self):
@@ -158,7 +163,10 @@ class TempleDetector:
     def update(self, t, hands, face):
         """`face` has the pixels of the eyes, nose, mouth and ears, or is None. Returns a hand's name."""
         places = {name: beside_eye(hand, face) for name, hand in hands.items()} if face is not None else {}
-        name = next((name for name, place in places.items() if place is not None), None)
+        places = {name: place for name, place in places.items() if place is not None}
+        name = next(iter(places), None)
+        if len(places) > 1 or name is not None and not two_fingers(hands[name][0]):
+            name = None  # with both hands you're holding your head
         if name is None:  # a frame or two without them can be a mistake
             self.away = t if self.away is None else self.away
             if t - self.away >= self.AWAY:

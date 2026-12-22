@@ -576,9 +576,12 @@ class Bifrost(Vanishing):
 
 
 class OpticBlast(Vanishing):
-    """Your eyes light up, red beams burst out of them towards the camera, and nothing's left."""
+    """Your eyes light up and red beams burst out of them. They swing up until they shine right into
+    the camera, which sees nothing else any more, and then you're gone."""
 
     needs_person = False  # you're there until the light covers everything
+    HOLD = 0.35  # seconds before the beams start to swing up
+    BLIND = 0.10  # seconds that they shine right into the camera
     AFTER = 0.55  # seconds in which the last light fades
     WHITE, RED = np.float32([225, 225, 255]), np.float32([25, 12, 255])
 
@@ -634,7 +637,8 @@ class OpticBlast(Vanishing):
             cool = 255 * float(np.clip(1 - after / (0.6 * self.AFTER), 0, 1)) ** 1.5
             light = np.full_like(picture, (int(0.9 * cool), int(0.88 * cool), 255))
             picture = cv2.addWeighted(picture, 1 - flash, light, flash, 0)
-        shake = 7 * float(np.exp(-max(0.0, t - self.fires) / 0.5)) * (self.fires < t < self.ends)
+        shake = (7 * float(np.exp(-max(0.0, t - self.fires) / 0.5)) + 6 * self._raised() ** 3) \
+            * (self.fires < t < self.ends)
         if shake > 0.6:
             dx, dy = self.rng.uniform(-shake, shake, 2)
             picture = cv2.warpAffine(picture, np.float32([[1, 0, dx], [0, 1, dy]]),
@@ -647,7 +651,7 @@ class OpticBlast(Vanishing):
     def _eyes(self, picture, glow):
         """The light in your eyes, which joins up into one line, like his visor."""
         size, middle = self._size(), self.face[:2].mean(axis=0)
-        reach = int(3 * size)
+        reach = int(2.2 * size)
         x0, y0 = np.maximum(0, middle.astype(int) - reach)
         x1, y1 = min(self.width, int(middle[0]) + reach), min(self.height, int(middle[1]) + reach)
         if x1 <= x0 or y1 <= y0:
@@ -655,49 +659,54 @@ class OpticBlast(Vanishing):
         y, x = np.mgrid[y0:y1:2, x0:x1:2].astype(np.float32)
         (ax, ay), (bx, by) = (self.face[1] - self.face[0]) / size, middle
         along, across = (x - bx) * ax + (y - by) * ay, (y - by) * ax - (x - bx) * ay
-        light = np.exp(-(across / (0.10 * size)) ** 2 - (along / (0.95 * size)) ** 4) * glow
+        light = cv2.exp(-(across / (0.10 * size)) ** 2 - ((along / (0.95 * size)) ** 2) ** 2) * glow
         halo = 0
         for eye in self.face[:2]:
             away = np.hypot(x - eye[0], y - eye[1]) / size
-            light = light + 1.3 * glow * np.exp(-(away / (0.10 + 0.10 * glow)) ** 2)
-            halo = halo + 0.55 * glow * np.exp(-away / 0.42)
-        halo = halo * np.clip(1.5 - np.hypot(x - bx, y - by) / (2 * size), 0, 1)
+            light = light + 1.3 * glow * cv2.exp(-(away / (0.10 + 0.10 * glow)) ** 2)
+            halo = halo + 0.55 * glow * cv2.exp(-away / 0.42)
+        halo = halo * np.clip(1.6 - np.hypot(x - bx, y - by) / (1.35 * size), 0, 1)
         layer = np.clip(light + halo, 0, 1)[..., None] * self.RED \
             + np.clip(light - 0.45, 0, 1)[..., None] * (self.WHITE - self.RED)
         part = picture[y0:y1, x0:x1]
         layer = cv2.resize(np.clip(layer, 0, 255).astype(np.uint8), (x1 - x0, y1 - y0))
         cv2.add(part, layer, part)
 
-    def _aimed_at(self):
-        """Where the beams meet the camera's glass. It follows where your nose points."""
+    def _raised(self):
+        """How far the beams have swung up: 0 is down in front of you, 1 is right at the camera."""
+        start, end = self.fires + self.HOLD, self.ends - self.BLIND
+        return float(np.clip((self.clock - start) / max(0.1, end - start), 0, 1))
+
+    def _heading(self):
+        """The direction of the beams in the picture: down, and to where your nose points."""
         size, middle = self._size(), self.face[:2].mean(axis=0)
         turned = float(np.clip((self.face[2][0] - middle[0]) / size, -1, 1))
-        return middle + np.float32([1.4 * turned * self.width, 0.75 * self.height + size])
+        way = np.float32([1.4 * turned * self.width, 0.75 * self.height + size])
+        return way / np.linalg.norm(way)
 
     def _beams(self, picture, firing):
-        """Two beams that get wider on their way to the camera, and in the end fill the picture."""
-        t, size, goal = self.clock, self._size(), self._aimed_at()
-        end = float(np.clip((t - self.ends + 0.55) / 0.55, 0, 1)) ** 2.5
-        near = 0.16 * size * (0.4 + 0.6 * firing) + 0.9 * self.width * end
-        far = (0.10 * self.width * (0.8 + 0.4 * (t - self.fires)) + 1.2 * self.width * end) * firing
+        """Two beams, in perspective. A beam is a row of discs that look larger the closer they are.
+        `past` is how far from the camera's middle it goes by, as seen at your distance. Once that's
+        less than the beam's own radius, the camera is inside it and sees nothing else."""
+        size, heading, raised = self._size(), self._heading(), self._raised()
+        closer = (1 - raised ** 5) / (1 + 4 * raised)  # so that you see them rise from the start
+        rough = 1 - 0.9 * raised
+        radius = 0.16 * size * (0.5 + 0.5 * firing)
         solid = glow = hot = 0
         for number, eye in enumerate(self.face[:2]):
-            to = goal + np.float32([(number - 0.5) * 0.17 * self.width, 0]) - eye
-            length = float(np.linalg.norm(to)) + 1e-6
-            to = to / length
-            dx, dy = self.x - eye[0], self.y - eye[1]
-            along = dx * to[0] + dy * to[1]
-            part = np.clip(along / length, 0, 1.6)
-            away = np.hypot(dx - part * length * to[0], dy - part * length * to[1])
-            pulse = self.cloud[((part * 150 - t * 420).astype(np.int32) + 200 * number) % 512]
-            wide = (near + (far - near) * part ** 1.15) * (1 + 0.05 * (1 - end) * pulse) + 1
-            across = away / wide
-            shown = np.clip((firing * 1.7 - part) * 8, 0, 1)
-            solid = np.maximum(solid, shown * np.exp(-across ** 4))
-            hot = np.maximum(hot, shown * np.exp(-(across / 0.55) ** 2) * (0.92 + 0.08 * pulse))
-            glow = np.maximum(glow, shown * np.exp(-1.1 * across))
+            past = (heading + np.float32([0.24 * (number - 0.5), 0])) * 0.85 * size * closer
+            x, y = self.x - eye[0] + past[0], self.y - eye[1] + past[1]
+            # For each pixel the disc that covers it best: 1 is at your eye, 0 at the camera
+            disc = np.clip((x * past[0] + y * past[1]) / (x * x + y * y + 1e-3), (1 - firing) ** 2, 1)
+            at = (-60 * cv2.log(disc + 0.02) - self.clock * 420).astype(np.int32) + 200 * number
+            pulse = rough * self.cloud[at & 511]
+            across = x * disc - past[0], y * disc - past[1]
+            across = (across[0] ** 2 + across[1] ** 2) / (radius * (1 + 0.05 * pulse)) ** 2  # squared
+            solid = np.maximum(solid, cv2.exp(-across * across))
+            hot = np.maximum(hot, cv2.exp(-3.3 * across) * (1 - 0.08 * rough + 0.08 * pulse))
+            glow = np.maximum(glow, cv2.exp(-1.1 * cv2.sqrt(across)))
         colour = self.RED + np.clip(1.25 * hot, 0, 1)[..., None] * (self.WHITE - self.RED)
-        solid = 0.95 * solid
+        solid = (0.95 + 0.05 * raised) * solid
         layer = colour * solid[..., None] + (0.5 * glow * (1 - solid))[..., None] * self.RED
         layer = cv2.resize(np.clip(layer, 0, 255).astype(np.uint8), (self.width, self.height),
                            interpolation=cv2.INTER_LINEAR)
@@ -709,7 +718,8 @@ class OpticBlast(Vanishing):
         """Embers from along the beams. The last ones are still falling when you're gone."""
         n = self.rng.poisson((260 + 900 * (self.clock > self.ends - 0.3)) * dt)
         if n:
-            rng, goal, middle = self.rng, self._aimed_at(), self.face[:2].mean(axis=0)
+            rng, middle = self.rng, self.face[:2].mean(axis=0)
+            goal = middle + self._heading() * self.height * (0.85 - 0.5 * self._raised())
             part = rng.uniform(0.1, 1.0, (n, 1))
             at = middle + part * (goal - middle) + rng.normal(0, 1, (n, 2)) * (20 + 0.13 * self.width * part)
             hot = rng.random((n, 1)) ** 2
