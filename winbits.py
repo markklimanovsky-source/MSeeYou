@@ -312,12 +312,12 @@ class Instance:
         k32.CloseHandle(self.signal)
 
 
-def command(option):
-    """How to start MSeeYou again with this option."""
+def command(*options):
+    """How to start MSeeYou again with these options."""
     if PACKED:
-        return [sys.executable, option]
+        return [sys.executable, *options]
     return [os.path.join(os.path.dirname(sys.executable), "pythonw.exe"),
-            os.path.join(os.path.dirname(os.path.abspath(__file__)), "main.py"), option]
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), "main.py"), *options]
 
 
 def fresh():
@@ -344,3 +344,73 @@ def start_with_windows(on):
                 winreg.DeleteValue(key, _RUN_NAME)
             except FileNotFoundError:
                 pass
+
+
+# ---------------------------------------------------------------- Start menu
+
+SHORTCUT = os.path.join(os.environ.get("APPDATA", ""),
+                        r"Microsoft\Windows\Start Menu\Programs\MSeeYou.lnk")
+
+
+def _shortcut(work):
+    """Call `work` with a new Windows shortcut, as its (link, file) interfaces."""
+    ole32.CoInitializeEx(None, 0)
+    link, file = ctypes.c_void_p(), ctypes.c_void_p()
+    hr = ole32.CoCreateInstance(
+        _guid("00021401-0000-0000-C000-000000000046"), None, 1,
+        _guid("000214F9-0000-0000-C000-000000000046"), ctypes.byref(link))
+    if hr != 0:
+        raise OSError(f"Could not make a shortcut (0x{hr & 0xFFFFFFFF:08X})")
+    try:
+        _call(link, 0, _guid("0000010B-0000-0000-C000-000000000046"), ctypes.byref(file),
+              types=(ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)))
+        return work(link, file)
+    finally:
+        _release(file)
+        _release(link)
+
+
+def _opens():
+    """What the MSeeYou in the Start menu opens: (program, options), or None if there isn't one."""
+    def read(link, file):
+        if _call(file, 5, SHORTCUT, 0, types=(wt.LPCWSTR, wt.DWORD)) != 0:  # Load
+            return "", ""
+        program, options = (ctypes.create_unicode_buffer(1024) for _ in range(2))
+        _call(link, 3, program, 1024, None, 0,
+              types=(wt.LPWSTR, ctypes.c_int, ctypes.c_void_p, wt.DWORD))  # GetPath
+        _call(link, 10, options, 1024, types=(wt.LPWSTR, ctypes.c_int))  # GetArguments
+        return program.value, options.value
+    return _shortcut(read) if os.path.exists(SHORTCUT) else None
+
+
+def in_start_menu():
+    """Whether MSeeYou itself is there, and not, say, a shortcut to its folder."""
+    try:
+        program, options = _opens() or ("", "")
+    except OSError:
+        return False
+    return "mseeyou.exe" in program.lower() or "main.py" in options.lower()
+
+
+def put_in_start_menu(on):
+    if not on:
+        if in_start_menu():
+            os.remove(SHORTCUT)
+        return
+    if os.path.exists(SHORTCUT) and not in_start_menu():  # somebody else's: keep it
+        os.replace(SHORTCUT, SHORTCUT.replace("MSeeYou.lnk", "MSeeYou (old).lnk"))
+    program, *options = command()
+    folder = os.path.dirname(program if PACKED else options[0])
+
+    def write(link, file):
+        text = (wt.LPCWSTR,)
+        _call(link, 20, program, types=text)  # SetPath
+        _call(link, 11, subprocess.list2cmdline(options), types=text)  # SetArguments
+        _call(link, 9, folder, types=text)  # SetWorkingDirectory
+        _call(link, 7, "Leave a Discord call like in the films", types=text)  # SetDescription
+        _call(link, 17, program if PACKED else os.path.join(folder, "icon.ico"), 0,
+              types=(wt.LPCWSTR, ctypes.c_int))  # SetIconLocation
+        hr = _call(file, 6, SHORTCUT, True, types=(wt.LPCWSTR, wt.BOOL))  # Save
+        if hr != 0:
+            raise OSError(f"Could not save the shortcut (0x{hr & 0xFFFFFFFF:08X})")
+    _shortcut(write)

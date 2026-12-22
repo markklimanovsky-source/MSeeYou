@@ -812,6 +812,43 @@ class Background(unittest.TestCase):
             winbits.start_with_windows(False)
             self.assertFalse(winbits.starts_with_windows())
 
+    def test_start_menu(self):
+        with tempfile.TemporaryDirectory() as folder:
+            shortcut = Path(folder) / "MSeeYou.lnk"
+            with mock.patch.object(winbits, "SHORTCUT", str(shortcut)):
+                self.assertFalse(winbits.in_start_menu())
+                winbits.put_in_start_menu(True)
+                self.assertTrue(winbits.in_start_menu())
+                program, options = winbits._opens()
+                self.assertTrue(Path(program).samefile(winbits.command()[0]), program)
+                self.assertTrue(Path(options.strip('"')).samefile(winbits.command()[1]), options)
+                exe = Path(folder) / "MSeeYou.exe"  # the packed one, after it was moved
+                exe.touch()
+                with mock.patch.object(winbits, "PACKED", True), \
+                        mock.patch.object(winbits.sys, "executable", str(exe)):
+                    winbits.put_in_start_menu(True)
+                    self.assertTrue(Path(winbits._opens()[0]).samefile(exe))
+                    self.assertEqual(winbits._opens()[1], "")
+                winbits.put_in_start_menu(False)
+                self.assertFalse(shortcut.exists())
+
+    def test_start_menu_keeps_a_shortcut_that_is_not_ours(self):
+        with tempfile.TemporaryDirectory() as folder:
+            shortcut = Path(folder) / "MSeeYou.lnk"
+            (Path(folder) / "MSeeYou").mkdir()
+            with mock.patch.object(winbits, "SHORTCUT", str(shortcut)):
+                winbits._shortcut(lambda link, file: (
+                    winbits._call(link, 20, str(Path(folder) / "MSeeYou"), types=(winbits.wt.LPCWSTR,)),
+                    winbits._call(file, 6, str(shortcut), True,
+                                  types=(winbits.wt.LPCWSTR, winbits.wt.BOOL))))
+                before = shortcut.read_bytes()
+                self.assertFalse(winbits.in_start_menu())
+                winbits.put_in_start_menu(False)
+                self.assertEqual(shortcut.read_bytes(), before)
+                winbits.put_in_start_menu(True)
+                self.assertTrue(winbits.in_start_menu())
+                self.assertEqual((Path(folder) / "MSeeYou (old).lnk").read_bytes(), before)
+
 
 class Windows(unittest.TestCase):
     def test_hotkey_codes(self):

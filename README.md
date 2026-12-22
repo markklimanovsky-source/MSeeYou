@@ -56,7 +56,8 @@ Click its window first, so that it gets your key presses.
    where it normally is. Do it again if the camera moves or the light changes a lot.
 2. Press **6** to choose a character, then **1** for practice mode, and try the gesture a few times. Press **1** again to stop.
 3. Press **4** so that "start with Discord" says ON.
-4. Join an empty voice channel, turn your video on and make the gesture. You should disappear and leave.
+4. Press **7** to find MSeeYou in the Start menu like any other app.
+5. Join an empty voice channel, turn your video on and make the gesture. You should disappear and leave.
 
 ### 4. Optional: let the others hear the sounds
 
@@ -87,7 +88,7 @@ setup program removes the cable.
 With "start with Discord" on, there's nothing to open. MSeeYou starts and stops with Discord and
 never shows a window by itself. Turn your video on, make the gesture, and you're gone.
 
-To see its window, open `MSeeYou.exe` again. Closing the window only hides it again.
+To see its window, open MSeeYou again, for example from the Start menu. Closing the window only hides it again.
 
 Your webcam and microphone stay off until Discord shows your video, and gestures only count during
 that time. To have a call without them, pick your normal webcam in Discord.
@@ -101,6 +102,7 @@ that time. To have a call without them, pick your normal webcam in Discord.
 | 4 | Start with Discord, on or off |
 | 5 | Play the sounds only into the call, to test VB-CABLE with Discord's mic test |
 | 6 | Switch character. Your choice is remembered |
+| 7 | Add MSeeYou to the Start menu, or take it out |
 | Esc | Hide the window. If "start with Discord" is off, quit |
 | 0 | Turn off until Discord is restarted. Only when it was started with Discord |
 
@@ -174,9 +176,12 @@ log are kept in `C:\Users\<you>\.mseeyou`.
 
 Install [Python 3.11](https://www.python.org/downloads/windows/) (64-bit) and open `MSeeYou.bat`. The
 first time, it downloads what it needs. Settings and `snap.mp3` are then read from this folder.
-`build.bat` makes `dist\MSeeYou.exe`.
+`build.bat` makes `dist\MSeeYou.exe`. If that copy is open, use `build.bat --distpath dist\new`.
 
 To start over with a clean setup, delete the `.venv` folder and open `MSeeYou.bat` again.
+
+To remove MSeeYou, press **4** and **7** so that both say off, close it, and delete `MSeeYou.exe` and
+`C:\Users\<you>\.mseeyou`.
 
 Turning on "start with Discord" adds MSeeYou to Windows' sign-in programs. It's listed in Task
 Manager under Startup apps, where it may be called Python.

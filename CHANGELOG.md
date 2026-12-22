@@ -7,6 +7,7 @@ project had a repository.
 
 - New character: **Loki**. Hold up an open hand and turn it around, and green light passes through you.
 - Key 6 switches between characters, and the choice is remembered.
+- Key 7 adds MSeeYou to the Start menu, or takes it out. The app also has its own icon.
 - Settings files from older versions keep working when new settings are added.
 - The README now lists what to install, what to change in Discord, and fixes for common problems.
 

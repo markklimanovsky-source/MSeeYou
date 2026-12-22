@@ -191,6 +191,7 @@ class MSeeYou:
         self.window = False
         self.turned_off = False
         self.automatic = winbits.starts_with_windows()
+        self.in_start_menu = winbits.in_start_menu()
         self.capture_at, self.captured = None, []
         self.trace = None
         if args.trace:
@@ -411,7 +412,8 @@ class MSeeYou:
                      f"{' (saved)' if self.room.saved else ''}    Space stop effect"),
                 (70, f"4 start with Discord: {'ON' if self.automatic else 'off'}    5 test call sound    "
                      + ("Esc hide    0 turn off" if hidden else "Esc quit")),
-                (90, f"6 character: {self.character.name}")):
+                (90, f"6 character: {self.character.name}    "
+                     f"7 in the Start menu: {'ON' if self.in_start_menu else 'off'}")):
             cv2.putText(bar, text, (12, y), font, 0.42, (150, 150, 150), 1, cv2.LINE_AA)
         cv2.imshow(WINDOW, np.vstack([view, bar]))
 
@@ -446,6 +448,15 @@ class MSeeYou:
             self.choose(names[(names.index(self.choice) + 1) % len(names)])
             self.choice_file.write_text(self.choice)
             self.say(f"{self.character.name}: {self.character.gesture.lower()} to leave")
+        elif key == "7":
+            try:
+                winbits.put_in_start_menu(not self.in_start_menu)
+                self.say("Search for MSeeYou in the Start menu to open it" if not self.in_start_menu
+                         else "MSeeYou is no longer in the Start menu")
+            except OSError as problem:
+                log.warning("Start menu: %s", problem)
+                self.say("Couldn't change the Start menu")
+            self.in_start_menu = winbits.in_start_menu()
         elif key == "0" and self.args.background:
             self.turned_off = True
         return code != 27
@@ -556,8 +567,14 @@ def main():
     try:
         if not (YOURS / "config.toml").exists():
             shutil.copyfile(HERE / "config.toml", YOURS / "config.toml")
-        if winbits.starts_with_windows() and not (args.practice or args.no_disconnect):
-            winbits.start_with_windows(True)  # in case the program was moved
+        if not (args.practice or args.no_disconnect):  # in case the program was moved
+            if winbits.starts_with_windows():
+                winbits.start_with_windows(True)
+            try:
+                if winbits.in_start_menu():
+                    winbits.put_in_start_menu(True)
+            except OSError as problem:
+                log.warning("Start menu: %s", problem)
         config = load_config(HERE / "config.toml", YOURS / "config.toml")
         winbits.parse_hotkey(config["leave_hotkey"])
         winbits.fix_vcam_formats(WIDTH, HEIGHT, FPS)
