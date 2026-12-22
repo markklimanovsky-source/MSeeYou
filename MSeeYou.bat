@@ -7,7 +7,7 @@ py -3.11 -m venv "%ENV%" || goto nopython
 "%ENV%\Scripts\python.exe" -m pip install --disable-pip-version-check -r "%~dp0requirements.txt" || goto failed
 echo ok> "%ENV%\ready"
 :start
-start "" "%ENV%\Scripts\pythonw.exe" "%~dp0app.py" %*
+start "" "%ENV%\Scripts\pythonw.exe" "%~dp0main.py" %*
 exit /b 0
 :nopython
 echo.

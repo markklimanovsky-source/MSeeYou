@@ -8,6 +8,7 @@ import ctypes
 import logging
 import logging.handlers
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -37,6 +38,8 @@ HERE = Path(__file__).resolve().parent
 DATA = Path.home() / ".mseeyou"  # not in this folder, which may be synced or shared
 WIDTH, HEIGHT, FPS = 1280, 720, 30
 WINDOW = "MSeeYou"
+# Your settings and snap sound: beside the code, or with the other data when it's a single .exe
+YOURS = DATA if winbits.PACKED else HERE
 log = logging.getLogger("mseeyou")
 
 
@@ -172,7 +175,7 @@ class MSeeYou:
         self.sounds = {}
         if config["sound"]:
             right = sound.make(config["dust_seconds"], 1)
-            snap = sound.snap_from(HERE)
+            snap = sound.snap_from(YOURS)
             self.sounds = {side: sound.together(snap, dust, config["pause_seconds"])
                            for side, dust in ((1, right), (-1, right[:, ::-1]))}  # left is mirrored
         self.detector, self.confirmer = SnapDetector(), SnapConfirmer()
@@ -428,7 +431,7 @@ class MSeeYou:
             self.automatic = not self.automatic
             winbits.start_with_windows(self.automatic)
             if self.automatic:
-                subprocess.Popen([winbits.PYTHONW, str(HERE / "background.pyw")])
+                subprocess.Popen(winbits.command("--watch"), env=winbits.fresh())
             self.say("MSeeYou will run by itself whenever Discord is open" if self.automatic
                      else "MSeeYou will only run when you open it")
         elif key == "5" and self.state in ("idle", "live"):
@@ -509,7 +512,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--practice", action="store_true", help="webcam on even without Discord")
     parser.add_argument("--background", action="store_true",
-                        help="no window, and close with Discord (background.pyw uses this)")
+                        help="no window, and close with Discord (background.py uses this)")
     parser.add_argument("--no-disconnect", action="store_true", help="never leave the call")
     parser.add_argument("--no-mic", action="store_true", help="don't listen for the click")
     parser.add_argument("--seconds", type=float, help="quit after this long")
@@ -535,7 +538,11 @@ def main():
     logging.basicConfig(level=logging.INFO, handlers=handlers,
                         format="%(asctime)s %(message)s", datefmt="%d %b %H:%M:%S")
     try:
-        config = tomllib.loads((HERE / "config.toml").read_text(encoding="utf-8"))
+        if not (YOURS / "config.toml").exists():
+            shutil.copyfile(HERE / "config.toml", YOURS / "config.toml")
+        if winbits.starts_with_windows():
+            winbits.start_with_windows(True)  # in case the program was moved
+        config = tomllib.loads((YOURS / "config.toml").read_text(encoding="utf-8"))
         winbits.parse_hotkey(config["leave_hotkey"])
         winbits.fix_vcam_formats(WIDTH, HEIGHT, FPS)
         log.info("Started %s", " ".join(sys.argv[1:]))
@@ -561,6 +568,3 @@ def main():
         log.info("Turned off until Discord is restarted")
         sys.exit(winbits.TURNED_OFF)
 
-
-if __name__ == "__main__":
-    main()

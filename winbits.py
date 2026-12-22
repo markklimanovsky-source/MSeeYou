@@ -1,6 +1,7 @@
 """Windows-only plumbing: camera names, the leave-call hotkey, and "is Discord watching?"."""
 import ctypes
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -283,8 +284,8 @@ class DiscordWatcher(threading.Thread):
 
 # ------------------------------------------------- running in the background
 
-PYTHONW = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
-TURNED_OFF, ALREADY_OPEN = 3, 4  # exit codes that background.pyw understands
+PACKED = getattr(sys, "frozen", False)  # running as MSeeYou.exe
+TURNED_OFF, ALREADY_OPEN = 3, 4  # exit codes that background.py understands
 _RUN, _RUN_NAME = r"Software\Microsoft\Windows\CurrentVersion\Run", "MSeeYou"
 
 k32.CreateEventW.restype = wt.HANDLE
@@ -311,6 +312,19 @@ class Instance:
         k32.CloseHandle(self.signal)
 
 
+def command(option):
+    """How to start MSeeYou again with this option."""
+    if PACKED:
+        return [sys.executable, option]
+    return [os.path.join(os.path.dirname(sys.executable), "pythonw.exe"),
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), "main.py"), option]
+
+
+def fresh():
+    """Surroundings for another copy, so that a packed one unpacks its own files."""
+    return {**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"}
+
+
 def starts_with_windows():
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN) as key:
@@ -321,10 +335,10 @@ def starts_with_windows():
 
 def start_with_windows(on):
     """Add or remove the sign-in entry, which Task Manager also lists under Startup apps."""
-    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "background.pyw")
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN, 0, winreg.KEY_SET_VALUE) as key:
         if on:
-            winreg.SetValueEx(key, _RUN_NAME, 0, winreg.REG_SZ, f'"{PYTHONW}" "{script}"')
+            winreg.SetValueEx(key, _RUN_NAME, 0, winreg.REG_SZ, 
+                              subprocess.list2cmdline(command("--watch")))
         else:
             try:
                 winreg.DeleteValue(key, _RUN_NAME)

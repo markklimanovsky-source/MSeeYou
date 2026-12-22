@@ -11,8 +11,8 @@ Made for Windows 10 and 11. A fan project, not connected to or endorsed by Marve
 ## Set up once
 
 1. Install [OBS Studio](https://obsproject.com). MSeeYou uses its virtual camera. OBS stays closed.
-2. Install [Python 3.11](https://www.python.org/downloads/windows/) (64-bit), with its "py launcher".
-3. Download this folder and open `MSeeYou.bat`. The first time, it downloads what it needs.
+2. Download `MSeeYou.exe` from this page's **Releases** and put it where it can stay.
+3. Open it. It takes a few seconds. Windows may say the publisher is unknown, because it isn't signed.
 4. In Discord, open User Settings > Voice & Video and set Camera to **OBS Virtual Camera**.
 5. In User Settings > Keybinds, set **Disconnect from Voice Channel** to Ctrl+Shift+Alt+L.
 6. In MSeeYou, press **3** and step out of the picture until it says the background is saved.
@@ -24,7 +24,7 @@ Made for Windows 10 and 11. A fan project, not connected to or endorsed by Marve
 With "start with Discord" on, there's nothing to open. MSeeYou starts and stops with Discord and
 never shows a window by itself. Turn your video on, snap, and you're gone.
 
-To see its window, start `MSeeYou.bat`. Closing the window only hides it again.
+To see its window, open `MSeeYou.exe` again. Closing the window only hides it again.
 
 Your webcam and microphone stay off until Discord shows your video, and snaps only count during
 that time. To have a call without snapping, pick your normal webcam in Discord.
@@ -55,7 +55,7 @@ front, because Windows doesn't let MSeeYou press keys there.
 ## Sound
 
 - A snap plays the moment yours is recognised, then the dust starts after `pause_seconds`.
-- To use your own snap sound, save it in this folder as `snap.mp3`, `snap.wav` or `snap.m4a`. The
+- To use your own snap sound, save it in `C:\Users\<you>\.mseeyou` as `snap.mp3`, `snap.wav` or `snap.m4a`. The
   first 6 seconds are used. Restart Discord afterwards.
 - Your voice breaks up and dies away in the call. Windows has one level per microphone, so this
   turns it down for every program for a few seconds, then puts it back. If MSeeYou is cut off in
@@ -85,7 +85,8 @@ setup program removes the cable.
 
 ## Settings
 
-Edit `config.toml` for the hotkey, camera, timing, sounds, and whether a snap must also be heard.
+Edit `C:\Users\<you>\.mseeyou\config.toml` for the hotkey, camera, timing, sounds, and whether a snap must also be heard. Restart
+Discord afterwards.
 
 ## Privacy
 
@@ -94,13 +95,20 @@ log are kept in `C:\Users\<you>\.mseeyou`.
 
 ## Files
 
+- `main.py`: starts the app or the background part
 - `app.py`: the app
-- `background.pyw`: waits for Discord, then runs the app without a window
+- `background.py`: waits for Discord, then runs the app without a window
 - `snap.py`: recognises a snap by sight and sound
 - `effect.py`: the dust and the background
 - `sound.py`, `voice.py`: the snap and dust sounds, and your voice breaking up
 - `winbits.py`: camera list, hotkey, and noticing when Discord is showing your video
 - `tests.py`: checks that need no webcam or Discord
+
+## Running from the code
+
+Install [Python 3.11](https://www.python.org/downloads/windows/) (64-bit) and open `MSeeYou.bat`. The
+first time, it downloads what it needs. Settings and `snap.mp3` are then read from this folder.
+`build.bat` makes `dist\MSeeYou.exe`.
 
 To start over with a clean setup, delete the `.venv` folder and open `MSeeYou.bat` again.
 

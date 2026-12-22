@@ -596,11 +596,7 @@ class Leaving(unittest.TestCase):
 class Background(unittest.TestCase):
     def watch(self, discord, results):
         """Plays `discord` (open or not, one look at a time) and returns what happened."""
-        from importlib.machinery import SourceFileLoader
-        from importlib.util import module_from_spec, spec_from_loader
-        path = str(Path(__file__).parent / "background.pyw")
-        module = module_from_spec(spec_from_loader("background", SourceFileLoader("background", path)))
-        module.__loader__.exec_module(module)
+        import background
         looks, events = iter(discord), []
 
         class Over(Exception):
@@ -614,7 +610,7 @@ class Background(unittest.TestCase):
         with mock.patch.object(winbits, "discord_running", running), \
                 mock.patch.object(winbits, "starts_with_windows", lambda: True):
             try:
-                module.watch(lambda: events.append("run") or results.pop(0), events.append)
+                background.watch(lambda: events.append("run") or results.pop(0), events.append)
             except Over:
                 return events
 

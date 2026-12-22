@@ -5,6 +5,11 @@ project had a repository.
 
 ## Unreleased
 
+## 0.2.0
+
+- MSeeYou is now a single `MSeeYou.exe` that doesn't need Python. Its settings are in
+  `C:\Users\<you>\.mseeyou`.
+
 ## 0.1.0
 
 ### The snap
