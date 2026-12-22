@@ -88,9 +88,10 @@ setup program removes the cable.
 With **Start with Discord** on, there's nothing to open. MSeeYou starts and stops with Discord and
 never shows a window by itself. Turn your video on, make the gesture, and you're gone.
 
-To see its window, press **Ctrl+Shift+Alt+M** or open MSeeYou from the Start menu. **Hide** in Settings,
-or Esc, hides it again. The red X quits MSeeYou, and with **Start with Discord** on it opens again the
-next time you start Discord. The keys only work while MSeeYou is running.
+While it runs, MSeeYou has an icon by the clock, usually behind the **^** arrow. Click it to see the
+window, or right-click it to turn gestures off or quit. **Ctrl+Shift+Alt+M** and the Start menu show the
+window too. **Hide** or Esc hides it again. **Quit** and the red X close MSeeYou, and with **Start with
+Discord** on it opens again the next time you start Discord.
 
 Your webcam and microphone stay off until Discord shows your video, and gestures only count during
 that time. To have a call without them, pick your normal webcam in Discord.
@@ -101,6 +102,8 @@ that time. To have a call without them, pick your normal webcam in Discord.
 | Practice | Uses the webcam without Discord, so you can play with it. If Discord video is on, the gesture still leaves the call |
 | Try the effect | Plays it without the gesture. Never leaves the call, but the call can see and hear it |
 | Stop, or Space | Stops the effect and brings you back. If you were leaving, you stay in the call |
+| Hide, or Esc | MSeeYou keeps running without its window until Discord closes |
+| Quit, or the red X | Closes MSeeYou. With Start with Discord on, it opens again the next time you start Discord |
 
 | In Settings | What it does |
 |---|---|
@@ -110,8 +113,6 @@ that time. To have a call without them, pick your normal webcam in Discord.
 | Key to show MSeeYou | Click it and press the keys you want: an F-key, or a letter or number with at least two of Ctrl, Shift and Alt. Backspace removes it, and Esc cancels |
 | In the Start menu | Adds MSeeYou there, or takes it out |
 | Sound in the call | Plays the sounds only into the call, to test VB-CABLE with Discord's mic test |
-| Hide this window | MSeeYou keeps running until Discord closes. Esc does the same |
-| Quit MSeeYou | Closes it, like the red X. With Start with Discord on, it opens again the next time you start Discord |
 
 Don't run OBS's own virtual camera at the same time. Only one program can use it.
 

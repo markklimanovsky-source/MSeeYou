@@ -1,6 +1,7 @@
 """Checks that need no webcam, microphone or Discord. Never presses the leave-call keys."""
 import argparse
 import csv
+import ctypes
 import os
 import subprocess
 import sys
@@ -889,6 +890,7 @@ class Menu(unittest.TestCase):
         for name, value in {"Listener": listener, "held_keys": lambda: self.held,
                             "start_with_windows": mock.Mock(), "stay_off": mock.Mock(),
                             "put_in_start_menu": mock.Mock(), "to_front": mock.Mock(),
+                            "Tray": mock.Mock(),
                             "discord_running": lambda: self.discord}.items():
             patch = mock.patch.object(winbits, name, value)
             patch.start()
@@ -927,6 +929,12 @@ class Menu(unittest.TestCase):
             window.refresh(app.message_until - 1)
             window.root.update_idletasks()
             self.assertLessEqual(window.main.winfo_reqwidth(), window.size[0], text)
+        app.message_until = 0
+        for app.automatic in (True, False):  # one line, or the buttons would move away
+            for window.under_mouse in (window.hide_button, window.quit_button):
+                window.refresh(self.now)
+                window.root.update_idletasks()
+                self.assertLess(window.status.winfo_reqheight(), 1.5 * 15 * window.scale + 10)
 
     def test_buttons(self):
         window, app = self.window, self.app
@@ -965,10 +973,51 @@ class Menu(unittest.TestCase):
         self.key(0x1B)
         self.assertEqual((self.window.visible, self.app.done), (False, False))
         self.assertEqual(self.app.practice_until, 0)  # the webcam doesn't stay on unseen
+        self.window.visible = True
+        self.window.hide_button.invoke()
+        self.assertEqual((self.window.visible, self.app.done), (False, False))
         winbits.stay_off.assert_not_called()
-        self.window.root.tk.call(self.window.root.protocol("WM_DELETE_WINDOW"))
+        for quit in (self.window.quit_button.invoke,
+                     lambda: self.window.root.tk.call(self.window.root.protocol("WM_DELETE_WINDOW"))):
+            self.app.done = False
+            quit()
+            self.assertTrue(self.app.done)
+            winbits.stay_off.assert_called_once()  # or it would be back within seconds
+            winbits.stay_off.reset_mock()
+
+    def test_hide_and_quit_are_explained_while_you_point_at_them(self):
+        window, app = self.window, self.app
+        before = app.status(self.now)
+        for button, words in ((window.hide_button, "Ctrl + Shift + Alt + M"), (window.quit_button, "red X")):
+            window._point_at(button)
+            window.refresh(self.now)
+            self.assertIn(words, window.status["text"])
+            window._point_at(None)
+            window.refresh(self.now)
+            self.assertEqual(window.status["text"], before)
+        window._point_at(window.hide_button)
+        window.hide()  # the mouse can't leave a button that's gone
+        window.refresh(self.now)
+        self.assertEqual(window.status["text"], before)
+
+    def test_the_menu_of_the_icon(self):
+        import app
+        self.app.output, self.args.seconds = mock.Mock(), 5
+        self.app.watcher = mock.Mock(video_on=False)
+        instance, seen = mock.Mock(), []
+
+        def next_round():  # each round, choose something from the menu, as its own thread would
+            menu = {text: (ticked, action) for text, ticked, action in winbits.Tray.call_args[0][2]()}
+            seen.append(menu["Enabled"][0])
+            menu["Open MSeeYou" if len(seen) == 1 else "Enabled" if len(seen) == 2 else "Quit"][1]()
+            return False
+        instance.asked_to_show = next_round
+        with mock.patch.object(app, "Window"):
+            self.app.run(instance)
+        instance.ask_to_show.assert_called_once()
+        self.assertEqual(seen[:3], [True, True, False])
         self.assertTrue(self.app.done)
-        winbits.stay_off.assert_called_once()  # or it would be back within seconds
+        winbits.Tray.return_value.stop.assert_called_once()  # or the icon would stay behind
 
     def test_hidden_it_closes_with_discord_but_not_before_it(self):
         import app
@@ -1076,6 +1125,35 @@ class Menu(unittest.TestCase):
         window.return_value.open.assert_called_once()
         self.assertEqual(self.listening, [])
 
+    def test_the_icon_by_the_clock(self):
+        class Which(ctypes.Structure):
+            _fields_ = [("size", winbits.wt.DWORD), ("window", winbits.wt.HWND),
+                        ("number", winbits.wt.UINT), ("guid", ctypes.c_ubyte * 16)]
+        where = winbits.shell32.Shell_NotifyIconGetRect
+
+        def is_there(tray):
+            which = Which(ctypes.sizeof(Which), tray.window, 1)
+            return where(ctypes.byref(which), ctypes.byref(winbits.wt.RECT())) == 0
+        clicked, chosen, threads = threading.Event(), threading.Event(), []
+        tray = REAL_TRAY(Path(winbits.__file__).with_name("icon.ico"), clicked.set, lambda: [
+            ("One", False, None), ("Two", True, lambda: (threads.append(threading.get_ident()), chosen.set()))])
+        self.addCleanup(tray.stop)
+        self.assertTrue(tray.works and is_there(tray))
+        post = winbits.u32.PostMessageW
+        post(tray.window, tray.CLICK, 1, 0x0202)
+        self.assertTrue(clicked.wait(2))
+        with mock.patch.object(winbits.u32, "TrackPopupMenu", return_value=2), \
+                mock.patch.object(winbits.u32, "SetForegroundWindow"):  # don't really open it
+            post(tray.window, tray.CLICK, 1, 0x0205)
+            self.assertTrue(chosen.wait(2))
+        self.assertEqual(threads, [tray.ident])
+        winbits.shell32.Shell_NotifyIconW(2, ctypes.byref(tray.data))  # the taskbar is gone...
+        self.assertFalse(is_there(tray))
+        winbits.u32.SendMessageW(winbits.wt.HWND(tray.window), tray.restarted, 0, 0)  # ... and back
+        self.assertTrue(is_there(tray))
+        tray.stop()
+        self.assertFalse(tray.is_alive() or is_there(tray))
+
     def test_the_shortcut_is_heard(self):
         heard = threading.Event()
         listener = REAL_LISTENER("f24", heard.set)  # a key that hardly any keyboard has
@@ -1090,7 +1168,7 @@ class Menu(unittest.TestCase):
         again.stop()
 
 
-REAL_LISTENER, REAL_PRESS = winbits.Listener, winbits.press_hotkey
+REAL_LISTENER, REAL_PRESS, REAL_TRAY = winbits.Listener, winbits.press_hotkey, winbits.Tray
 
 
 class Background(unittest.TestCase):

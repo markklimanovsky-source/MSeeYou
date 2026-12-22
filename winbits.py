@@ -228,9 +228,9 @@ _HANDLER = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wt.HWND, wt.UINT, wt.WPARAM, wt.
                               ctypes.c_size_t, ctypes.c_size_t)
 
 
-def block_alt_menu(window):
-    """Alt would open the menu of the title bar, and everything would wait until it's closed.
-    Keep what this returns for as long as the window exists."""
+def _handle_messages(window, takes):
+    """Let `takes(message, w, l)` see the window's messages first. It returns True for those that
+    end there. Keep what this returns for as long as the window exists."""
     comctl = ctypes.WinDLL("comctl32")
     comctl.DefSubclassProc.restype = ctypes.c_ssize_t
     comctl.DefSubclassProc.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
@@ -238,11 +238,114 @@ def block_alt_menu(window):
 
     @_HANDLER
     def handle(window, message, w, l, *_):
-        if message == 0x0112 and w & 0xFFF0 == 0xF100:  # WM_SYSCOMMAND, SC_KEYMENU
-            return 0
-        return comctl.DefSubclassProc(window, message, w, l)
+        return 0 if takes(message, w, l) else comctl.DefSubclassProc(window, message, w, l)
     comctl.SetWindowSubclass(window, handle, 1, 0)
     return handle
+
+
+def block_alt_menu(window):
+    """Alt would open the menu of the title bar, and everything would wait until it's closed."""
+    return _handle_messages(window, lambda message, w, l:  # WM_SYSCOMMAND, SC_KEYMENU
+                            message == 0x0112 and w & 0xFFF0 == 0xF100)
+
+
+# ------------------------------------------------------ the icon by the clock
+
+shell32 = ctypes.WinDLL("shell32")
+
+
+class _NOTIFYICONDATAW(ctypes.Structure):
+    _fields_ = [("size", wt.DWORD), ("window", wt.HWND), ("number", wt.UINT), ("flags", wt.UINT),
+                ("message", wt.UINT), ("icon", wt.HICON), ("tip", wt.WCHAR * 128),
+                ("state", wt.DWORD), ("mask", wt.DWORD), ("info", wt.WCHAR * 256),
+                ("version", wt.UINT), ("title", wt.WCHAR * 64), ("infoflags", wt.DWORD),
+                ("guid", ctypes.c_ubyte * 16), ("balloon", wt.HICON)]
+
+
+shell32.Shell_NotifyIconW.argtypes = [wt.DWORD, ctypes.POINTER(_NOTIFYICONDATAW)]
+u32.CreateWindowExW.restype = wt.HWND
+u32.CreateWindowExW.argtypes = [wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD, *[ctypes.c_int] * 4,
+                                wt.HWND, wt.HMENU, wt.HINSTANCE, wt.LPVOID]
+u32.DestroyWindow.argtypes = [wt.HWND]
+u32.DispatchMessageW.argtypes = [ctypes.POINTER(wt.MSG)]
+u32.DispatchMessageW.restype = ctypes.c_ssize_t
+u32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+u32.LoadImageW.restype = u32.LoadIconW.restype = wt.HICON
+u32.LoadImageW.argtypes = [wt.HINSTANCE, wt.LPCWSTR, wt.UINT, ctypes.c_int, ctypes.c_int, wt.UINT]
+u32.LoadIconW.argtypes = [wt.HINSTANCE, ctypes.c_void_p]
+u32.DestroyIcon.argtypes = [wt.HICON]
+u32.CreatePopupMenu.restype = wt.HMENU
+u32.AppendMenuW.argtypes = [wt.HMENU, wt.UINT, ctypes.c_size_t, wt.LPCWSTR]
+u32.SetMenuDefaultItem.argtypes = [wt.HMENU, wt.UINT, wt.UINT]
+u32.DestroyMenu.argtypes = [wt.HMENU]
+u32.TrackPopupMenu.argtypes = [wt.HMENU, wt.UINT, *[ctypes.c_int] * 3, wt.HWND, ctypes.c_void_p]
+
+
+class Tray(threading.Thread):
+    """The icon by the clock. A click calls `clicked`, and a right click opens a menu with what
+    `menu()` returns: (text, whether it's ticked, what to call).
+
+    It has a window and a thread of its own, because everything in that thread waits while the menu
+    is open. So what it calls runs in that thread too."""
+
+    CLICK, WINDOW = 0x8001, "MSeeYou by the clock"
+
+    def __init__(self, icon, clicked, menu):
+        super().__init__(daemon=True)
+        self.icon, self.clicked, self.menu = icon, clicked, menu
+        self.works, self.ready = False, threading.Event()
+        self.start()
+        self.ready.wait(5)
+
+    def run(self):
+        self.number = k32.GetCurrentThreadId()
+        # An ordinary window that's never shown: others don't hear that the taskbar has restarted
+        self.window = u32.CreateWindowExW(0, "STATIC", self.WINDOW, 0, 0, 0, 0, 0, None, None, None, None)
+        self.restarted = u32.RegisterWindowMessageW("TaskbarCreated")
+        handler = _handle_messages(self.window, self._takes)
+        size = u32.GetSystemMetrics(49), u32.GetSystemMetrics(50)
+        picture = self.icon and u32.LoadImageW(None, str(self.icon), 1, *size, 0x10)  # from a file
+        self.data = _NOTIFYICONDATAW(ctypes.sizeof(_NOTIFYICONDATAW), self.window, 1, 7, self.CLICK,
+                                     picture or u32.LoadIconW(None, 32512), "MSeeYou")
+        self._add()
+        self.ready.set()
+        message = wt.MSG()
+        while u32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
+            u32.DispatchMessageW(ctypes.byref(message))
+        shell32.Shell_NotifyIconW(2, ctypes.byref(self.data))
+        u32.DestroyWindow(self.window)
+        if picture:
+            u32.DestroyIcon(picture)
+        del handler
+
+    def _add(self):
+        self.works = bool(shell32.Shell_NotifyIconW(0, ctypes.byref(self.data)))
+
+    def _takes(self, message, w, l):
+        if message == self.restarted:
+            self._add()
+        elif message == self.CLICK and l == 0x0202:  # left button up
+            self.clicked()
+        elif message == self.CLICK and l == 0x0205:  # right button up
+            self._open_menu()
+        return message == self.CLICK
+
+    def _open_menu(self):
+        items, menu, mouse = self.menu(), u32.CreatePopupMenu(), wt.POINT()
+        for number, (text, ticked, _) in enumerate(items, 1):
+            u32.AppendMenuW(menu, 8 if ticked else 0, number, text)
+        u32.SetMenuDefaultItem(menu, 1, 0)  # bold: it's what a click does
+        u32.GetCursorPos(ctypes.byref(mouse))
+        u32.SetForegroundWindow(self.window)  # or it wouldn't close when you click elsewhere
+        chosen = u32.TrackPopupMenu(menu, 0x0182, mouse.x, mouse.y, 0, self.window, None)
+        u32.PostMessageW(self.window, 0, 0, 0)
+        u32.DestroyMenu(menu)
+        if chosen:
+            items[chosen - 1][2]()
+
+    def stop(self):
+        u32.PostThreadMessageW(self.number, 0x0012, 0, 0)  # WM_QUIT
+        self.join(5)
 
 
 # ------------------------------------------------------- is Discord watching?

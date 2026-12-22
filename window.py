@@ -32,6 +32,7 @@ class Window:
             pass
         self.app, self.visible, self.capturing, self.drawn = app, False, False, None
         self.shown, self.odd, self.pressing = {}, False, ""
+        self.under_mouse = None  # Hide or Quit, which are explained while you point at them
         self.root = tk.Tk(className="MSeeYou")
         self.root.withdraw()
         self.root.title("MSeeYou")
@@ -119,8 +120,15 @@ class Window:
         self.practice.pack(side="left")
         self._button(self.everyday, "Try the effect", lambda: self.app.try_effect(now())
                      ).pack(side="left", padx=gap)
+        self.hide_button = self._button(self.everyday, "Hide", self.app.hide)
+        self.quit_button = self._button(self.everyday, "Quit", self.app.quit)
+        self.quit_button.pack(side="right")
+        self.hide_button.pack(side="right", padx=gap)
         self._button(self.everyday, "Settings", lambda: self.turn_to(self.settings)
                      ).pack(side="right")
+        for button in (self.hide_button, self.quit_button):
+            button.bind("<Enter>", lambda event: self._point_at(event.widget), add=True)
+            button.bind("<Leave>", lambda event: self._point_at(None), add=True)
         self.stop = self._button(self.foot, "", lambda: self.app.stop(now()), RED, BACK)
 
     def _build_settings(self):
@@ -164,10 +172,6 @@ class Window:
         self.start_menu = switch(line, self.app.toggle_start_menu)
         line, _ = row("Sound in the call", "Plays it only into the call, to test VB-CABLE")
         button(line, "Test", self.app.test_call_sound)
-        line, self.hide_help = row("Hide this window", "")
-        button(line, "Hide (Esc)", self.app.hide)
-        line, self.quit_help = row("Quit MSeeYou", "")
-        button(line, "Quit", self.app.quit)
         self.note = tk.Label(page, bg=BACK, fg=TEXT, font=self.font(13), anchor="w",
                              justify="left", wraplength=self.size[0] - 3 * gap)
         self.note.pack(fill="x", padx=gap, pady=(self.px(4), gap))
@@ -178,6 +182,20 @@ class Window:
         self.capture(False)
         self.page = page
         page.tkraise()
+
+    def _point_at(self, button):
+        self.under_mouse = button
+
+    def _explained(self):
+        """What the button under the mouse does, or ""."""
+        if self.under_mouse is self.hide_button:
+            key = f" or {winbits.spell(self.app.show_key)}" if self.app.show_key else ""
+            return f"Keeps running. The icon by the clock{key} brings it back"
+        if self.under_mouse is self.quit_button:
+            return "Like the red X. " + ("It opens again the next time you start Discord"
+                                         if self.app.automatic
+                                         else "Gestures stop working until you open it again")
+        return ""
 
     def _save_background(self):
         self.turn_to(self.main)  # where you can see the countdown and yourself
@@ -235,7 +253,7 @@ class Window:
     def hide(self):
         self.turn_to(self.main)
         self.root.withdraw()
-        self.visible = False
+        self.visible, self.under_mouse = False, None
 
     def show(self, picture, now):
         """Draw the newest picture and handle clicks. Needed while hidden too, or Windows thinks
@@ -270,7 +288,8 @@ class Window:
 
     def refresh(self, now):
         app, gap = self.app, self.px(12)
-        self._set(self.status, text=app.status(now))
+        busy = app.state in ("leaving", "gone")
+        self._set(self.status, text=not busy and self._explained() or app.status(now))
         self._set(self.note, text=app.message if now < app.message_until else "")
         above = dict(before=self.cards, fill="x", padx=gap, pady=(gap, 0))
         self._place(self.save, app.enabled and not app.room.saved, **above)
@@ -281,7 +300,6 @@ class Window:
         on = now < app.practice_until
         self._set(self.practice, text="Practice is on" if on else "Practice",
                   bg=GREEN if on else RAISED, fg=BACK if on else TEXT)
-        busy = app.state in ("leaving", "gone")
         self._place(self.stop, busy, fill="x")
         self._place(self.everyday, not busy, fill="x")
         self._set(self.stop, text="Stop and stay in the call (Space)" if app.for_real
@@ -297,12 +315,6 @@ class Window:
                   fg=BACK if self.capturing else TEXT)
         self._set(self.key_help, text="Esc cancels, Backspace removes it" if self.capturing
                   else "Brings this window back while it's hidden")
-        self._set(self.hide_help, text="Keeps running. "
-                  + (f"{winbits.spell(app.show_key)} brings it back" if app.show_key
-                     else "Open MSeeYou again to bring it back"))
-        self._set(self.quit_help, text="Like the red X. "
-                  + ("It opens again the next time you start Discord" if app.automatic
-                     else "Gestures stop working until you open it again"))
 
     def destroy(self):
         self.root.destroy()

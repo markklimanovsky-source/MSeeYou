@@ -12,7 +12,9 @@ project had a repository.
 - New window with buttons instead of number keys. The everyday ones are on the main page, and the rest
   are in Settings.
 - Press Ctrl+Shift+Alt+M to show the window while it's hidden. You can choose other keys in Settings.
-- The red X now quits MSeeYou. Hide is in Settings, or press Esc.
+- MSeeYou has an icon by the clock while it runs. Click it to show the window, or right-click it to turn
+  gestures off or quit.
+- The red X now quits MSeeYou. Hide and Quit are on the main page, and Esc hides it too.
 - Switch between characters in the window. The choice is remembered.
 - MSeeYou can add itself to the Start menu, and has its own icon.
 - "Try the effect" starts the webcam by itself, so you only click once.

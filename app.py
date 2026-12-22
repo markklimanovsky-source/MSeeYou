@@ -538,6 +538,11 @@ class MSeeYou:
         if problem:
             self.say(f"{problem}. Choose another key in Settings", 15)
         self.watcher.start()
+        asked = deque()  # by the icon's menu, which has a thread of its own
+        tray = winbits.Tray(icon if icon.exists() else None, instance.ask_to_show, lambda: [
+            ("Open MSeeYou", False, instance.ask_to_show),
+            ("Enabled", self.enabled, lambda: asked.append(self.toggle_enabled)),
+            ("Quit", False, lambda: asked.append(self.quit))])
         blank = np.full((HEIGHT, WIDTH, 3), 24, np.uint8)
         ends = time.perf_counter() + self.args.seconds if self.args.seconds else float("inf")
         look, slow = 0.0, deque(maxlen=20000)
@@ -548,6 +553,8 @@ class MSeeYou:
                 now = time.perf_counter()
                 picture = self.tick(now)
                 self.output.send(blank if picture is None else picture)
+                while asked:
+                    asked.popleft()()
                 if instance.asked_to_show():
                     self.window.open()
                     self.with_discord = self.args.background
@@ -565,6 +572,7 @@ class MSeeYou:
                         break
                 self.output.sleep_until_next_frame()
         finally:
+            tray.stop()
             self.stop_listening()
             if self.webcam:
                 self.sleep(time.perf_counter())
@@ -605,7 +613,7 @@ def main():
                 ctypes.windll.user32.MessageBoxW(
                     None, "MSeeYou is already running, so these options were ignored:\n"
                     f"{' '.join(sys.argv[1:])}\n\nYour gesture will leave the call if Discord video is on. "
-                    "To use the options, quit it in its Settings first.", "MSeeYou", 0x30)
+                    "To use the options, quit it first.", "MSeeYou", 0x30)
         sys.exit(winbits.ALREADY_OPEN)
 
     DATA.mkdir(exist_ok=True)
