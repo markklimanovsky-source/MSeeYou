@@ -504,34 +504,50 @@ class Bifrosts(unittest.TestCase):
 
 
 class OpticBlasts(unittest.TestCase):
-    def test_the_beams_come_from_the_eyes_and_leave_exactly_the_room(self):
+    def test_the_beam_stays_at_the_side_then_swings_in_and_leaves_exactly_the_room(self):
         room, frame, mask = scene()
-        effect, times, red = OpticBlast(room, mask, 1, 0.4, 2.6, seed=1, rest=0.3, face=FACE), [], {}
-        red_share = {}
+        effect, times = OpticBlast(room, mask, 1, 0.4, 2.6, seed=1, rest=0.3, face=FACE), []
+        red, strip, share = {}, {}, {}
         while not effect.finished:
             start = time.perf_counter()
             picture = effect.step(frame, None, 1 / FPS)
             times.append(1000 * (time.perf_counter() - start))
             self.assertEqual((picture.shape, picture.dtype), (room.shape, np.uint8))
             self.assertLess(effect.clock, 5)
-            change = picture.astype(int)[..., 2] - frame[..., 2]
-            red[round(effect.clock, 1)] = [change[y - 8:y + 8, x - 8:x + 8].mean()
-                                           for x, y in ((600, 270), (680, 270), (563, 600), (200, 100))]
-            red_share[round(effect.clock, 1)] = (picture[::8, ::8, 2] > 240).mean()
+            now = round(effect.clock, 1)
+            red[now] = [(picture.astype(int)[..., 2] - frame[..., 2])[y - 8:y + 8, x - 8:x + 8].mean()
+                        for x, y in ((600, 270), (680, 270), (200, 270), (1080, 270), (200, 600))]
+            column = picture[:, 200].astype(int)
+            white = np.nonzero(column.min(axis=1) > 190)[0]
+            strip[now] = len(white), white.mean() if len(white) else 0, \
+                np.sum((column[:, 2] > 200) & (column[:, :2].max(axis=1) < 190))
+            share[now] = (picture[::8, ::8, 2] > 215).mean()
             if effect.clock < 2.6:
                 last = picture
         print(f"\n  blast: {np.median(times):.1f} ms typical, {max(times):.1f} ms worst")
         self.assertGreater(min(red[0.4][:2]), 40)  # the eyes light up first
         self.assertLess(red[0.4][2], 5)
-        self.assertGreater(min(red[0.7][:3]), 40)  # then the beams, but not everywhere
-        self.assertLess(red[0.7][3], 5)
-        shares = [red_share[t] for t in (0.7, 1.2, 1.7, 2.0, 2.3, 2.5)]  # they swing up to the camera
-        self.assertEqual(shares, sorted(shares))
-        self.assertLess(shares[0], 0.25)
-        self.assertGreater(shares[-1], 0.99)
+        for now in (0.7, 1.0, 1.4, 1.8):  # then it goes out at the side away from the hand
+            self.assertGreater(red[now][2], 60)
+            self.assertLess(max(red[now][3:]), 5)
+            thick, height, around = strip[now]
+            self.assertTrue(8 < thick < 40 and around > 3 * thick, strip[now])  # white inside red
+            self.assertAlmostEqual(height, 270, delta=12)  # at eye level, and it doesn't move
+            self.assertLess(share[now], 0.3)
+        self.assertGreater(share[2.5], 0.9)  # and suddenly it's everywhere
         self.assertGreater(last[..., 2].min(), 200)  # nothing of you or the room shows at the end
         self.assertGreaterEqual(effect.clock, 2.6 + OpticBlast.AFTER + 0.3)
         np.testing.assert_array_equal(effect.step(frame, None, 1 / FPS), room)
+
+    def test_which_side_the_beam_takes(self):
+        room, frame, mask = scene()
+        looking_right = FACE + np.float32([(0, 0), (0, 0), (30, 0), (0, 0), (0, 0), (0, 0)])
+        for hand, face, toward in ((1, FACE, -1), (-1, FACE, 1), (1, looking_right, 1),
+                                   (1, FACE - (500, 0), 1)):  # there's no room on the left
+            effect = OpticBlast(room, mask, hand, 0.1, 1.0, seed=2, face=face)
+            for _ in range(10):
+                effect.step(frame, None, 1 / FPS)
+            self.assertEqual(effect.toward, toward)
 
     def test_any_face_or_none(self):
         room, frame, mask = scene()
