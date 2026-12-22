@@ -373,7 +373,7 @@ class Bifrosts(unittest.TestCase):
             seen[round(effect.clock, 1)] = picture[shoulder].astype(int)
         print(f"\n  bifrost: {np.median(times):.1f} ms typical, {max(times):.1f} ms worst")
         self.assertLess(np.abs(seen[0.1] - frame[shoulder]).mean(), 60)  # still there
-        self.assertLess(np.abs(seen[2.2] - room[shoulder]).mean(), 12)  # gone
+        self.assertLess(np.abs(seen[2.4] - room[shoulder]).mean(), 12)  # gone
         np.testing.assert_array_equal(effect.step(frame, None, 1 / FPS), room)
 
     def test_the_beam_is_white_and_covers_you_before_you_are_gone(self):
@@ -383,7 +383,7 @@ class Bifrosts(unittest.TestCase):
         people = [np.where(you[..., None], shade, frame).astype(np.uint8) for shade in (0, 255)]
         effects = [Bifrost(room, mask, 1, 2.4, seed=1) for _ in people]
         shows, white = {}, {}
-        while effects[0].clock < 2.4 * Bifrost.GONE:
+        while effects[0].clock < 2.4 * effects[0].gone:
             black, light = (e.step(p, mask, 1 / FPS)[you].astype(int) for e, p in zip(effects, people))
             now = round(effects[0].clock / 2.4, 2)
             shows[now], white[now] = (light - black).mean() / 255, black.min(axis=1).mean()
@@ -394,20 +394,20 @@ class Bifrosts(unittest.TestCase):
         self.assertGreater(at(shows, 0.03), 0.8)
         self.assertGreater(at(shows, 0.15), 0.15)  # not all at once
         self.assertLess(at(shows, Bifrost.LIFT), 0.12)
-        self.assertLess(at(shows, 0.55), 0.03)
+        self.assertLess(at(shows, 0.7), 0.03)
         self.assertGreater(at(white, Bifrost.LIFT), 190)
 
-    def test_the_beam_leaves_quickly_and_only_near_the_end(self):
+    def test_the_beam_leaves_within_a_moment_and_the_room_stays(self):
         room, frame, mask = scene()
-        effect, left = Bifrost(room, mask, 1, 4.7, seed=1), {}
-        while effect.clock < 4.7:
-            picture = effect.step(frame, mask, 1 / FPS)[:, 600:680].astype(int)
-            left[effect.clock / 4.7] = np.abs(picture - room[:, 600:680]).mean(axis=(1, 2)) > 25
-        whole = [t for t, rows in left.items() if t > Bifrost.GONE and rows.all()]
-        gone = [t for t, rows in left.items() if t > Bifrost.GONE and not rows.any()]
-        self.assertGreater(max(whole), 0.75)
-        self.assertLess((min(gone) - max(whole)) * 4.7, 0.7)
-        self.assertLess(min(gone), 0.93)
+        effect, left = Bifrost(room, mask, 1, 3.5, seed=1, rest=1.2), {}
+        while not effect.finished:
+            picture = effect.step(frame, mask if effect.clock < 3.5 else None, 1 / FPS)[:, 600:680]
+            left[effect.clock] = np.abs(picture.astype(int) - room[:, 600:680]).mean(axis=(1, 2)) > 25
+        whole = max(t for t, rows in left.items() if rows.all())
+        gone = min(t for t, rows in left.items() if t > whole and not rows.any())
+        self.assertAlmostEqual(whole, 3.5 - Bifrost.LEAVE, delta=0.1)
+        self.assertLess(gone - whole, 0.3)
+        self.assertGreaterEqual(effect.clock, 4.7)
 
     def test_the_light_has_no_seam(self):
         room, _, mask = scene()
@@ -834,17 +834,15 @@ class Leaving(unittest.TestCase):
 
     def test_the_bifrost_follows_its_sound(self):
         from characters import Thor
-        for quiet, loud, fading in ((0.45, 2.9, 1.1), (0, 2.4, 0.6), (0.3, 0.6, 0.2), (0, 6, 0)):
+        for quiet, loud, fading in ((0.45, 2.9, 1.5), (0, 2.4, 0.6), (0.3, 1.5, 0.2), (0, 6, 0)):
             volume = np.concatenate([np.full(round(20 * quiet), 0.1), np.full(round(20 * loud), 0.5),
                                      np.linspace(0.3, 0, round(20 * fading))])
             length = quiet + loud + fading
-            pause, seconds = Thor.fit(volume, length)
-            self.assertAlmostEqual(pause + Bifrost.SLAM * seconds, quiet, delta=0.4)  # lands
-            self.assertLessEqual(pause + Bifrost.GONE * seconds, quiet + loud + 0.41)  # the flash
-            self.assertLess(pause + seconds, length + 1)
-        pause, seconds = Thor.fit(np.array([0.1] * 9 + [0.5] * 58 + [0.1] * 30), 4.85)
-        self.assertAlmostEqual(pause + Bifrost.SLAM * seconds, 0.45, delta=0.03)
-        self.assertAlmostEqual(pause + Bifrost.GONE * seconds, 3.35, delta=0.1)
+            pause, seconds, rest = Thor.fit(volume, length)
+            self.assertAlmostEqual(pause + Bifrost.SLAM * seconds, quiet, delta=0.55 if not quiet else 0.03)
+            leaves = pause + seconds - Bifrost.LEAVE
+            self.assertAlmostEqual(leaves, quiet + loud, delta=0.55 if not quiet else 0.03)
+            self.assertAlmostEqual(pause + seconds + rest, max(length, pause + seconds))  # all of it
 
     def test_every_character_has_working_sounds(self):
         from characters import CHARACTERS

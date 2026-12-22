@@ -5,6 +5,8 @@ project had a repository.
 
 ## Unreleased
 
+- Thor's beam shoots up in a quarter of a second, right when its sound stops being loud.
+
 ## 0.3.0
 
 - New character: **Loki**. Hold up an open hand and turn it around, and green light passes through you.

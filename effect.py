@@ -434,11 +434,14 @@ class Illusion(Vanishing):
 class Bifrost(Vanishing):
     """The rainbow bridge slams down on you, pulls you up into the light, and is gone."""
 
-    SLAM, LIFT, GONE = 0.06, 0.36, 0.66  # when the beam lands, you rise, and only light is left
-    LEAVE, OUT = 0.76, 0.90  # when the beam shoots up, faster and faster, and when it's out of sight
+    SLAM, LIFT = 0.08, 0.48  # when the beam lands, and when you rise. The end is at 1
+    FLASH, LEAVE = 0.40, 0.25  # seconds before the end: you're gone, and the beam shoots up
 
-    def __init__(self, room, person, side, seconds=2.4, seed=None):
+    def __init__(self, room, person, side, seconds=2.4, seed=None, rest=0.0):
+        """The beam is out of sight after `seconds`. The empty room stays for `rest` seconds more."""
         super().__init__(room, person, side, seconds, seed)
+        self.rest = rest
+        self.gone = max(self.LIFT + 0.05, 1 - self.FLASH / seconds)
         _, x0, x1, _, _ = self._extent(person)
         self.middle = (x0 + x1) / 2
         self.reach = float(np.clip(0.56 * (x1 - x0), 170, 480))  # half as wide as the beam gets
@@ -467,24 +470,24 @@ class Bifrost(Vanishing):
 
     @property
     def finished(self):
-        return self.clock >= self.seconds and len(self.sparks) == 0
+        return self.clock >= self.seconds + self.rest and len(self.sparks) == 0
 
     def step(self, frame, person, dt):
         """The next picture. `person` can be None once `clock` has passed `seconds`."""
         self.clock += dt
         now = self.clock / self.seconds
-        picture = self._people(frame, person, now) if now < self.GONE else self.room.copy()
+        picture = self._people(frame, person, now) if now < self.gone else self.room.copy()
         if now < 1:
             self._beam(picture, now)
             self._throw(now, dt)
         self._move_sparks(dt, jitter=120, gravity=520)
         if len(self.sparks):
             self._glow(picture, np.zeros((self.height // 4, self.width // 4, 3), np.float32))
-        flash = 0.45 * np.exp(-((now - self.SLAM - 0.015) / 0.03) ** 2) \
-            + 0.8 * np.exp(-((now - self.GONE) / 0.05) ** 2)
+        flash = 0.45 * np.exp(-((now - self.SLAM - 0.02) / 0.04) ** 2) \
+            + 0.8 * np.exp(-((now - self.gone) * self.seconds / 0.12) ** 2)
         if flash > 0.01 and now < 1:
             picture = cv2.convertScaleAbs(picture, alpha=1 - flash, beta=255 * flash)
-        shake = 9 * float(np.exp(-max(0.0, now - self.SLAM) / 0.07)) * (self.SLAM < now < self.LIFT)
+        shake = 9 * float(np.exp(-max(0.0, now - self.SLAM) / 0.09)) * (self.SLAM < now < self.LIFT)
         if shake > 0.6:
             dx, dy = self.rng.uniform(-shake, shake, 2)
             picture = cv2.warpAffine(picture, np.float32([[1, 0, dx], [0, 1, dy]]),
@@ -501,7 +504,7 @@ class Bifrost(Vanishing):
         x, y, w, h = cv2.boundingRect((body > 0).astype(np.uint8))
         if w == 0:
             return picture
-        lift = max(0.0, (now - self.LIFT) / (self.GONE - self.LIFT))
+        lift = max(0.0, (now - self.LIFT) / (self.gone - self.LIFT))
         you, body = frame[y:, x:x + w], body[y:, x:x + w]
         lit = 0.9 * settle * np.exp(-(self.x[x // 2:(x + w + 1) // 2] / self.reach) ** 2).mean()
         you = cv2.convertScaleAbs(you, alpha=1 + 0.45 * lit, beta=20 * lit + 150 * lift)
@@ -522,32 +525,31 @@ class Bifrost(Vanishing):
 
     def _beam(self, picture, now):
         fall = min(1.0, now / self.SLAM)
-        leave = float(np.clip((now - self.LEAVE) / (self.OUT - self.LEAVE), 0, 1)) ** 2
-        opened = float(smoothstep((now - self.SLAM * 0.7) / 0.10))
+        leave = float(np.clip(1 - (1 - now) * self.seconds / self.LEAVE, 0, 1)) ** 1.5
+        opened = float(smoothstep((now - self.SLAM * 0.7) / 0.13))
         half = self.reach * (0.10 + 0.90 * opened) * (1 - 0.93 * leave) * (1 + 0.03 * np.sin(self.clock * 38))
-        strength = 1 - float(smoothstep((now - self.OUT + 0.02) / 0.04))
         far = np.abs(self.x)
         beam = 1 / (1 + np.exp(np.clip((far - half) / (0.05 * half + 3), -30, 30)))
         core = np.exp(-(self.x / (0.30 * half + 1)) ** 2)
         # It gets thicker while it's on you, until nothing shows through
         solid = 0.62 + 0.30 * float(smoothstep((now - self.SLAM) / (self.LIFT - self.SLAM))) \
-            + 0.08 * float(smoothstep((now - self.LIFT) / (0.6 * (self.GONE - self.LIFT))))
+            + 0.08 * float(smoothstep((now - self.LIFT) / (0.6 * (self.gone - self.LIFT))))
         air = np.exp(-far / (0.9 * half + 60))
         down = np.ones_like(self.y)
         if fall < 1:
             down = 1 / (1 + np.exp(np.clip((self.y - fall * (self.height + 120)) / 14, -30, 30)))
         if leave > 0:  # it's pulled up again, from the bottom
-            down = 1 / (1 + np.exp(np.clip((self.y - (1.2 - 1.45 * leave) * self.height) / 40, -30, 30)))
+            down = 1 / (1 + np.exp(np.clip((self.y - (1.1 - 1.35 * leave) * self.height) / 40, -30, 30)))
         rows = len(self.streaks) - len(self.y)
         start = int(-self.clock * 330) % rows
         layer = self.streaks[start:start + len(self.y)] * (solid * beam)[None, :, None]
         layer += np.outer(np.ones_like(self.y), 45 * core * beam + 26 * air)[..., None]
-        layer *= (strength * down)[:, None, None]
+        layer *= down[:, None, None]
         layer = np.clip(layer, 0, 255).astype(np.uint8)
         # The beam is in front of what's there, and isn't just added to it
         inside = np.nonzero(beam > 0.02)[0]
         columns = np.s_[:, inside[0] * 2:inside[-1] * 2 + 2]
-        dim = 1 - solid * strength * np.outer(down, beam[inside[0]:inside[-1] + 1])
+        dim = 1 - solid * np.outer(down, beam[inside[0]:inside[-1] + 1])
         dim = cv2.resize((dim * 255).astype(np.uint8), (2 * (inside[-1] - inside[0] + 1), self.height))
         picture[columns] = cv2.multiply(picture[columns], cv2.merge([dim] * 3), scale=1 / 255)
         cv2.add(picture, cv2.resize(layer, (self.width, self.height), interpolation=cv2.INTER_LINEAR),
@@ -555,8 +557,8 @@ class Bifrost(Vanishing):
 
     def _throw(self, now, dt):
         """Sparks fly from where the beam hits, and a last few when it's gone."""
-        rate = 2600 * np.exp(-((now - self.SLAM - 0.03) / 0.05) ** 2) \
-            + (420 if self.SLAM < now < self.GONE else 0)
+        rate = 2600 * np.exp(-((now - self.SLAM - 0.04) / 0.067) ** 2) \
+            + (420 if self.SLAM < now < self.gone else 0)
         n = self.rng.poisson(rate * dt)
         if not n:
             return
