@@ -19,7 +19,8 @@ import sound
 import voice
 import winbits
 from effect import Bifrost, Dust, Illusion, OpticBlast, Room, Shrink, Flames
-from hands import FINGERS, BurstDetector, CatchDetector, FlipDetector, PinchDetector, TempleDetector, straightness
+from hands import (FINGERS, BurstDetector, CatchDetector, FlipDetector, PalmsDetector, PinchDetector,
+                   PullDetector, TempleDetector, straightness, with_hands)
 from snap import ClickDetector, SnapConfirmer, SnapDetector, measure
 
 FPS = 30
@@ -256,6 +257,15 @@ class Bursts(unittest.TestCase):
         def motion(t):
             return None if 1.03 < t < 1.2 else (1 - ease(t, 1, 0.2), 0.7, 0.5, 0)
         self.assertEqual(self.times(motion, detector=BurstDetector), 1)
+        def misread(t):  # as measured: it seems to close again for a frame
+            return 0.6 if 1.13 < t < 1.17 else 1 - ease(t, 1, 0.1), 0.7, 0.5, 0
+        self.assertEqual(self.times(misread, detector=BurstDetector), 1)
+
+    def test_throwing_the_hand_out_as_it_opens(self):
+        def motion(t):  # as measured: raised, still for a fifth of a second, then up to a tenth further out
+            return 1 - ease(t, 1, 0.15), 0.64 + 0.1 * ease(t, 1, 0.4), 0.85 - 0.35 * ease(t, 0.4, 0.4), 0
+        for fps in (30, 15):
+            self.assertEqual(self.times(motion, fps, detector=BurstDetector), 1, fps)
 
     def test_other_movements_do_nothing(self):
         cases = {
@@ -267,7 +277,9 @@ class Bursts(unittest.TestCase):
             "opening it slowly": lambda t: (1 - ease(t, 0.8, 1.6), 0.7, 0.5, 0),
             "opening it only for a moment": lambda t: (
                 1 - ease(t, 1, 0.1) + ease(t, 1.2, 0.1), 0.7, 0.5, 0),
-            "opening it while it moves": lambda t: (1 - ease(t, 1, 0.2), 0.3 + 0.2 * t, 0.5, 0),
+            "opening it while it moves": lambda t: (1 - ease(t, 1, 0.2), 0.1 + 0.5 * t, 0.5, 0),
+            "talking with a relaxed hand": lambda t: (0.45 - 0.45 * ease(t, 1, 0.2), 0.7, 0.5, 0),
+            "closing it and opening it again": lambda t: (ease(t, 1, .1) - ease(t, 1.35, .1), 0.7, 0.5, 0),
             "throwing something": lambda t: (1 - ease(t, 1, .2), 0.7 - 0.3 * ease(t, 1, .3), 0.5, 0),
             "seen from the side": lambda t: (1 - ease(t, 1, 0.2), 0.7, 0.5, 85),
         }
@@ -343,6 +355,112 @@ class Pinches(unittest.TestCase):
         for what, motion in cases.items():
             for fps in (30, 15):
                 self.assertEqual(self.times(motion, fps), 0, (what, fps))
+
+
+def pulling(distance, gaps=(0.1, 0.1), at=(0.5, 0.5), down=0.0, size=1100):
+    """Two hands that pinch, this many palm lengths apart. `at` is where the middle is."""
+    hands = {}
+    for name, way, gap in (("Left", -1, gaps[0]), ("Right", 1, gaps[1])):
+        points = pinching(gap)[0] * (way, 1, 1)
+        flat = points[:, :2] * size
+        palm = np.linalg.norm(flat[9] - flat[0])
+        flat += np.multiply(at, (1280, 720)) - (flat[4] + flat[8]) / 2 \
+            + way * palm / 2 * np.array([distance, down])
+        hands[name] = points, flat[0, 0] / 1280, flat[0, 1] / 720, flat.astype(np.float32)
+    return hands
+
+
+class Pulls(unittest.TestCase):
+    """`motion` gives the hands at each moment."""
+
+    def counted(self, motion, fps=FPS, seconds=3.0, detector=PullDetector):
+        detector = detector()
+        return [name for i in range(int(seconds * fps)) if (name := detector.update(i / fps, motion(i / fps)))]
+
+    def test_a_pull_counts_once_for_the_hand_that_moves_furthest(self):
+        for seconds in (0.25, 0.6, 0.9):
+            for size in (500, 1100, 1700):  # far from the camera, and close to it
+                for lean in (-0.25, 0.25):
+                    for fps in (30, 15):
+                        def motion(t):
+                            far = 0.3 + 3.8 * ease(t, 1, seconds)
+                            return pulling(far, at=(0.5 + lean * far * size * 0.09 / 1280, 0.5), size=size)
+                        self.assertEqual(self.counted(motion, fps), ["Right" if lean > 0 else "Left"],
+                                         (seconds, size, lean, fps))
+
+    def test_missed_frames_are_no_problem(self):
+        def motion(t):
+            hands = pulling(0.3 + 3.8 * ease(t, 1, 0.5))
+            if 0.7 < t < 0.8 or 1.1 < t < 1.25:
+                del hands["Left"]
+            return {} if 0.85 < t < 0.95 else hands
+        for fps in (30, 15):
+            self.assertEqual(len(self.counted(motion, fps)), 1, fps)
+
+    def test_other_movements_do_nothing(self):
+        far = lambda t: 0.3 + 3.8 * ease(t, 1, 0.5)
+        cases = {
+            "holding them together": lambda t: pulling(0.3),
+            "holding them apart": lambda t: pulling(3.5),
+            "bringing them together": lambda t: pulling(4 - 3.7 * ease(t, 1, 0.5)),
+            "pulling slowly": lambda t: pulling(0.3 + 3.8 * ease(t, 0.5, 4)),
+            "opening a bag": lambda t: pulling(0.3 + 1.4 * ease(t, 1, 0.3)),
+            "one hand up, one down": lambda t: pulling(0.4 * far(t), down=far(t)),
+            "clapping": lambda t: pulling(2 + 1.8 * np.cos(t * 2 * np.pi / 0.5), (0.9, 0.9)),
+            "only touching for a moment": lambda t: pulling(0.3 + 9 * abs(t - 1.5)),
+            "letting go of one": lambda t: pulling(far(t), (0.1, 0.1 + ease(t, 1, 0.1))),
+            "two open hands": lambda t: palms(0.5 + 0.1 * far(t)),
+        }
+        for what, motion in cases.items():
+            for fps in (30, 15):
+                self.assertEqual(self.counted(motion, fps), [], (what, fps))
+
+
+def palms(apart=0.5, y=0.6, curl=(0, 0), turned=(0, 0), x=0.5):
+    """Two open hands with their palms to the camera, or turned around by this many degrees."""
+    hands = {}
+    for name, way, start, turn, bent in (("Left", -1, 180, turned[0], curl[0]), ("Right", 1, 0, turned[1], curl[1])):
+        points, across = open_hand(start + turn, bent), x + way * apart / 2
+        hands[name] = points, across, y, np.float32(points[:, :2] * 1100 + (across * 1280, y * 720))
+    return hands
+
+
+class Palms(unittest.TestCase):
+    """`motion` gives the hands at each moment."""
+    counted = Pulls.counted
+
+    def test_two_palms_count_once(self):
+        for turned in ((0, 0), (30, -30), (-40, 20)):
+            for fps in (30, 15):
+                def motion(t):
+                    return palms(y=1.0 - 0.4 * ease(t, 0.5, 0.4), turned=turned) if t > 0.5 else {}
+                self.assertEqual(len(self.counted(motion, fps, detector=PalmsDetector)), 1, (turned, fps))
+        def flickering(t):
+            return {} if t < 0.5 or 0.8 < t < 0.95 else palms()
+        self.assertEqual(len(self.counted(flickering, detector=PalmsDetector)), 1)
+
+    def test_they_must_have_been_away_before_it_counts_again(self):
+        for gap, times in ((0.1, 1), (0.5, 2)):
+            def motion(t):
+                return {} if t < 0.5 or 2 < t < 2 + gap else palms()
+            self.assertEqual(len(self.counted(motion, seconds=4, detector=PalmsDetector)), times, gap)
+
+    def test_other_movements_do_nothing(self):
+        cases = {
+            "one palm": lambda t: {"Right": palms()["Right"]},
+            "the backs of both hands": lambda t: palms(turned=(180, 180)),
+            "one palm and one back": lambda t: palms(turned=(0, 180)),
+            "a fist and a palm": lambda t: palms(curl=(1, 0)),
+            "waving with both hands": lambda t: palms(x=0.5 + 0.1 * np.sin(t * 2 * np.pi / 0.8)),
+            "only for a moment": lambda t: palms() if t < 0.9 else {},
+            "about to clap": lambda t: palms(0.3, turned=(85, -85)),
+            "raising both arms": lambda t: palms(y=1.2 - 0.4 * t),
+            "seen as the same hand twice": lambda t: palms(0.05),
+        }
+        for what, motion in cases.items():
+            for fps in (30, 15):
+                self.assertEqual(self.counted(lambda t: motion(t) if t > 0.5 else {}, fps,
+                                              detector=PalmsDetector), [], (what, fps))
 
 
 # Pixels of the right and left eye, nose, mouth, right and left ear of the person in `scene`
@@ -728,7 +846,7 @@ class Burning(unittest.TestCase):
     def test_you_catch_fire_at_your_hand_and_burn_out(self):
         room, frame, mask = scene()
         effect, times, seen = Flames(room, mask, 1, 0.1, 2.4, seed=3, rest=0.3), [], {}
-        effect.hand = 420, 560
+        effect.hands = [(420, 560)]
         self.assertIs(effect.step(frame, mask, 1 / FPS), frame)
         while not effect.finished:
             self.assertLess(effect.clock, 5)
@@ -762,6 +880,67 @@ class Burning(unittest.TestCase):
             while not effect.finished:
                 picture = effect.step(frame, who if effect.clock < effect.seconds else None, dt)
             np.testing.assert_array_equal(picture, room)
+
+
+class Outlines(unittest.TestCase):
+    """The hands that the outline of a person leaves out."""
+
+    def with_hand(self, at, size=1100, seed=0):
+        """The scene with an open hand in it, the outline without it, its points and where it really is."""
+        room, frame, mask = scene()
+        flat = (open_hand(0)[:, :2] * size + at).astype(np.float32)
+        real = np.zeros(mask.shape, np.uint8)
+        thick = round(0.2 * np.linalg.norm(flat[9] - flat[0]))
+        for finger in ((1, 2, 3, 4), *FINGERS):
+            cv2.polylines(real, [flat[list(finger)].astype(np.int32)], False, 255, thick)
+        cv2.fillConvexPoly(real, cv2.convexHull(flat[[0, 1, 2, 5, 9, 13, 17]].astype(np.int32)), 255)
+        frame[real > 0] = (150, 170, 225)
+        return frame, mask, (None, 0, 0, flat), real > 0
+
+    def test_an_open_hand_beside_you_is_filled_in(self):
+        for at, size in (((1100, 420), 1100), ((160, 500), 1500), ((1000, 300), 500)):
+            frame, mask, hand, real = self.with_hand(at, size)
+            before, times = mask.copy(), []
+            for _ in range(9):
+                start = time.perf_counter()
+                filled = with_hands(mask, frame, [hand])
+                times.append(1000 * (time.perf_counter() - start))
+            np.testing.assert_array_equal(mask, before)  # it can be used again
+            self.assertGreater(filled[real].mean(), 0.88, at)
+            beside = cv2.dilate(real.astype(np.uint8), np.ones((3, 3)), iterations=round(0.02 * size)) == 0
+            arm = np.zeros_like(real)  # a bit of the arm belongs to it
+            arm[at[1] - round(0.05 * size):, :] = True
+            np.testing.assert_allclose(filled[beside & ~arm], mask[beside & ~arm], atol=0.02)
+        print(f"\n  a hand: {np.median(times):.1f} ms")
+
+    def test_hands_at_the_edge_or_without_pixels(self):
+        for at in ((5, 300), (1275, 715), (640, -20), (-900, 300), (640, 4000)):
+            frame, mask, hand, _ = self.with_hand(at)
+            filled = with_hands(mask, frame, [hand, hand[:3]])
+            self.assertTrue(np.all((filled >= mask) & (filled <= 1)))
+        self.assertTrue(np.all(np.isfinite(with_hands(mask, frame, [(0, 0, 0, np.zeros((21, 2), np.float32))]))))
+
+    def test_a_lost_hand_stays_for_a_moment_but_a_moved_one_leaves_no_copy(self):
+        import app
+        eyes, clock = app.Eyes.__new__(app.Eyes), [0.0]
+        eyes.helper, eyes.lately = app.ThreadPoolExecutor(1), []
+        frame, mask, right, real = self.with_hand((1100, 420))
+        _, _, left, _ = self.with_hand((160, 420))
+        _, _, moved, _ = self.with_hand((1100, 700))
+        eyes._image = lambda frame: (None, 0)
+        eyes._person = lambda *_: mask
+        with mock.patch.object(app.time, "perf_counter", lambda: clock[0]):
+            def fingers(hands, t):
+                clock[0], eyes._hands = t, lambda *_: hands
+                you = eyes.you(frame)
+                return [bool(you[int(y), int(x)] > 0.5) for x, y in (hand[3][10] for hand in (left, right, moved))]
+            self.assertEqual(fingers({"a": left, "b": right}, 1.0), [True, True, False])
+            self.assertEqual(fingers({"a": right}, 1.07), [True, True, False])  # also under another name
+            self.assertEqual(fingers({}, 1.13), [True, True, False])
+            self.assertEqual(fingers({}, 1.4), [False, False, False])
+            self.assertEqual(fingers({"a": right}, 1.5), [False, True, False])
+            self.assertEqual(fingers({"a": moved}, 1.57), [False, False, True])
+        eyes.helper.shutdown()
 
 
 class Backgrounds(unittest.TestCase):
@@ -987,6 +1166,7 @@ class Leaving(unittest.TestCase):
         self.catching = False
         eyes, webcam = mock.Mock(), mock.Mock(error=None)
         eyes.person.side_effect = lambda frame: self.mask
+        eyes.you.side_effect = lambda frame, hands=None: self.mask
         eyes.hands.side_effect = lambda frame: self.hands()
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -1188,7 +1368,7 @@ class Leaving(unittest.TestCase):
                 self.run_for(0.5)
             self.assertEqual((self.app.state, self.presses), (state, []))
         self.assertIsInstance(self.app.effect, Flames)
-        np.testing.assert_allclose(self.app.effect.hand, (0.7 * 1280, 0.5 * 720))  # it starts there
+        np.testing.assert_allclose(self.app.effect.hands, [(0.7 * 1280, 0.5 * 720)])  # it starts there
         self.run_for(6)
         self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
 
@@ -1436,7 +1616,7 @@ class Menu(unittest.TestCase):
         self.app.watcher.video_on = True
         for page in self.window.pages:
             self.run_for(1)
-            self.app.begin(self.now, self.frame, None)
+            self.app.begin(self.now, self.frame)
             self.window.turn_to(page)
             self.window.refresh(self.now)
             self.assertTrue(self.window.stop.winfo_manager())
@@ -1788,7 +1968,16 @@ class Windows(unittest.TestCase):
                   "print(os.getpid(),flush=True); sys.stdin.readline(); c.release()\n"
                   "print('released',flush=True); sys.stdin.readline()")
         with pyvirtualcam.Camera(1280, 720, FPS, fmt=pyvirtualcam.PixelFormat.BGR) as camera:
-            camera.send(np.zeros((720, 1280, 3), np.uint8))
+            stop = threading.Event()
+
+            def film():  # without new pictures, the camera lets go of its viewers within a moment
+                while not stop.wait(1 / FPS):
+                    camera.send(np.zeros((720, 1280, 3), np.uint8))
+            filming = threading.Thread(target=film)
+            filming.start()
+            self.addCleanup(filming.join)
+            self.addCleanup(stop.set)
+            time.sleep(0.2)
             self.assertEqual(winbits.vcam_readers(), 0)
             child = subprocess.Popen([sys.executable, "-c", viewer], text=True,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE)
@@ -1807,6 +1996,8 @@ class Windows(unittest.TestCase):
                 self.assertFalse(winbits.is_watching_vcam(pid))
             finally:
                 child.communicate("\n")
+                stop.set()
+                filming.join()
 
 
 if __name__ == "__main__":

@@ -121,7 +121,7 @@ class Vanishing:
     LEVELS = np.arange(256, dtype=np.float32) / 255
 
     needs_person = True  # in each step, where you are in the picture
-    hand = None  # the pixel where the hand is that made the gesture, if there was one
+    hands = ()  # the pixels where your hands were, first the one that made the gesture
 
     def __init__(self, room, person, side, seconds, seed=None):
         """`room` is the empty background. `side` is -1 or +1: which way things move."""
@@ -943,8 +943,8 @@ class Flames(Vanishing):
     def _plan(self, frame):
         """When each part of you catches fire, and when it goes out."""
         solid, x0, x1, y0, y1 = self._extent(self.person)
-        hand = np.float32([(x0 + x1) / 2, y0 + 0.75 * (y1 - y0)]) if self.hand is None \
-            else np.float32(self.hand) * self.WIDE / self.width
+        hand = np.float32(self.hands[0]) * self.WIDE / self.width if len(self.hands) \
+            else np.float32([(x0 + x1) / 2, y0 + 0.75 * (y1 - y0)])
         rough = cv2.resize(self._noise(7, 16, 36), (self.WIDE, self.HIGH), interpolation=cv2.INTER_AREA)
         away = np.hypot(self.columns - hand[0], self.rows - hand[1]) / self.HIGH
         self.catches = self._evenly(away + 0.22 * rough, solid)

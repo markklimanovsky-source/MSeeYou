@@ -16,6 +16,7 @@ import time
 import tomllib
 import winsound
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 os.environ.setdefault("GLOG_minloglevel", "2")
@@ -32,7 +33,7 @@ import sound
 import winbits
 from characters import CHARACTERS
 from effect import Room
-from hands import look_at
+from hands import look_at, with_hands
 from snap import ClickDetector, measure
 from voice import VoiceDust, put_back
 from window import Window
@@ -128,6 +129,8 @@ class Microphone:
 class Eyes:
     """The MediaPipe models: where the person, the hands and the face are."""
 
+    KEEP = 0.2  # seconds that a hand stays part of you when it's lost, because it can blur as it moves
+
     def __init__(self):
         def model(name):
             # Loaded as bytes, because MediaPipe can fail on non-English folder names
@@ -143,19 +146,43 @@ class Eyes:
             base_options=model("blaze_face_short_range.tflite"),
             running_mode=vision.RunningMode.VIDEO, min_detection_confidence=0.5))
         self.stamp = 0
+        self.helper = ThreadPoolExecutor(1, "hands")
+        self.lately = []  # (when it was last seen, hand)
 
     def _image(self, frame):
         self.stamp = max(self.stamp + 1, int(time.perf_counter() * 1000))
         return mp.Image(image_format=mp.ImageFormat.SRGB,
                         data=cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)), self.stamp
 
+    def you(self, frame, hands=None):
+        """Where you are in the picture, from 0 to 1, with your hands filled in. If you don't know them
+        yet, they're looked for at the same time."""
+        images = self._image(frame), self._image(frame)
+        looking = self.helper.submit(self._hands, frame, *images[1]) if hands is None else None
+        person = self._person(frame, *images[0])
+        now = time.perf_counter()
+        seen = [(now, hand) for hand in (hands if looking is None else looking.result()).values()]
+        lost = [(when, hand) for when, hand in self.lately if now - when < self.KEEP]
+        for _, hand in seen:  # each of these is the one that was nearest to it
+            if lost:
+                lost.pop(np.argmin([np.linalg.norm(old[3][9] - hand[3][9]) for _, old in lost]))
+        self.lately = seen + lost
+        return with_hands(person, frame, [hand for _, hand in self.lately])
+
     def person(self, frame):
-        mask = self.person_model.segment_for_video(*self._image(frame)).confidence_masks[0]
-        return np.array(mask.numpy_view(), np.float32).reshape(frame.shape[:2])
+        """The same without the hands, which is quicker."""
+        return self._person(frame, *self._image(frame))
 
     def hands(self, frame):
         """{name: (21x3 landmarks in metres, wrist x and y as 0..1 of the picture, 21x2 pixels)}"""
-        found = self.hand_model.detect_for_video(*self._image(frame))
+        return self._hands(frame, *self._image(frame))
+
+    def _person(self, frame, image, stamp):
+        mask = self.person_model.segment_for_video(image, stamp).confidence_masks[0]
+        return np.array(mask.numpy_view(), np.float32).reshape(frame.shape[:2])
+
+    def _hands(self, frame, image, stamp):
+        found = self.hand_model.detect_for_video(image, stamp)
         result = {}
         for i, (label, world, flat) in enumerate(zip(
                 found.handedness, found.hand_world_landmarks, found.hand_landmarks)):
@@ -297,7 +324,7 @@ class MSeeYou:
         if self.state == "live":
             return self.live(now, when, frame, fresh)
         if self.state == "leaving":
-            return self.vanish(now, frame)
+            return self.vanish(now, frame, fresh)
         return self.gone(now)
 
     def live(self, now, when, frame, fresh):
@@ -307,20 +334,20 @@ class MSeeYou:
             self.capture_room(now, frame)
             return frame
         if self.trying and self.frame_number > 20:
-            self.begin(now, frame, None, test=True)
+            self.begin(now, frame, test=True)
             return frame
+        hands = self.eyes.hands(frame) if self.enabled else None
         if self.frame_number % 5 == 0:
-            self.learn_room(frame)
+            self.learn_room(frame, hands)
         if not self.enabled:
             return frame
-        hands = self.eyes.hands(frame)
         heard = self.mic.heard
         face = self.eyes.face(frame) if hands and self.character.uses_face else None
         hand = self.character.look(when, hands, heard, self.mic.stream is not None, face)
         if self.trace:
             self.write_trace(when, hands, heard, "GO" if hand else "")
         if hand:
-            self.begin(now, frame, hands.get(hand))
+            self.begin(now, frame, hands, hand)
         return frame
 
     def write_trace(self, when, hands, heard, event):
@@ -333,10 +360,10 @@ class MSeeYou:
             self.trace.writerow([f"{when:.3f}", name, *(f"{n:.3f}" for n in numbers),
                                  f"{heard[-1]:.3f}" if heard else "", self.choice, event])
 
-    def learn_room(self, frame):
+    def learn_room(self, frame, hands):
         if self.room.saved and self.room_checked:
             return
-        person = self.eyes.person(frame)
+        person = self.eyes.you(frame, hands)
         if not self.room_checked and self.frame_number > 20:
             if self.room.mismatch(frame, person) > 5:  # measured: 1.5 unmoved, 7 when 20 px off
                 self.say("The camera or the room has changed. Save the background again in Settings", 15)
@@ -362,8 +389,11 @@ class MSeeYou:
             self.say("Background saved. You can come back")
         self.capture_at, self.captured = None, []
 
-    def begin(self, now, frame, hand, test=False):
-        person = self.eyes.person(frame)
+    def begin(self, now, frame, hands=None, name=None, test=False):
+        """Start to disappear. `hands` are those in the picture, if you know them, and `name` is the one that
+        made the gesture."""
+        hand = hands.get(name) if hands else None
+        self.you = person = self.eyes.you(frame, hands)
         columns = person.sum(axis=0)
         middle = float((columns * np.arange(WIDTH)).sum() / max(1e-6, columns.sum())) / WIDTH
         side = 1 if hand is None or hand[1] >= middle else -1
@@ -377,14 +407,15 @@ class MSeeYou:
         face = self.eyes.face(frame) if self.character.uses_face else None
         self.effect = self.character.effect(self.room.render(frame, person), person, side, face)
         if hand is not None:
-            self.effect.hand = hand[3].mean(axis=0) if len(hand) > 3 else (hand[1] * WIDTH, hand[2] * HEIGHT)
+            self.effect.hands = [one[3].mean(axis=0) if len(one) > 3 else (one[1] * WIDTH, one[2] * HEIGHT)
+                                 for one in (hand, *(hands[other] for other in hands if other != name))]
         log.info("%s (%s, background %.0f%% known)", self.character.name,
                  "leaving the call afterwards" if self.for_real else "practice",
                  100 * self.room.coverage)
         self.enter("leaving", now)
         self.last_step = now + self.character.pause
 
-    def vanish(self, now, frame):
+    def vanish(self, now, frame, fresh):
         if now < self.last_step:
             return frame
         if not self.started:
@@ -396,7 +427,9 @@ class MSeeYou:
         person = None
         if self.effect.clock < self.effect.seconds:
             if self.effect.needs_person:
-                person = self.eyes.person(frame)
+                if fresh:  # the webcam is often slower than this
+                    self.you = self.eyes.you(frame)
+                person = self.you
             if self.character.uses_face:
                 self.effect.aim(self.eyes.face(frame))
         picture = self.effect.step(frame, person, dt)
