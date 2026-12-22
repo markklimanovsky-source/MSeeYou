@@ -196,6 +196,9 @@ Install [Python 3.11](https://www.python.org/downloads/windows/) (64-bit) and op
 first time, it downloads what it needs. Settings and `snap.mp3` are then read from this folder.
 `build.bat` makes `dist\MSeeYou.exe`. If that copy is open, use `build.bat --distpath dist\new`.
 
+To publish a version, give its changes a heading in `CHANGELOG.md`, such as `## 0.3.0`, and push the tag
+`v0.3.0`. GitHub then builds `MSeeYou.exe` and puts it under Releases.
+
 To start over with a clean setup, delete the `.venv` folder and open `MSeeYou.bat` again.
 
 To remove MSeeYou, turn off **Start with Discord** and **In the Start menu**, choose **Quit**, and

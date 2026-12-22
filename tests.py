@@ -397,6 +397,18 @@ class Bifrosts(unittest.TestCase):
         self.assertLess(at(shows, 0.55), 0.03)
         self.assertGreater(at(white, Bifrost.LIFT), 190)
 
+    def test_the_beam_leaves_quickly_and_only_near_the_end(self):
+        room, frame, mask = scene()
+        effect, left = Bifrost(room, mask, 1, 4.7, seed=1), {}
+        while effect.clock < 4.7:
+            picture = effect.step(frame, mask, 1 / FPS)[:, 600:680].astype(int)
+            left[effect.clock / 4.7] = np.abs(picture - room[:, 600:680]).mean(axis=(1, 2)) > 25
+        whole = [t for t, rows in left.items() if t > Bifrost.GONE and rows.all()]
+        gone = [t for t, rows in left.items() if t > Bifrost.GONE and not rows.any()]
+        self.assertGreater(max(whole), 0.75)
+        self.assertLess((min(gone) - max(whole)) * 4.7, 0.7)
+        self.assertLess(min(gone), 0.93)
+
     def test_the_light_has_no_seam(self):
         room, _, mask = scene()
         effect = Bifrost(room, mask, 1, 2.4, seed=1)

@@ -5,6 +5,8 @@ project had a repository.
 
 ## Unreleased
 
+## 0.3.0
+
 - New character: **Loki**. Hold up an open hand and turn it around, and green light passes through you.
 - New character: **Thor**. Hold up an open hand and make a fist, and the Bifrost takes you.
   It lasts as long as its sound, also if you use your own.

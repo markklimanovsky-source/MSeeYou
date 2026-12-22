@@ -1,0 +1,57 @@
+# Builds MSeeYou.exe and publishes it under Releases whenever a tag such as v0.3.0 is pushed.
+# The notes are that version's part of CHANGELOG.md.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: Write the notes
+        shell: python
+        run: |
+          import os, re
+          version = os.environ["GITHUB_REF_NAME"].removeprefix("v")
+          changes = open("CHANGELOG.md", encoding="utf-8").read()
+          part = re.search(rf"^## {re.escape(version)}\n(.*?)(?=^## |\Z)", changes, re.M | re.S)
+          if not part:
+              raise SystemExit(f"CHANGELOG.md has no part for {version}")
+          start = "Download `MSeeYou.exe` below. The README says what else you need.\n\n"
+          open("notes.md", "w", encoding="utf-8").write(start + part[1].strip() + "\n")
+
+      - name: Build
+        shell: cmd
+        run: |
+          python -m venv .venv || exit /b 1
+          .venv\Scripts\python.exe -m pip install --disable-pip-version-check -q -r requirements.txt || exit /b 1
+          call build.bat
+
+      - name: Check that it starts
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          # There's no OBS here, so starting well means getting as far as asking for it
+          Start-Process dist\MSeeYou.exe "--background --no-disconnect --seconds 1" -Wait
+          $log = "$HOME\.mseeyou\mseeyou.log"
+          Get-Content $log
+          if (-not (Select-String "needs OBS Studio" $log -Quiet)) { exit 1 }
+
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = $env:GITHUB_REF_NAME.TrimStart("v")
+          gh release create $env:GITHUB_REF_NAME dist\MSeeYou.exe --verify-tag --title "MSeeYou $version" --notes-file notes.md

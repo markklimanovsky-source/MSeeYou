@@ -435,6 +435,7 @@ class Bifrost(Vanishing):
     """The rainbow bridge slams down on you, pulls you up into the light, and is gone."""
 
     SLAM, LIFT, GONE = 0.06, 0.36, 0.66  # when the beam lands, you rise, and only light is left
+    LEAVE, OUT = 0.76, 0.90  # when the beam shoots up, faster and faster, and when it's out of sight
 
     def __init__(self, room, person, side, seconds=2.4, seed=None):
         super().__init__(room, person, side, seconds, seed)
@@ -521,10 +522,10 @@ class Bifrost(Vanishing):
 
     def _beam(self, picture, now):
         fall = min(1.0, now / self.SLAM)
-        leave = float(smoothstep((now - self.GONE) / (0.92 - self.GONE)))
+        leave = float(np.clip((now - self.LEAVE) / (self.OUT - self.LEAVE), 0, 1)) ** 2
         opened = float(smoothstep((now - self.SLAM * 0.7) / 0.10))
         half = self.reach * (0.10 + 0.90 * opened) * (1 - 0.93 * leave) * (1 + 0.03 * np.sin(self.clock * 38))
-        strength = 1 - float(smoothstep((now - 0.86) / 0.13))
+        strength = 1 - float(smoothstep((now - self.OUT + 0.02) / 0.04))
         far = np.abs(self.x)
         beam = 1 / (1 + np.exp(np.clip((far - half) / (0.05 * half + 3), -30, 30)))
         core = np.exp(-(self.x / (0.30 * half + 1)) ** 2)
@@ -536,7 +537,7 @@ class Bifrost(Vanishing):
         if fall < 1:
             down = 1 / (1 + np.exp(np.clip((self.y - fall * (self.height + 120)) / 14, -30, 30)))
         if leave > 0:  # it's pulled up again, from the bottom
-            down = 1 / (1 + np.exp(np.clip((self.y - (1.15 - 1.1 * leave) * self.height) / 40, -30, 30)))
+            down = 1 / (1 + np.exp(np.clip((self.y - (1.2 - 1.45 * leave) * self.height) / 40, -30, 30)))
         rows = len(self.streaks) - len(self.y)
         start = int(-self.clock * 330) % rows
         layer = self.streaks[start:start + len(self.y)] * (solid * beam)[None, :, None]
