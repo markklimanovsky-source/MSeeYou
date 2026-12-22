@@ -363,7 +363,7 @@ class Bifrosts(unittest.TestCase):
     def test_leaves_exactly_the_empty_room_and_you_are_gone_by_the_flash(self):
         room, frame, mask = scene()
         effect, times, seen = Bifrost(room, mask, 1, 2.4, seed=1), [], {}
-        shoulder = np.s_[600:700, 400:460]  # beside the beam, where nothing hides you
+        shoulder = np.s_[600:700, 400:460]
         while not effect.finished:
             start = time.perf_counter()
             picture = effect.step(frame, mask if effect.clock < effect.seconds else None, 1 / FPS)
@@ -372,9 +372,37 @@ class Bifrosts(unittest.TestCase):
             self.assertLess(effect.clock, 4)
             seen[round(effect.clock, 1)] = picture[shoulder].astype(int)
         print(f"\n  bifrost: {np.median(times):.1f} ms typical, {max(times):.1f} ms worst")
-        self.assertLess(np.abs(seen[0.6] - frame[shoulder]).mean(), 60)  # still there
-        self.assertLess(np.abs(seen[2.0] - room[shoulder]).mean(), 12)  # gone
+        self.assertLess(np.abs(seen[0.1] - frame[shoulder]).mean(), 60)  # still there
+        self.assertLess(np.abs(seen[2.2] - room[shoulder]).mean(), 12)  # gone
         np.testing.assert_array_equal(effect.step(frame, None, 1 / FPS), room)
+
+    def test_the_beam_is_white_and_covers_you_before_you_are_gone(self):
+        room, frame, mask = scene()
+        you = mask > 0.9
+        # Whatever differs between a black and a white person is what still shows of you
+        people = [np.where(you[..., None], shade, frame).astype(np.uint8) for shade in (0, 255)]
+        effects = [Bifrost(room, mask, 1, 2.4, seed=1) for _ in people]
+        shows, white = {}, {}
+        while effects[0].clock < 2.4 * Bifrost.GONE:
+            black, light = (e.step(p, mask, 1 / FPS)[you].astype(int) for e, p in zip(effects, people))
+            now = round(effects[0].clock / 2.4, 2)
+            shows[now], white[now] = (light - black).mean() / 255, black.min(axis=1).mean()
+        def at(record, moment):
+            return record[min(record, key=lambda t: abs(t - moment))]
+        print("\n  bifrost shows", *(f"{at(shows, t):.0%}" for t in (0.03, 0.1, 0.2, 0.3, 0.4, 0.5)),
+              "of you; whiteness", *(f"{at(white, t):.0f}" for t in (0.2, 0.3, 0.4, 0.5)))
+        self.assertGreater(at(shows, 0.03), 0.8)
+        self.assertGreater(at(shows, 0.15), 0.15)  # not all at once
+        self.assertLess(at(shows, Bifrost.LIFT), 0.12)
+        self.assertLess(at(shows, 0.55), 0.03)
+        self.assertGreater(at(white, Bifrost.LIFT), 190)
+
+    def test_the_light_has_no_seam(self):
+        room, _, mask = scene()
+        effect = Bifrost(room, mask, 1, 2.4, seed=1)
+        steps = np.abs(np.diff(effect.streaks, axis=0)).mean(axis=(1, 2))
+        seam = steps[len(effect.streaks) - len(effect.y) - 1]  # where it starts again
+        self.assertLess(seam, 1.5 * np.median(steps))
 
     def test_anyone_anywhere(self):
         room, frame, mask = scene()

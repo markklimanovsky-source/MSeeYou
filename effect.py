@@ -440,25 +440,28 @@ class Bifrost(Vanishing):
         super().__init__(room, person, side, seconds, seed)
         _, x0, x1, _, _ = self._extent(person)
         self.middle = (x0 + x1) / 2
-        self.reach = float(np.clip(0.42 * (x1 - x0), 130, 330))  # half as wide as the beam gets
+        self.reach = float(np.clip(0.56 * (x1 - x0), 170, 480))  # half as wide as the beam gets
         self.x = np.arange(0, self.width, 2, dtype=np.float32) - self.middle
         self.y = np.arange(0, self.height, 8, dtype=np.float32)
         self.streaks = self._make_streaks(tall=len(self.y) * 4)
 
     def _make_streaks(self, tall):
-        """Rainbow light, in fine upright threads. It repeats downwards, so that it can keep moving."""
+        """White light in fine upright threads, with the rainbow in it, mostly along the edges. It
+        repeats downwards, so that it can keep moving."""
         wide = len(self.x)
         across = self.x / self.reach
         threads = cv2.GaussianBlur(self.rng.random((1, wide), dtype=np.float32), (0, 0), 1.6)[0]
-        threads = np.clip((threads - threads.mean()) / threads.std() * 0.42 + 0.68, 0.32, 1.7)
+        threads = np.clip((threads - threads.mean()) / threads.std() * 0.07 + 1.0, 0.86, 1.15)
         drift = cv2.GaussianBlur(self.rng.random((1, wide), dtype=np.float32), (0, 0), 14)[0]
-        hue = (0.45 * across + 2.5 * (drift - drift.mean()) + 0.5) % 1.0
+        hue = (0.45 * across + 1.5 * (drift - drift.mean()) + 0.5) % 1.0
         hsv = np.stack([hue * 179, np.full(wide, 235), np.full(wide, 255)], axis=1)
         colour = cv2.cvtColor(hsv[None].astype(np.uint8), cv2.COLOR_HSV2BGR)[0].astype(np.float32)
-        rows = np.concatenate([(cloud := self.rng.random((tall // 6, wide // 5), dtype=np.float32)),
-                               cloud[:2]])
-        clouds = cv2.resize(rows, (wide, tall + tall // 3), interpolation=cv2.INTER_CUBIC)[:tall]
-        light = threads * (0.45 + 0.9 * clouds)
+        tint = (0.07 + 0.27 * np.clip(np.abs(across), 0, 1) ** 2.5)[:, None]
+        colour = 255 - tint * (255 - colour)
+        rows = self.rng.random((tall // 6, wide // 5), dtype=np.float32)
+        rows = np.concatenate([rows[-2:], rows, rows[:2]])  # so that the end fits the beginning
+        clouds = cv2.resize(rows, (wide, len(rows) * 6), interpolation=cv2.INTER_CUBIC)[12:-12]
+        light = threads * (0.88 + 0.22 * clouds)
         return np.concatenate([light, light[:len(self.y)]])[..., None] * colour
 
     @property
@@ -525,9 +528,9 @@ class Bifrost(Vanishing):
         far = np.abs(self.x)
         beam = 1 / (1 + np.exp(np.clip((far - half) / (0.05 * half + 3), -30, 30)))
         core = np.exp(-(self.x / (0.30 * half + 1)) ** 2)
-        white = 60 + 150 * float(smoothstep((now - self.LIFT) / (self.GONE - self.LIFT)))  # hides you last
-        if now < self.SLAM * 2:
-            white = 190 - 130 * now / (self.SLAM * 2)
+        # It gets thicker while it's on you, until nothing shows through
+        solid = 0.62 + 0.30 * float(smoothstep((now - self.SLAM) / (self.LIFT - self.SLAM))) \
+            + 0.08 * float(smoothstep((now - self.LIFT) / (0.6 * (self.GONE - self.LIFT))))
         air = np.exp(-far / (0.9 * half + 60))
         down = np.ones_like(self.y)
         if fall < 1:
@@ -536,14 +539,14 @@ class Bifrost(Vanishing):
             down = 1 / (1 + np.exp(np.clip((self.y - (1.15 - 1.1 * leave) * self.height) / 40, -30, 30)))
         rows = len(self.streaks) - len(self.y)
         start = int(-self.clock * 330) % rows
-        layer = self.streaks[start:start + len(self.y)] * (0.95 * beam)[None, :, None]
-        layer += (np.outer(np.ones_like(self.y), white * core * beam + 22 * air))[..., None]
+        layer = self.streaks[start:start + len(self.y)] * (solid * beam)[None, :, None]
+        layer += np.outer(np.ones_like(self.y), 45 * core * beam + 26 * air)[..., None]
         layer *= (strength * down)[:, None, None]
         layer = np.clip(layer, 0, 255).astype(np.uint8)
-        # Dim what's behind the beam first, or its colours would turn white
+        # The beam is in front of what's there, and isn't just added to it
         inside = np.nonzero(beam > 0.02)[0]
         columns = np.s_[:, inside[0] * 2:inside[-1] * 2 + 2]
-        dim = 1 - 0.5 * strength * np.outer(down, beam[inside[0]:inside[-1] + 1])
+        dim = 1 - solid * strength * np.outer(down, beam[inside[0]:inside[-1] + 1])
         dim = cv2.resize((dim * 255).astype(np.uint8), (2 * (inside[-1] - inside[0] + 1), self.height))
         picture[columns] = cv2.multiply(picture[columns], cv2.merge([dim] * 3), scale=1 / 255)
         cv2.add(picture, cv2.resize(layer, (self.width, self.height), interpolation=cv2.INTER_LINEAR),
