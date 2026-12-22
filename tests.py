@@ -1521,6 +1521,23 @@ class Leaving(unittest.TestCase):
                 self.run_for(6)
                 self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
 
+    def test_you_stretch_to_the_side_of_the_hand_that_moves(self):
+        eyes, shown = self.app.eyes, [{}]
+        eyes.hands.side_effect = lambda frame: shown[0]
+        self.app.pick("fantastic")
+        palm = np.linalg.norm(np.subtract(*pulling(0)["Left"][3][[0, 9]])) / 1280
+        for way in (1, -1):
+            for holds in (0.5, 0.5 - 0.3 * way):  # in front of you, and all of it beside you
+                self.app.watcher.video_on = True
+                for distance in (0, 0.3, 1.4, 3.2):
+                    shown[0] = pulling(distance, at=(holds + way * distance * palm / 2, 0.5)) if distance else {}
+                    self.run_for(0.4)
+                self.assertEqual(self.app.state, "leaving")
+                self.assertEqual(self.app.effect.side, way, holds)
+                self.assertAlmostEqual(self.app.effect.hands[1][0] / 1280, holds, delta=0.1)
+                shown[0] = {}
+                self.run_for(6)
+
     def test_windows_may_only_slow_it_down_while_the_webcam_is_off(self):
         with mock.patch.object(winbits, "full_speed") as full_speed:
             self.run_for(0.5)

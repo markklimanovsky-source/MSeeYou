@@ -941,6 +941,8 @@ class Stretch(Vanishing):
         the hand that holds on."""
         x, y, w, h = self.box
         you, solid = self.still
+        if len(self.hands) > 1:  # the first one moved furthest, and you follow it. The other one holds on
+            self.side = 1 if self.hands[0][0] >= self.hands[1][0] else -1
         self.layer = cv2.merge([*cv2.split(you), cv2.convertScaleAbs(solid, alpha=255)])
         self.left = x if self.side > 0 else self.width - x - w
         if self.side < 0:
