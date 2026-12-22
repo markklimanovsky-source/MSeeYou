@@ -12,6 +12,8 @@ Make a character's gesture, disappear the way they would, and leave the call:
 | **Cyclops** | Hold two fingers beside your eye | A red beam bursts out of your eyes, then swings up into the camera and blinds it |
 | **Ant-Man** | Hold your thumb and index finger apart, as if to show how small something is, then pinch | You shrink out of the picture and leave a trail of outlines behind |
 | **Human Torch** | Hold up a fist, then burst it open | Flame on! Fire spreads from that hand over your whole body, then goes out, and nobody's there |
+| **Mr. Fantastic** | Pinch with both hands, then pull them apart, as if you stretch a rubber band | You stretch all the way across the picture, let go, and snap out of it |
+| **Invisible Woman** | Hold both open palms up to the camera, like her force field | You turn to glass that bends the room behind you. A faint blue outline stays for a moment, then fades |
 
 One character is active at a time. Choose it in MSeeYou's window.
 
@@ -170,6 +172,19 @@ front, because Windows doesn't let MSeeYou press keys there.
 - Then open your hand quickly, palm or back to the camera, and keep it open until you burn.
 - Waving with your fingers, or opening your hand slowly, doesn't count.
 
+**Mr. Fantastic**
+
+- Pinch with both hands right beside each other, as if you hold a rubber band, and stay there for a moment.
+- Then pull them apart sideways and keep pinching. You go to the side of the hand that moves furthest, and
+  the other one holds on.
+- Pulling slowly, or only a little as if you open a bag, doesn't count.
+
+**Invisible Woman**
+
+- Hold up both open hands, fingers up and palms to the camera, and keep them still for half a second.
+- Both must be in the picture. To do it again, put your hands down first.
+- One hand, the backs of your hands, or waving doesn't count.
+
 **Thanos**
 
 - Keep your hand in view and snap so that it can be heard. The click has to match the movement.
@@ -181,11 +196,14 @@ front, because Windows doesn't let MSeeYou press keys there.
 - The character's sound starts the moment your gesture is recognised. Thanos' dust follows after
   `pause_seconds`.
 - To use your own sound, save it in `C:\Users\<you>\.mseeyou` as `snap.mp3` for Thanos, `loki.mp3`
-  for Loki, `thor.mp3` for Thor, `cyclops.mp3` for Cyclops, `antman.mp3` for Ant-Man or `torch.mp3` for the Human Torch. WAV and M4A work too. The first 6 seconds are used. Then quit MSeeYou and
-  open it again.
+  for Loki, `thor.mp3` for Thor, `cyclops.mp3` for Cyclops, `antman.mp3` for Ant-Man, `torch.mp3` for the Human
+  Torch, `fantastic.mp3` for Mr. Fantastic or `invisible.mp3` for the Invisible Woman. WAV and M4A work
+  too. The first 6 seconds are used. Then quit MSeeYou and open it again.
 - Thor's and Cyclops' beams start when their sound gets loud, and end when it stops being loud.
 - Ant-Man starts to shrink when his sound gets loud, and is gone about half a second later.
 - The Human Torch burns for as long as his sound is loud, between 1.7 and 3 seconds.
+- Mr. Fantastic lets go when his sound is loudest, at most 1.5 seconds after he starts to stretch.
+- The Invisible Woman is glass for as long as her sound is loud, between 1 and 2.5 seconds.
 - Your voice breaks up and dies away in the call. Windows has one level per microphone, so this
   turns it down for every program for a few seconds, then puts it back. If MSeeYou is cut off in
   the middle, the level is put back the next time it starts.
@@ -206,7 +224,7 @@ log are kept in `C:\Users\<you>\.mseeyou`.
 - `app.py`: the app
 - `background.py`: waits for Discord, then runs the app without a window
 - `characters.py`: the characters. Add new ones here
-- `snap.py`, `hands.py`: recognise a snap by sight and sound, and an open hand that turns around or closes
+- `snap.py`, `hands.py`: recognise a snap by sight and sound, and all other gestures
 - `effect.py`: the background, and the ways to disappear
 - `sound.py`, `voice.py`: the sounds, and your voice breaking up
 - `sounds`: sounds from other people, with [credits](sounds/CREDITS.md)

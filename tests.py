@@ -18,7 +18,7 @@ import numpy as np
 import sound
 import voice
 import winbits
-from effect import Bifrost, Dust, Illusion, OpticBlast, Room, Shrink, Flames
+from effect import Bifrost, Dust, Flames, Glass, Illusion, OpticBlast, Room, Shrink, Stretch
 from hands import (FINGERS, BurstDetector, CatchDetector, FlipDetector, PalmsDetector, PinchDetector,
                    PullDetector, TempleDetector, straightness, with_hands)
 from snap import ClickDetector, SnapConfirmer, SnapDetector, measure
@@ -882,6 +882,122 @@ class Burning(unittest.TestCase):
             np.testing.assert_array_equal(picture, room)
 
 
+class Stretches(unittest.TestCase):
+    def play(self, effect, frame, mask, fps):
+        seen = {}
+        while not effect.finished:
+            self.assertLess(effect.clock, 4)
+            start = time.perf_counter()
+            picture = effect.step(frame, mask if effect.needs_person else None, 1 / fps)
+            self.times.append(1000 * (time.perf_counter() - start))
+            self.assertEqual((picture.shape, picture.dtype), (frame.shape, np.uint8))
+            seen[round(effect.clock, 3)] = picture
+        return seen
+
+    def test_you_stretch_across_the_picture_and_snap_out_of_it(self):
+        room, frame, mask = scene()
+        self.times = []
+        head = np.s_[200:370, 560:720]
+        spots = np.random.default_rng(1).integers(0, 255, (9, 8, 3), np.uint8)  # a face like no other
+        frame[head] = cv2.resize(spots, (160, 170), interpolation=cv2.INTER_CUBIC)
+        for side in (1, -1):
+            for fps in (30, 15, 10):
+                effect = Stretch(room, mask, side, 0.1, 0.8, rest=0.4, face=FACE)
+                seen = self.play(effect, frame, mask, fps)
+                self.assertIs(seen[min(seen)], frame if 1 / fps < 0.1 - 1e-6 else seen[min(seen)])
+                np.testing.assert_array_equal(seen[max(seen)], room)
+                if fps < 30:
+                    continue
+                moves = []
+                for clock, picture in seen.items():
+                    bottom = np.abs(picture[-1].astype(int) - room[-1]).max(axis=1)[::side]
+                    if 0.1 < clock < 0.78:  # one piece, from where you hold on
+                        there = np.nonzero(bottom > 12)[0]
+                        self.assertLess(there[0], 420, clock)
+                        self.assertGreater((bottom[there[0]:there[-1]] > 12).mean(), 0.97, clock)
+                    if 0.68 < clock < 0.78:
+                        self.assertGreater(there[-1], 1270)  # all the way across, and your head is out
+                        self.assertLess(np.abs(picture[:330].astype(int) - room[:330]).max(axis=2).mean(), 1)
+                    if clock > effect.seconds:
+                        np.testing.assert_array_equal(picture, room)
+                    if 0.1 < clock < 0.45:  # you'd still know this face
+                        match = cv2.matchTemplate(picture, frame[head], cv2.TM_CCOEFF_NORMED)
+                        _, best, _, (x, y) = cv2.minMaxLoc(match)
+                        self.assertGreater(best, 0.8, clock)
+                        self.assertLess(abs(y - 200), 40)
+                        moves.append((x - 560) * side)
+                self.assertGreater(moves[-1], 120)
+                self.assertLess(min(moves), -4)  # first a bit the other way
+        print(f"\n  stretch: {np.median(self.times):.1f} ms typical, {max(self.times):.1f} ms worst")
+
+    def test_the_hand_on_the_other_side_holds_on(self):
+        room, frame, mask = scene()
+        self.times = []
+        for side, hold in ((1, 400), (-1, 880)):
+            effect = Stretch(room, mask, side, 0.05, 0.7, face=FACE)
+            effect.hands = [(1280 - hold, 640), (hold, 640)]
+            hand = np.s_[610:680, hold - 30:hold + 30]
+            for clock, picture in self.play(effect, frame, mask, 30).items():
+                off = np.abs(picture[hand].astype(int) - frame[hand]).mean()
+                self.assertTrue(off < 32 if clock < 0.68 else clock < 0.8 or off > 32, (side, clock, off))
+
+    def test_anyone_anywhere(self):
+        room, frame, mask = scene()
+        self.times = []
+        corner = np.zeros_like(mask)
+        corner[400:, :200] = 1
+        hands = ((), [(20, 700)], [(1270, 100), (640, 300)])
+        for i, who in enumerate((np.zeros_like(mask), np.ones_like(mask), corner, corner[:, ::-1].copy(), mask)):
+            for j, face in enumerate((None, FACE, FACE - (560, 0), FACE + (520, 0))):
+                effect = Stretch(room, who, (-1) ** j, face=face)
+                effect.hands = hands[(i + j) % 3]
+                seen = self.play(effect, frame, who, 12)
+                np.testing.assert_array_equal(seen[max(seen)], room)
+
+
+class Glasses(unittest.TestCase):
+    def test_you_turn_to_glass_from_your_hands_and_only_an_outline_stays(self):
+        room, frame, mask = scene()
+        effect, times, seen = Glass(room, mask, 1, 0.1, 1.1, seed=2, rest=0.2), [], {}
+        effect.hands = [(420, 640), (860, 640)]
+        self.assertIs(effect.step(frame, mask, 1 / FPS), frame)
+        while not effect.finished:
+            self.assertLess(effect.clock, 4)
+            start = time.perf_counter()
+            picture = effect.step(frame, mask.copy() if effect.clock < effect.seconds else None, 1 / FPS)
+            times.append(1000 * (time.perf_counter() - start))
+            self.assertEqual((picture.shape, picture.dtype), (room.shape, np.uint8))
+            seen[round(effect.clock, 1)] = picture
+        print(f"\n  glass: {np.median(times):.1f} ms typical, {max(times):.1f} ms worst")
+        np.testing.assert_array_equal(picture, room)
+
+        def off(now, there, x, y, size=25):
+            part = np.s_[y - size:y + size, x - size:x + size]
+            return np.abs(seen[now][part].astype(int) - there[part]).mean()
+        self.assertGreater(off(0.3, frame, 420, 640), 12)  # first your hands...
+        self.assertLess(off(0.3, frame, 640, 270), 2)  # ...while your face is still solid
+        for x, y in ((420, 640), (640, 270), (640, 600), (860, 640)):
+            self.assertGreater(off(0.7, frame, x, y), 15, (x, y))  # then all of you
+            self.assertLess(off(0.7, room, x, y), 30, (x, y))
+            self.assertLess(off(1.2, room, x, y), 2.5, (x, y))  # and the glass clears up
+        self.assertGreater(max(off(0.7, room, x, 270) for x in range(560, 720, 20)), 3)  # it bends what's behind
+        np.testing.assert_array_equal(seen[0.7][:, :250], room[:, :250])  # nothing else changes
+        solid = (mask > 0.5).astype(np.uint8)
+        line = (cv2.dilate(solid, np.ones((9, 9))) - cv2.erode(solid, np.ones((15, 15)))) > 0
+        bluer = lambda now: (seen[now][line].astype(int) - room[line])[:, 0].mean()
+        self.assertGreater(bluer(1.2), 12)  # only a faint blue line is left...
+        self.assertGreater(bluer(1.2), bluer(1.4))
+        self.assertGreater(bluer(1.4), 2)  # ...and fades
+
+    def test_slow_steps_nobody_and_no_hands(self):
+        room, frame, mask = scene()
+        for who, dt in ((mask, 0.1), (np.zeros_like(mask), 1 / FPS), (np.ones_like(mask), 1 / 15)):
+            effect = Glass(room, who, -1, seed=4)
+            while not effect.finished:
+                picture = effect.step(frame, who if effect.clock < effect.seconds else None, dt)
+            np.testing.assert_array_equal(picture, room)
+
+
 class Outlines(unittest.TestCase):
     """The hands that the outline of a person leaves out."""
 
@@ -923,15 +1039,14 @@ class Outlines(unittest.TestCase):
     def test_a_lost_hand_stays_for_a_moment_but_a_moved_one_leaves_no_copy(self):
         import app
         eyes, clock = app.Eyes.__new__(app.Eyes), [0.0]
-        eyes.helper, eyes.lately = app.ThreadPoolExecutor(1), []
+        eyes.lately, eyes.looked = [], 0.0
         frame, mask, right, real = self.with_hand((1100, 420))
         _, _, left, _ = self.with_hand((160, 420))
         _, _, moved, _ = self.with_hand((1100, 700))
-        eyes._image = lambda frame: (None, 0)
-        eyes._person = lambda *_: mask
+        eyes.person = lambda frame: mask
         with mock.patch.object(app.time, "perf_counter", lambda: clock[0]):
             def fingers(hands, t):
-                clock[0], eyes._hands = t, lambda *_: hands
+                clock[0], eyes.hands = t, lambda frame: hands
                 you = eyes.you(frame)
                 return [bool(you[int(y), int(x)] > 0.5) for x, y in (hand[3][10] for hand in (left, right, moved))]
             self.assertEqual(fingers({"a": left, "b": right}, 1.0), [True, True, False])
@@ -940,7 +1055,8 @@ class Outlines(unittest.TestCase):
             self.assertEqual(fingers({}, 1.4), [False, False, False])
             self.assertEqual(fingers({"a": right}, 1.5), [False, True, False])
             self.assertEqual(fingers({"a": moved}, 1.57), [False, False, True])
-        eyes.helper.shutdown()
+            self.assertEqual(fingers({"a": right}, 1.60), [False, False, True])  # it doesn't look that often
+            self.assertEqual(fingers({"a": right}, 1.63), [False, True, False])
 
 
 class Backgrounds(unittest.TestCase):
@@ -1049,6 +1165,18 @@ class Sounds(unittest.TestCase):
         self.assertGreater(np.abs(samples[:200]).max(), 0.5)  # the silence is gone
         second = np.abs(np.fft.rfft(samples[:sound.RATE, 0]))
         self.assertEqual(int(second.argmax()), 440)
+
+    def test_winding_up_gets_louder_and_higher(self):
+        t = np.arange(sound.RATE) / sound.RATE
+        tone = np.stack([np.sin(2 * np.pi * 300 * t)] * 2, 1).astype(np.float32)
+        up = sound.wind_up(tone, 0.6)
+        self.assertEqual(up.shape, (round(0.6 * sound.RATE), 2))
+        parts = np.array_split(up[:, 0], 4)
+        loud = [np.abs(p).max() for p in parts]
+        self.assertEqual(loud, sorted(loud))
+        self.assertTrue(loud[0] < 0.15 and loud[-1] > 0.8)
+        high = [np.count_nonzero(np.diff(np.sign(p))) for p in parts]
+        self.assertGreater(high[-1], 1.8 * high[0])
 
     def test_goes_to_the_call_only_when_asked(self):
         for to_call, cable, expected in ((True, 7, [None, 7]), (False, 7, [None]), (True, None, [None])):
@@ -1168,6 +1296,7 @@ class Leaving(unittest.TestCase):
         eyes.person.side_effect = lambda frame: self.mask
         eyes.you.side_effect = lambda frame, hands=None: self.mask
         eyes.hands.side_effect = lambda frame: self.hands()
+        eyes.face.side_effect = lambda frame: None
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         for name, value in {"Eyes": lambda: eyes, "Webcam": lambda wanted: webcam,
@@ -1371,6 +1500,62 @@ class Leaving(unittest.TestCase):
         np.testing.assert_allclose(self.app.effect.hands, [(0.7 * 1280, 0.5 * 720)])  # it starts there
         self.run_for(6)
         self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
+
+    def test_both_hands_lead_to_the_other_two(self):
+        """Mr. Fantastic leaves when something is pulled apart, and the Invisible Woman with two palms."""
+        eyes, shown = self.app.eyes, [{}]
+        eyes.hands.side_effect = lambda frame: shown[0]
+        pull, hold = (pulling(0.3), pulling(1.4), pulling(3.2)), (palms(),) * 3
+        for name, moves, effect in (("invisible", pull, None), ("fantastic", hold, None),
+                                    ("fantastic", pull, Stretch), ("invisible", hold, Glass)):
+            self.app.watcher.video_on = True
+            self.app.pick(name)
+            self.presses.clear()
+            for shown[0] in ({}, *moves):
+                self.run_for(0.4)
+            self.assertEqual((self.app.state, self.presses), ("leaving" if effect else "live", []), name)
+            if effect:
+                self.assertIsInstance(self.app.effect, effect)
+                self.assertEqual(len(self.app.effect.hands), 2)
+                shown[0] = {}
+                self.run_for(6)
+                self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
+
+    def test_windows_may_only_slow_it_down_while_the_webcam_is_off(self):
+        with mock.patch.object(winbits, "full_speed") as full_speed:
+            self.run_for(0.5)
+            full_speed.assert_not_called()
+            self.app.watcher.video_on = True
+            self.run_for(0.5)
+            self.assertEqual(full_speed.call_args_list, [mock.call(True)])
+            self.app.watcher.video_on = False
+            self.run_for(0.5)
+            self.assertEqual(full_speed.call_args_list, [mock.call(True), mock.call(False)])
+
+    def test_the_other_two_follow_their_sounds(self):
+        from characters import InvisibleWoman, MrFantastic
+        part = lambda s, level: np.full((int(s * sound.RATE), 2), level, np.float32)
+
+        def moments(kind, *parts):
+            character = kind({})
+            with mock.patch.object(sound, "yours", lambda *_: np.concatenate(parts) if parts else None):
+                samples = character.sounds(Path("nowhere"))[1]
+            self.assertLessEqual(len(samples) / sound.RATE, character.seconds + 1.61)
+            self.assertLessEqual(np.abs(samples).max(), 0.81)
+            return character, sound.levels(samples)
+        for parts, lets_go in (((part(.8, .1), part(.5, .6)), 0.8), ((part(.3, .6), part(1, .1)), 0.5),
+                               ((part(3, .1), part(1, .6)), 1.5), ((), 0.6)):
+            rubber, level = moments(MrFantastic, *parts)
+            self.assertAlmostEqual(rubber.snaps, lets_go, delta=0.06)
+            self.assertAlmostEqual(rubber.seconds, rubber.snaps + Stretch.SNAP)
+            self.assertGreater(rubber.snaps - rubber.starts, 0.4)  # long enough to see it
+            if lets_go < 1.5:
+                self.assertAlmostEqual(np.argmax(level) * sound.STEP, rubber.snaps, delta=0.06)
+        for parts, starts, clears in (((part(2, .5),), .05, 2.05), ((part(.3, .03), part(.4, .5)), .3, 1.25),
+                                      ((part(5, .5),), .05, 2.55)):
+            woman, _ = moments(InvisibleWoman, *parts)
+            self.assertAlmostEqual(woman.starts, starts, delta=0.06)
+            self.assertAlmostEqual(woman.clears, clears, delta=0.06)
 
     def test_the_flames_follow_their_sound(self):
         from characters import HumanTorch
@@ -1944,6 +2129,17 @@ class Windows(unittest.TestCase):
         self.assertEqual(winbits.parse_hotkey("ctrl+shift+alt+l"), [0xA2, 0xA0, 0xA4, 0x4C])
         with self.assertRaises(ValueError):
             winbits.parse_hotkey("ctrl+banana")
+
+    def test_full_speed_and_back(self):
+        def asked():
+            state = (ctypes.c_ulong * 3)(1)
+            self.assertTrue(winbits.k32.GetProcessInformation(
+                ctypes.c_void_p(winbits.k32.GetCurrentProcess()), 4, state, ctypes.sizeof(state)))
+            return state[1] & 1, state[2] & 1
+        winbits.full_speed(True)
+        self.assertEqual(asked(), (1, 0))
+        winbits.full_speed(False)
+        self.assertEqual(asked(), (0, 0))
 
     def test_virtual_camera_size_file(self):
         with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, APPDATA=folder):

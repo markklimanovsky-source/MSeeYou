@@ -495,6 +495,18 @@ class DiscordWatcher(threading.Thread):
 
 # ------------------------------------------------- running in the background
 
+k32.SetProcessInformation.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.DWORD]
+
+
+def full_speed(on):
+    """Windows slows down programs whose window is hidden, which made every picture take twice as long.
+    Ask it not to while the webcam is on, and leave it to Windows the rest of the time."""
+    for what in (5, 1):  # how fast it runs and how exactly it can wait. Windows 10 only knows the first
+        state = (wt.ULONG * 3)(1, what if on else 0, 0)
+        if k32.SetProcessInformation(k32.GetCurrentProcess(), 4, state, ctypes.sizeof(state)):
+            return
+
+
 PACKED = getattr(sys, "frozen", False)  # running as MSeeYou.exe
 ALREADY_OPEN = 4  # exit code
 OFF = "MSeeYouOff"  # the signal that background.py waits for

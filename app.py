@@ -16,7 +16,6 @@ import time
 import tomllib
 import winsound
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 os.environ.setdefault("GLOG_minloglevel", "2")
@@ -130,6 +129,7 @@ class Eyes:
     """The MediaPipe models: where the person, the hands and the face are."""
 
     KEEP = 0.2  # seconds that a hand stays part of you when it's lost, because it can blur as it moves
+    LOOK = 0.05  # seconds between looks at the hands, which is what takes longest
 
     def __init__(self):
         def model(name):
@@ -146,8 +146,7 @@ class Eyes:
             base_options=model("blaze_face_short_range.tflite"),
             running_mode=vision.RunningMode.VIDEO, min_detection_confidence=0.5))
         self.stamp = 0
-        self.helper = ThreadPoolExecutor(1, "hands")
-        self.lately = []  # (when it was last seen, hand)
+        self.lately, self.looked = [], 0.0  # (when it was last seen, hand), and when they were looked for
 
     def _image(self, frame):
         self.stamp = max(self.stamp + 1, int(time.perf_counter() * 1000))
@@ -155,13 +154,13 @@ class Eyes:
                         data=cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)), self.stamp
 
     def you(self, frame, hands=None):
-        """Where you are in the picture, from 0 to 1, with your hands filled in. If you don't know them
-        yet, they're looked for at the same time."""
-        images = self._image(frame), self._image(frame)
-        looking = self.helper.submit(self._hands, frame, *images[1]) if hands is None else None
-        person = self._person(frame, *images[0])
-        now = time.perf_counter()
-        seen = [(now, hand) for hand in (hands if looking is None else looking.result()).values()]
+        """Where you are in the picture, from 0 to 1, with your hands filled in. Pass them if you've
+        already looked for them."""
+        person, now = self.person(frame), time.perf_counter()
+        if hands is None and now - self.looked >= self.LOOK:
+            hands = self.hands(frame)
+        self.looked = self.looked if hands is None else now
+        seen = [(now, hand) for hand in (hands or {}).values()]
         lost = [(when, hand) for when, hand in self.lately if now - when < self.KEEP]
         for _, hand in seen:  # each of these is the one that was nearest to it
             if lost:
@@ -171,18 +170,12 @@ class Eyes:
 
     def person(self, frame):
         """The same without the hands, which is quicker."""
-        return self._person(frame, *self._image(frame))
+        mask = self.person_model.segment_for_video(*self._image(frame)).confidence_masks[0]
+        return np.array(mask.numpy_view(), np.float32).reshape(frame.shape[:2])
 
     def hands(self, frame):
         """{name: (21x3 landmarks in metres, wrist x and y as 0..1 of the picture, 21x2 pixels)}"""
-        return self._hands(frame, *self._image(frame))
-
-    def _person(self, frame, image, stamp):
-        mask = self.person_model.segment_for_video(image, stamp).confidence_masks[0]
-        return np.array(mask.numpy_view(), np.float32).reshape(frame.shape[:2])
-
-    def _hands(self, frame, image, stamp):
-        found = self.hand_model.detect_for_video(image, stamp)
+        found = self.hand_model.detect_for_video(*self._image(frame))
         result = {}
         for i, (label, world, flat) in enumerate(zip(
                 found.handedness, found.hand_world_landmarks, found.hand_landmarks)):
@@ -263,6 +256,7 @@ class MSeeYou:
         self.state, self.since = state, now
 
     def wake(self, now):
+        winbits.full_speed(True)
         self.webcam = Webcam(self.config["camera"])
         self.webcam.start()
         listen = self.enabled and self.config["microphone"] and not self.args.no_mic
@@ -280,6 +274,7 @@ class MSeeYou:
         self.webcam = self.effect = self.capture_at = None
         self.trying = False
         self.end_sounds()
+        winbits.full_speed(False)
         self.enter("idle", now)
 
     def end_sounds(self):
@@ -404,7 +399,7 @@ class MSeeYou:
         if self.sounds:
             sound.play(self.sounds[side], self.config["sound_volume"],
                        to_call=self.watcher.video_on or test)
-        face = self.eyes.face(frame) if self.character.uses_face else None
+        face = self.eyes.face(frame)
         self.effect = self.character.effect(self.room.render(frame, person), person, side, face)
         if hand is not None:
             self.effect.hands = [one[3].mean(axis=0) if len(one) > 3 else (one[1] * WIDTH, one[2] * HEIGHT)
@@ -430,7 +425,7 @@ class MSeeYou:
                 if fresh:  # the webcam is often slower than this
                     self.you = self.eyes.you(frame)
                 person = self.you
-            if self.character.uses_face:
+            if self.effect.needs_face:
                 self.effect.aim(self.eyes.face(frame))
         picture = self.effect.step(frame, person, dt)
         if self.effect.finished:

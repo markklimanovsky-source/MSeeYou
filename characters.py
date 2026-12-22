@@ -1,15 +1,16 @@
 """The characters: each has a gesture, sounds, and a way to disappear. One is active at a time.
 
-To add one, write a class like these and put it in CHARACTERS. With `uses_face`, it also hears where
-your eyes are.
+To add one, write a class like these and put it in CHARACTERS. With `uses_face`, `look` is also told
+where your face is.
 """
 from pathlib import Path
 
 import numpy as np
 
 import sound
-from effect import Bifrost, Dust, Flames, Illusion, OpticBlast, Shrink
-from hands import BurstDetector, CatchDetector, FlipDetector, PinchDetector, TempleDetector
+from effect import Bifrost, Dust, Flames, Glass, Illusion, OpticBlast, Shrink, Stretch
+from hands import (BurstDetector, CatchDetector, FlipDetector, PalmsDetector, PinchDetector, PullDetector,
+                   TempleDetector)
 from snap import SnapConfirmer, SnapDetector, measure
 
 SOUNDS = Path(__file__).resolve().parent / "sounds"
@@ -210,5 +211,79 @@ class HumanTorch:
         return Flames(room, person, side, self.starts, self.seconds, rest=self.rest)
 
 
+class MrFantastic:
+    name = "Mr. Fantastic"
+    gesture = "Pinch with both hands, then pull them apart"
+    farewell = "That was a bit of a stretch..."
+    uses_face = False
+
+    def __init__(self, config):
+        self.pause, self.starts, self.snaps, self.rest = 0.0, 0.05, 0.65, 0.0
+        self.seconds = self.snaps + Stretch.SNAP
+        self.detector = PullDetector()
+
+    def reset(self):
+        self.detector.reset()
+
+    def look(self, when, hands, heard, listening, face):
+        return self.detector.update(when, hands)
+
+    def sounds(self, yours):
+        """You let go when it's loudest. The built-in sound is loudest at its very start, so while you
+        stretch it's played backwards first, higher and higher."""
+        boing = sound.yours(yours, "fantastic")
+        if boing is None:
+            boing = sound.load(SOUNDS / "fantastic.wav")
+            boing = np.concatenate([0.5 * sound.wind_up(boing, 0.6), boing])
+        level = sound.levels(boing)
+        loudest = float(np.argmax(level)) * sound.STEP
+        wait = max(0.0, 0.5 - loudest)
+        self.snaps = min(loudest + wait, 1.5)
+        self.starts = max(0.05, self.snaps - 0.7)
+        self.seconds = self.snaps + Stretch.SNAP
+        boing = np.concatenate([np.zeros((round(wait * sound.RATE), 2), np.float32), boing])
+        over = min(len(boing) / sound.RATE, self.seconds + 1.6)
+        self.rest = max(0.0, over - self.seconds)
+        boing = sound.cut(boing, over, 1.0) * min(0.8 / np.abs(boing).max(), 0.25 / level.max())
+        return {1: boing, -1: boing}
+
+    def effect(self, room, person, side, face):
+        return Stretch(room, person, side, self.starts, self.snaps, rest=self.rest, face=face)
+
+
+class InvisibleWoman:
+    name = "Invisible Woman"
+    gesture = "Hold both open palms up to the camera"
+    farewell = "Now you see me, now you don't"
+    uses_face = False
+
+    def __init__(self, config):
+        self.pause, self.starts, self.clears, self.rest = 0.0, 0.05, 1.0, 0.0
+        self.seconds = self.clears + Glass.LINGER
+        self.detector = PalmsDetector()
+
+    def reset(self):
+        self.detector.reset()
+
+    def look(self, when, hands, heard, listening, face):
+        return self.detector.update(when, hands)
+
+    def sounds(self, yours):
+        hum = sound.yours(yours, "invisible")
+        hum = sound.load(SOUNDS / "invisible.wav") if hum is None else hum
+        level = sound.levels(hum)
+        loud = np.nonzero(level > 0.25 * level.max())[0] * sound.STEP
+        self.starts = max(0.05, float(loud[0]))  # you're glass for as long as it's loud
+        self.clears = self.starts + float(np.clip(loud[-1] + sound.STEP - loud[0], 0.95, 2.5))
+        self.seconds = self.clears + Glass.LINGER
+        over = min(len(hum) / sound.RATE, self.seconds + 1.0)
+        self.rest = max(0.0, over - self.seconds)
+        hum = sound.cut(hum, over, 1.0) * min(0.8 / np.abs(hum).max(), 0.25 / level.max())
+        return {1: hum, -1: hum}
+
+    def effect(self, room, person, side, face):
+        return Glass(room, person, side, self.starts, self.clears, rest=self.rest)
+
+
 CHARACTERS = {"thanos": Thanos, "loki": Loki, "thor": Thor, "cyclops": Cyclops, "antman": AntMan,
-              "torch": HumanTorch}
+              "torch": HumanTorch, "fantastic": MrFantastic, "invisible": InvisibleWoman}

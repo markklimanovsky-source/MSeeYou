@@ -6,5 +6,7 @@
 | `cyclops.mp3` | [Ion Cannon](https://freesound.org/people/qubodup/sounds/814049/) (Freesound's MP3 preview) | qubodup | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) |
 | `loki.mp3` | [Fast Warp In](https://freesound.org/people/GammaGool/sounds/735062/) (Freesound's MP3 preview) | GammaGool | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) |
 | `torch.wav` | [Fireball](https://opengameart.org/content/fireball-1) | Julien Matthey | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) |
+| `fantastic.wav` | [BOING!](https://opengameart.org/content/boing), saved as WAV. It's also played backwards while you stretch | Aeva | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) |
+| `invisible.wav` | [Space Ship Shield Sounds](https://opengameart.org/content/space-ship-shield-sounds), number 7, without the silence at the end | bart | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) |
 
 `loki.mp3` is also used for Ant-Man.

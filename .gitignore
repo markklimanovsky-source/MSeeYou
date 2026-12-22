@@ -11,6 +11,8 @@ dist/
 /cyclops.*
 /antman.*
 /torch.*
+/fantastic.*
+/invisible.*
 # Personal recordings
 test-recording.csv
 trace-*.csv

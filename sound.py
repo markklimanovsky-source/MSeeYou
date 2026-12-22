@@ -100,6 +100,15 @@ def cut(samples, seconds, fade):
     return samples
 
 
+def wind_up(samples, seconds):
+    """The start of a sound played backwards, louder and higher towards the end. Then it can start."""
+    x = np.linspace(0, 1, round(seconds * RATE))
+    speed = 0.55 + 1.1 * x
+    back = np.cumsum(speed[::-1])[::-1]
+    at = np.arange(len(samples))
+    return np.stack([np.interp(back, at, side, right=0) * x ** 1.6 for side in samples.T], 1).astype(np.float32)
+
+
 def levels(samples):
     """How loud it is in each STEP."""
     size = int(RATE * STEP)
