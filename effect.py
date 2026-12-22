@@ -576,12 +576,12 @@ class Bifrost(Vanishing):
 
 
 class OpticBlast(Vanishing):
-    """Your eyes light up and a red beam bursts out of them, past the side of the picture. Then it
-    swings right into the camera, which sees nothing else any more, and you're gone."""
+    """Your eyes light up and a red beam bursts out of them, down past the edge of the picture. Then
+    it swings up right into the camera, which sees nothing else any more, and you're gone."""
 
     needs_person = False  # you're there until the light covers everything
-    SWING = 0.45  # seconds it takes from the side to the camera
-    BLIND = 0.08  # seconds that it shines right into the camera
+    SWING = 0.65  # seconds it takes from the edge to the camera
+    BLIND = 0.15  # seconds that its middle shines right into the camera
     AFTER = 0.55  # seconds in which the last light fades
     WHITE, PINK, RED = (np.float32(c) for c in ([250, 240, 255], [215, 120, 255], [38, 26, 250]))
 
@@ -589,7 +589,6 @@ class OpticBlast(Vanishing):
         """The beam fires at `fires` seconds. At `ends` it has filled the picture, and you're gone."""
         super().__init__(room, person, side, ends + self.AFTER, seed)
         self.fires, self.ends, self.rest = fires, ends, rest
-        self.hand, self.toward = side, None
         _, x0, x1, y0, _ = self._extent(person)
         if x1 <= x0:
             x0, x1, y0 = 0.3 * self.width, 0.7 * self.width, 0.2 * self.height
@@ -632,11 +631,11 @@ class OpticBlast(Vanishing):
         self._move_sparks(dt, jitter=200, gravity=160)
         if len(self.sparks):
             self._glow(picture, np.zeros((self.height // 4, self.width // 4, 3), np.float32))
-        after = t - self.ends  # one flash, white with a red end
-        flash = np.exp(-(after / 0.10) ** 2) if after < 0 else 1 - float(smoothstep(after / self.AFTER))
+        after = t - self.ends  # the white of the beam cools down to red
+        flash = 0.0 if after < 0 else 1 - float(smoothstep(after / self.AFTER))
         if flash > 0.01:
-            cool = 255 * float(np.clip(1 - after / (0.6 * self.AFTER), 0, 1)) ** 1.5
-            light = np.full_like(picture, (int(0.9 * cool), int(0.88 * cool), 255))
+            cool = float(np.clip(1 - after / (0.6 * self.AFTER), 0, 1)) ** 1.5
+            light = np.full_like(picture, (self.RED + cool * (self.WHITE - self.RED)).astype(np.uint8))
             picture = cv2.addWeighted(picture, 1 - flash, light, flash, 0)
         shake = (7 * float(np.exp(-max(0.0, t - self.fires) / 0.5)) + 8 * self._swung()) \
             * (self.fires < t < self.ends)
@@ -674,56 +673,64 @@ class OpticBlast(Vanishing):
         cv2.add(part, layer, part)
 
     def _swung(self):
-        """How far the beam has turned: 0 is to the side, 1 is right at the camera."""
-        return float(smoothstep((self.clock - self.ends + self.BLIND + self.SWING) / self.SWING))
+        """How far the beam has turned: 0 is down, 1 is with its middle right at the camera."""
+        start = self.ends - self.BLIND - self.SWING
+        return float(np.clip((self.clock - start) / self.SWING, 0, 1)) ** 1.2
 
-    def _choose_side(self):
-        """-1 is left in the picture. It's where you look, or else away from your hand."""
-        eyes, size = self.face[:2, 0], self._size()
-        turned = (self.face[2][0] - eyes.mean()) / size
-        side = np.sign(turned) if abs(turned) > 0.15 else -self.hand
-        space = eyes.min() if side < 0 else self.width - eyes.max()
-        self.toward = int(side if space > 0.2 * self.width else -side)
+    def _heading(self):
+        """The direction of the beam in the picture: down, and a bit to where your nose points."""
+        turned = (self.face[2][0] - self.face[:2, 0].mean()) / self._size()
+        way = np.float32([1.2 * np.clip(turned, -0.5, 0.5), 1])
+        return way / np.linalg.norm(way)
 
-    def _from(self):
-        """The eye that the beam comes out of."""
-        return max(self.face[:2], key=lambda eye: eye[0] * self.toward)
+    @staticmethod
+    def _disc(ahead, side, past):
+        """A beam in perspective is a row of discs that look larger the closer they are. `past` is how
+        far from the camera it goes by, as seen at your distance. For each pixel, this finds the disc
+        that covers it best (1 is at your eye, 0 at the camera) and how far from its middle it is."""
+        ahead = ahead + past
+        disc = np.clip(ahead * past / (ahead * ahead + side * side + 1e-3), 0, 1)
+        return disc, cv2.sqrt((ahead * disc - past) ** 2 + (side * disc) ** 2)
 
     def _beam(self, picture, firing):
-        """The beam in perspective: a row of discs that look larger the closer they are. `past` is how
-        far from the camera it goes by, as seen at your distance. Once that's less than the beam's own
-        radius, the camera is inside it."""
-        if self.toward is None:
-            self._choose_side()
-        size, swung, way, eye = self._size(), self._swung(), self.toward, self._from()
-        past = float(way * self.width * np.tan(np.radians(50) * (1 - swung)))
-        radius = float(max(55.0, 1.35 * size) * (0.6 + 0.4 * firing) * (1 + 0.03 * np.sin(self.clock * 31)))
+        """A white strip from each eye, in one red glow. Once a beam goes by the camera at less than
+        its own radius, the camera is inside it. At the end that's true for the strips as well, so
+        they fill the picture, and it isn't over before that."""
+        size, swung, heading = self._size(), self._swung(), self._heading()
+        middle = self.face[:2].mean(axis=0)
+        radius = float(max(60.0, 1.45 * size) * (0.6 + 0.4 * firing) * (1 + 0.03 * np.sin(self.clock * 31)))
+        far = 1.2 * self.width  # it looks twice as large when it's twice as close, at a steady pace
+        past = float(far * (0.02 * radius / far) ** swung)
         part = np.s_[:]
-        if swung < 0.6:  # until it opens up, there's nothing far behind your head
-            behind = int(np.clip((eye[0] - way * 4.5 * size) / 4, 1, self.width // 4 - 1))
-            part = np.s_[:, behind:] if way > 0 else np.s_[:, :behind]
-            picture = picture[:, behind * 4:] if way > 0 else picture[:, :behind * 4]
-        x, y = self.x[part] - float(eye[0]), self.y[part] - float(eye[1])
-        ahead = x * way
-        # For each pixel the disc that covers it best: 1 is at your eye, 0 at the camera
-        w = x + past
-        disc = np.clip(w * past / (w * w + y * y + 1e-3), 0, 1)
-        side = y * disc
-        across = cv2.sqrt((w * disc - past) ** 2 + side * side) / radius
+        if past > 4 * radius:  # until it opens up, there's nothing far above your head
+            above = int(np.clip((middle[1] - 4 * size) / 4, 0, self.height // 4 - 1))
+            part, picture = np.s_[above:], picture[above * 4:]
+        x, y = self.x[part] - float(middle[0]), self.y[part] - float(middle[1])
+        hx, hy = float(heading[0]), float(heading[1])
+        ahead, side = x * hx + y * hy, y * hx - x * hy
+        disc, across = self._disc(ahead, side, past)
+        across, side = across / radius, side * disc
+        strip = None
+        for eye in self.face[:2] - middle:
+            forward, aside = float(eye @ heading), float(eye[1] * hx - eye[0] * hy)
+            _, away = self._disc(ahead - forward, side / np.maximum(disc, 1e-3) - aside, past)
+            strip = away if strip is None else np.minimum(strip, away)
+        strip = strip / radius
         # Fine threads in the red, which race along the beam
         thread = self.cloud[(side / radius * 90).astype(np.int32) & 511]
         rush = self.cloud[(ahead * 0.12 - self.clock * 700 + 40 * thread).astype(np.int32) & 511]
         shown = np.clip((firing * 1.3 * self.width - ahead) / 90, 0, 1)
-        fourth = across ** 2
-        red = shown * cv2.exp(-fourth * fourth)
+        red = shown * cv2.exp(-(across * across) ** 2)
         # You show through it near your eyes, until it turns towards the camera
         thick = 0.40 + 0.52 * smoothstep(ahead / (1.8 * size))
         solid = red * (thick + (1 - thick) * swung)
-        core = (across / (0.12 + 0.010 * rush * (1 - swung))) ** 2
-        white, pink = shown * cv2.exp(-core * core), shown * cv2.exp(-(across / 0.25) ** 2)
-        flare = cv2.exp(-(x * x + y * y) / (0.34 * size) ** 2) * firing
-        line = cv2.exp(-(y / (0.035 * size + 2)) ** 2) * np.clip(1 - np.abs(x) / (4.4 * size), 0, 1) * firing
-        white = np.clip(np.maximum(white, 1.2 * flare) + 0.55 * line * (1 - swung), 0, 1)
+        core = (strip / (0.11 + 0.009 * rush * (1 - swung))) ** 2
+        white, pink = shown * cv2.exp(-core * core), shown * cv2.exp(-(strip / 0.22) ** 2)
+        for eye in self.face[:2] - middle:
+            white = np.maximum(white, 1.2 * firing * cv2.exp(
+                -((x - float(eye[0])) ** 2 + (y - float(eye[1])) ** 2) / (0.28 * size) ** 2))
+        line = cv2.exp(-(y / (0.035 * size + 2)) ** 2) * np.clip(1 - np.abs(x) / (4.4 * size), 0, 1)
+        white = np.clip(white + 0.45 * firing * line * (1 - swung), 0, 1)
         light = np.clip(1 + (0.05 * thread + 0.04 * rush) * (1 - white), 0.6, 1.3)
         colour = (self.RED * light[..., None] * (1 - pink[..., None]) + self.PINK * pink[..., None])
         colour += white[..., None] * (self.WHITE - colour)
@@ -739,13 +746,13 @@ class OpticBlast(Vanishing):
         """Embers that fly along with the beam. The last ones are still falling when you're gone."""
         n = self.rng.poisson((240 + 900 * (self.clock > self.ends - 0.3)) * dt)
         if n:
-            rng, eye, size = self.rng, self._from(), self._size()
-            x = eye[0] + self.toward * rng.uniform(0.3 * size, self.width, n)
-            y = eye[1] + rng.normal(0, 1.1 * size + 0.2 * self.height * self._swung(), n)
-            inside = (x > 5) & (x < self.width - 6) & (y > 5) & (y < self.height - 6)
-            n = int(inside.sum())
+            rng, size, heading = self.rng, self._size(), self._heading()
+            at = self.face[:2].mean(axis=0) + heading * rng.uniform(0.3 * size, 0.8 * self.height, (n, 1))
+            at += rng.normal(0, 1.1 * size + 0.25 * self.height * self._swung(), (n, 2))
+            at = at[((at > 5) & (at < (self.width - 6, self.height - 6))).all(axis=1)]
+            n = len(at)
+            speed = heading * rng.uniform(30, 500, (n, 1)) + rng.normal(0, 90, (n, 2))
             hot = rng.random((n, 1)) ** 2
-            self._add_sparks(x[inside], y[inside], self.toward * rng.uniform(50, 700, n),
-                             rng.normal(-20, 90, n), rng.uniform(0.3, 0.9, n),
+            self._add_sparks(at[:, 0], at[:, 1], speed[:, 0], speed[:, 1], rng.uniform(0.3, 0.9, n),
                              np.float32([30, 60, 255]) + hot * np.float32([90, 150, 0]),
                              rng.uniform(0.4, 1.0, n))

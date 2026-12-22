@@ -9,7 +9,7 @@ Make a character's gesture, disappear the way they would, and leave the call:
 | **Thanos** | Snap your fingers | You turn to dust |
 | **Loki** | Hold up an open hand, then turn it around | Green light passes through you. You were only an illusion |
 | **Thor** | Hold up an open hand, then make a fist, as if you catch your hammer | The Bifrost slams down and takes you |
-| **Cyclops** | Hold two fingers beside your eye | A red beam bursts out of your eyes to the side, then swings into the camera and blinds it |
+| **Cyclops** | Hold two fingers beside your eye | A red beam bursts out of your eyes, then swings up into the camera and blinds it |
 
 One character is active at a time. Choose it in MSeeYou's window.
 
@@ -153,8 +153,7 @@ front, because Windows doesn't let MSeeYou press keys there.
 
 - Put your index and middle finger against the side of your head, beside your eye, and bend the other
   two. Hold them there for half a second.
-- Your eyes and those fingers must be in the picture. The beam goes to the side you look
-  at, or else away from your hand.
+- Your eyes and those fingers must be in the picture. The beam leans to where you look.
 - Resting your head on your whole hand, a fist or both hands doesn't count.
 
 **Thanos**
