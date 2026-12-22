@@ -8,16 +8,56 @@ Superpowers for your Discord video calls. Discord itself isn't modified.
 
 Made for Windows 10 and 11. A fan project, not connected to or endorsed by Marvel, Discord or OBS.
 
+## What you need
+
+| | Needed? | Where | What it's for |
+|---|---|---|---|
+| Windows 10 or 11, a webcam and the Discord desktop app | Yes | | |
+| OBS Studio | **Yes** | [obsproject.com](https://obsproject.com) | Its virtual camera carries the picture to Discord. You never have to open OBS |
+| MSeeYou.exe | **Yes** | **Releases** on this page | The effect. You don't need Python |
+| VB-CABLE | Optional | [vb-audio.com/Cable](https://vb-audio.com/Cable/) | Lets the others hear the snap and the whoosh |
+
+Without VB-CABLE, the others still see you turn to dust and hear your voice break up. Only you hear the
+snap and the whoosh. It's the fiddliest part, so try everything else first.
+
 ## Set up once
 
-1. Install [OBS Studio](https://obsproject.com). MSeeYou uses its virtual camera. OBS stays closed.
-2. Download `MSeeYou.exe` from this page's **Releases** and put it where it can stay.
+### 1. Install
+
+1. Install OBS Studio with its normal settings. You can close it afterwards.
+2. Download `MSeeYou.exe` and put it in a folder where it can stay.
 3. Open it. It takes a few seconds. Windows may say the publisher is unknown, because it isn't signed.
-4. In Discord, open User Settings > Voice & Video and set Camera to **OBS Virtual Camera**.
-5. In User Settings > Keybinds, set **Disconnect from Voice Channel** to Ctrl+Shift+Alt+L.
-6. In MSeeYou, press **3** and step out of the picture until it says the background is saved.
-   Leave your chair where it normally is. Do it again if the camera moves or the light changes a lot.
-7. Press **4** so that "start with Discord" says ON.
+
+### 2. Change these in Discord
+
+Open User Settings (the gear beside your name).
+
+| Where | Setting | Set it to |
+|---|---|---|
+| Voice & Video | Camera | **OBS Virtual Camera** |
+| Keybinds | Add a keybind with the action **Disconnect from Voice Channel** | **Ctrl+Shift+Alt+L** |
+
+Without the keybind, you turn to dust but stay in the call.
+
+Only with VB-CABLE, after [setting it up](#letting-the-call-hear-it):
+
+| Where | Setting | Set it to |
+|---|---|---|
+| Voice & Video | Input Device | **CABLE Output** |
+| Voice & Video | Noise Suppression | Off, if the others can't hear the sounds |
+| Voice & Video | Echo Cancellation | Off, only if that wasn't enough |
+
+Discord sometimes moves or renames settings, so the names may differ a little.
+
+### 3. Set up MSeeYou
+
+Click its window first, so that it gets your key presses.
+
+1. Press **3** and step out of the picture until it says the background is saved. Leave your chair
+   where it normally is. Do it again if the camera moves or the light changes a lot.
+2. Press **1** for practice mode and snap a few times. Press **1** again to stop.
+3. Press **4** so that "start with Discord" says ON.
+4. Join an empty voice channel, turn your video on and snap. You should turn to dust and leave.
 
 ## Use it
 
@@ -45,6 +85,19 @@ Don't run OBS's own virtual camera at the same time. Only one program can use it
 If leaving fails, you hear a Windows warning sound: you're still in the call and your microphone is
 back on. Check the keybind in Discord. It also happens when a program that runs as administrator is in
 front, because Windows doesn't let MSeeYou press keys there.
+
+## If something doesn't work
+
+| Problem | Try this |
+|---|---|
+| It says it needs OBS Studio's virtual camera | Install OBS Studio, then open MSeeYou again |
+| It can't start the virtual camera | Stop the virtual camera in OBS, and close any other copy of MSeeYou |
+| No picture from the webcam | Close other programs that use the webcam, and choose OBS Virtual Camera in Discord |
+| It uses the wrong webcam | Put part of the right one's name after `camera` in [the settings](#settings) |
+| You turn to dust but stay in the call | Check the Disconnect from Voice Channel keybind in Discord |
+| A smudge stays behind | Press **3** to save the background again |
+| Snaps are missed | See the next section |
+| The others can't hear the sounds | They need VB-CABLE. If you have it, press **5** during Discord's mic test |
 
 ## Getting snaps to register
 

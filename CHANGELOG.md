@@ -5,6 +5,8 @@ project had a repository.
 
 ## Unreleased
 
+- The README now lists what to install, what to change in Discord, and fixes for common problems.
+
 ## 0.2.0
 
 - MSeeYou is now a single `MSeeYou.exe` that doesn't need Python. Its settings are in
