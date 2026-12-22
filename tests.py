@@ -19,7 +19,7 @@ import sound
 import voice
 import winbits
 from effect import Bifrost, Dust, Illusion, OpticBlast, Room, Shrink
-from hands import FINGERS, ButtonDetector, CatchDetector, FlipDetector, TempleDetector, straightness
+from hands import FINGERS, CatchDetector, FlipDetector, PinchDetector, TempleDetector, straightness
 from snap import ClickDetector, SnapConfirmer, SnapDetector, measure
 
 FPS = 30
@@ -237,63 +237,69 @@ class Catches(unittest.TestCase):
                 self.assertEqual(self.times(motion, fps), 0, (what, fps))
 
 
-def thumb_fist(pressed, turned=0, tilt=0, curl=0.95):
-    """A fist with its thumb out (0), or down on the index finger (1)."""
-    points, flat = open_hand(0, curl=curl), open_hand(0)
-    side = points[6] + (-0.014, 0.004, 0.0)  # where the thumb lies against the index finger
-    for joint, share in ((2, 0.2), (3, 0.6), (4, 1.0)):
-        points[joint] += pressed * share * (side - flat[4])
+def pinching(gap, x=0.7, y=0.5, bent=(0, 0.7, 0.7, 0.7), turned=0, tilt=0, noise=0.0):
+    """A hand with this many palm lengths between the tips of its thumb and index finger."""
+    points = open_hand(0)
+    for finger, curl in enumerate(bent):
+        rows = slice(5 + 4 * finger, 9 + 4 * finger)
+        points[rows] = open_hand(0, curl=curl)[rows]
+    palm = np.linalg.norm(points[9] - points[0])
+    points[4] = points[8] + np.array([-0.8, 0.6, 0]) * gap * palm
     a, b = np.radians(turned), np.radians(tilt)
     turn = np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]])
     lean = np.array([[np.cos(b), -np.sin(b), 0], [np.sin(b), np.cos(b), 0], [0, 0, 1]])
-    return points @ turn.T @ lean.T
+    points = points @ turn.T @ lean.T + np.random.default_rng(int(1000 * gap)).normal(0, noise, (21, 3))
+    return points, x, y, points[:, :2] * 1100
 
 
-class Buttons(unittest.TestCase):
-    """`motion` gives (how far the thumb is pressed, x, y) at each moment, or None if it isn't seen."""
+class Pinches(unittest.TestCase):
+    """`motion` gives a hand at each moment, or None if it isn't seen."""
 
-    def times(self, motion, fps=FPS, seconds=3.0, detector=ButtonDetector, **shape):
-        rng, detector, count = np.random.default_rng(8), detector(), 0
+    def times(self, motion, fps=FPS, seconds=3.0, detector=PinchDetector):
+        detector, count = detector(), 0
         for i in range(int(seconds * fps)):
-            now, hands = motion(i / fps), {}
-            if now is not None:
-                points = now[0] if np.ndim(now[0]) else thumb_fist(now[0], **shape)
-                points = points + rng.normal(0, 0.003, (21, 3))
-                hands = {"Right": (points, now[1] + rng.normal(0, 0.002), now[2])}
-            count += bool(detector.update(i / fps, hands))
+            hand = motion(i / fps)
+            count += bool(detector.update(i / fps, {"Right": hand} if hand else {}))
         return count
 
-    def test_pressing_the_button_counts_once(self):
+    def test_a_pinch_counts_once(self):
         for seconds in (0.07, 0.2, 0.35):
-            for shape in ({}, {"tilt": 80}, {"tilt": -80}, {"turned": 180}, {"turned": 50}, {"curl": 0.65}):
-                for fps in (30, 15):
-                    def motion(t):
-                        return ease(t, 1, seconds), 0.7, 0.5
-                    self.assertEqual(self.times(motion, fps, **shape), 1, (seconds, shape, fps))
+            for shape in ({}, {"tilt": 60}, {"tilt": -60}, {"turned": 180}, {"turned": 40},
+                          {"bent": (0.1, 0.5, 0.6, 0.6)}):
+                for widest in (0.6, 1.0):
+                    for fps in (30, 15):
+                        def motion(t):
+                            return pinching(widest - (widest - 0.1) * ease(t, 1, seconds), noise=0.001, **shape)
+                        self.assertEqual(self.times(motion, fps), 1, (seconds, shape, widest, fps))
         for other in (CatchDetector, FlipDetector):
             self.assertEqual(self.times(motion, detector=other), 0)
 
+    def test_while_you_are_still_raising_your_hand(self):
+        def motion(t):
+            return None if t < 1 else pinching(0.9 - 0.8 * ease(t, 1.35, 0.1), y=0.95 - 0.12 * ease(t, 1, 0.4))
+        for fps in (30, 15):
+            self.assertEqual(self.times(motion, fps), 1, fps)
+
     def test_a_missed_frame_is_no_problem(self):
         def motion(t):
-            return None if 0.7 < t < 0.76 or 1.05 < t < 1.2 else (ease(t, 1, 0.2), 0.7, 0.5)
+            return None if 0.7 < t < 0.76 or 1.05 < t < 1.2 else pinching(0.8 - 0.7 * ease(t, 1, 0.2))
         self.assertEqual(self.times(motion), 1)
 
     def test_other_movements_do_nothing(self):
+        close = lambda t: 0.8 - 0.7 * ease(t, 1, 0.2)
         cases = {
-            "a thumbs up": lambda t: (0, 0.7, 0.5),
-            "just a fist": lambda t: (1, 0.7, 0.5),
-            "raising a fist": lambda t: (1, 0.7, 0.9 - 0.4 * ease(t, 0.8, 0.4)),
-            "sticking the thumb up": lambda t: (1 - ease(t, 1, 0.2), 0.7, 0.5),
-            "a thumbs up that's put away": lambda t: (ease(t, 1, 0.2), 0.7, 0.5 + 0.4 * ease(t, 1, 0.4)),
-            "a thumbs up that goes out of view": lambda t: (0, 0.7, 0.5) if t < 1.2 else None,
-            "a quick thumbs up": lambda t: (1 - ease(t, 1, .1) + ease(t, 1.3, .1), 0.7, 0.5),
-            "wiggling your thumb": lambda t: (0.5 - 0.5 * np.cos(t * 2 * np.pi / 0.4), 0.7, 0.5),
-            "moving about": lambda t: (ease(t, 1, 0.2), 0.3 + 0.2 * t, 0.5),
-            "an open hand": lambda t: (open_hand(0), 0.7, 0.5),
-            "an open hand that makes a fist": lambda t: (
-                open_hand(0) + ease(t, 1, 0.2) * (thumb_fist(1) - open_hand(0)), 0.7, 0.5),
-            "a thumbs up that opens": lambda t: (
-                thumb_fist(0) + ease(t, 1, 0.2) * (open_hand(0) - thumb_fist(0)), 0.7, 0.5),
+            "showing how small it was": lambda t: pinching(0.7),
+            "fingers together all the time": lambda t: pinching(0.1),
+            "opening them": lambda t: pinching(0.1 + 0.7 * ease(t, 1, 0.2)),
+            "showing it smaller and smaller": lambda t: pinching(0.9 - 0.55 * ease(t, 1, 1)),
+            "closing them slowly": lambda t: pinching(0.9 - 0.8 * ease(t, 0.5, 2)),
+            "a pinch that opens again at once": lambda t: pinching(
+                0.8 - 0.7 * ease(t, 1, 0.1) + 0.7 * ease(t, 1.15, 0.1)),
+            "moving about": lambda t: pinching(close(t), x=0.2 + 0.25 * t),
+            "putting the hand away": lambda t: pinching(close(t), y=0.5 + 0.4 * ease(t, 1, 0.5)),
+            "an OK sign": lambda t: pinching(close(t), bent=(0, 0, 0, 0)),
+            "picking something up": lambda t: pinching(close(t), bent=(0.6, 0.6, 0.6, 0.6)),
+            "an open hand": lambda t: (*(hand := pinching(0.8, bent=(0, 0, 0, 0)))[:3], hand[3]),
         }
         for what, motion in cases.items():
             for fps in (30, 15):
@@ -1078,16 +1084,15 @@ class Leaving(unittest.TestCase):
         self.run_for(7)
         self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
 
-    def test_antman_leaves_with_the_button_on_his_glove(self):
-        eyes, pressed = self.app.eyes, [None]
-        eyes.hands.side_effect = lambda frame: {} if pressed[0] is None else {
-            "Right": (thumb_fist(pressed[0]), 0.7, 0.5)}
+    def test_antman_leaves_with_a_pinch(self):
+        eyes, gap = self.app.eyes, [None]
+        eyes.hands.side_effect = lambda frame: {} if gap[0] is None else {"Right": pinching(gap[0])}
         self.app.watcher.video_on = True
         for name, state in (("thor", "live"), ("antman", "leaving")):
             self.app.pick(name)
-            for pressed[0] in (None, 0, 1):
-                self.assertEqual(self.app.state, "idle" if name == "thor" and pressed[0] is None else "live")
-                self.run_for(0.5 if pressed[0] else 0.7)
+            for gap[0] in (None, 0.8, 0.1):
+                self.assertEqual(self.app.state, "idle" if name == "thor" and gap[0] is None else "live")
+                self.run_for(0.5)
             self.assertEqual((self.app.state, self.presses), (state, []))
         self.assertIsInstance(self.app.effect, Shrink)
         self.run_for(5)

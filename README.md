@@ -10,7 +10,7 @@ Make a character's gesture, disappear the way they would, and leave the call:
 | **Loki** | Hold up an open hand, then turn it around | Green light passes through you. You were only an illusion |
 | **Thor** | Hold up an open hand, then make a fist, as if you catch your hammer | The Bifrost slams down and takes you |
 | **Cyclops** | Hold two fingers beside your eye | A red beam bursts out of your eyes, then swings up into the camera and blinds it |
-| **Ant-Man** | Make a fist with your thumb up, then press the thumb down, like the button on his glove | You shrink out of the picture and leave a trail of outlines behind |
+| **Ant-Man** | Hold your thumb and index finger apart, as if to show how small something is, then pinch | You shrink out of the picture and leave a trail of outlines behind |
 
 One character is active at a time. Choose it in MSeeYou's window.
 
@@ -159,9 +159,9 @@ front, because Windows doesn't let MSeeYou press keys there.
 
 **Ant-Man**
 
-- Make a fist with your thumb sticking out, and keep it still for half a second.
-- Then press the thumb down against the side of your index finger, and keep it there for a moment.
-- A normal thumbs up doesn't count. Move your hand away before you close it.
+- Hold your thumb and index finger apart, with the index finger straight and the other three bent.
+- Then pinch, and keep the tips together for a moment. Both must be in the picture.
+- An OK sign, or only showing how small something is, doesn't count.
 
 **Thanos**
 

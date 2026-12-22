@@ -9,7 +9,7 @@ import numpy as np
 
 import sound
 from effect import Bifrost, Dust, Illusion, OpticBlast, Shrink
-from hands import ButtonDetector, CatchDetector, FlipDetector, TempleDetector
+from hands import CatchDetector, FlipDetector, PinchDetector, TempleDetector
 from snap import SnapConfirmer, SnapDetector, measure
 
 SOUNDS = Path(__file__).resolve().parent / "sounds"
@@ -148,13 +148,13 @@ class Cyclops:
 
 class AntMan:
     name = "Ant-Man"
-    gesture = "Make a fist with your thumb up, then press it down"
+    gesture = "Hold your thumb and finger apart, then pinch"
     farewell = "Does anyone have any orange slices?"
     uses_face = False
 
     def __init__(self, config):
         self.pause, self.starts, self.seconds, self.rest = 0.0, 0.1, 0.55, 0.0
-        self.detector = ButtonDetector()
+        self.detector = PinchDetector()
 
     def reset(self):
         self.detector.reset()

@@ -1,5 +1,5 @@
 """Recognising a hand that's held up open and still, and what it quickly does next: turn around, or
-close into a fist. A thumb that presses down on a fist. And two fingers held beside an eye.
+close into a fist. A thumb and index finger that pinch. And two fingers held beside an eye.
 
 There's no click to back these up, so they're strict: a wave moves the hand and keeps the same side
 to the camera, and hands that move while you talk are rarely open, still and square to it first.
@@ -20,13 +20,12 @@ CLOSE = 0.31        # seconds from the last look at it open to the first at it c
 GRIP = 0.30         # seconds that the fist must last, or waving with your fingers would count
 GRAB = 0.09         # how far the wrist may move meanwhile
 BENT = 0.88         # measured beside a head: loosely bent fingers are up to 0.85, straight ones from 0.95
-FIST = 0.75         # fingers less straight than this make a fist, also a loose one
-OUT = 0.42          # how far the thumb is from the index finger, in palm lengths, when it sticks out
-PRESSED = 0.30      # ...and when it's pressed down on that finger
+GAP = 0.40          # palm lengths between the tips of thumb and index finger: apart, measured 0.45 to 1.1
+PINCHED = 0.20      # ...and pinched together, measured 0.06 to 0.14
 NEAR = 0.12         # a hand this close to where one just was is the same hand
 LOST = 0.30         # seconds a hand may go unseen, because it blurs as it turns
 
-Look = namedtuple("Look", "t x y side straight up thumb")
+Look = namedtuple("Look", "t x y side straight up index others gap")
 
 
 def straightness(points, finger):
@@ -35,23 +34,17 @@ def straightness(points, finger):
     return np.linalg.norm(points[tip] - points[knuckle]) / (length + 1e-9)
 
 
-def thumb_away(points):
-    """How far the tip of the thumb is from the first two parts of the index finger, in palm lengths."""
-    tip, near = points[4], []
-    for a, b in ((points[5], points[6]), (points[6], points[7])):
-        along = np.dot(tip - a, b - a) / (np.dot(b - a, b - a) + 1e-9)
-        near.append(np.linalg.norm(tip - a - np.clip(along, 0, 1) * (b - a)))
-    return min(near) / (np.linalg.norm(points[9] - points[0]) + 1e-9)
-
-
 def look_at(t, points, x, y, flat=None):
     """`side` is +1 or -1 when one side or the other squarely faces the camera. Which one is the
     palm depends on whether it's the left hand, and the camera can mix those up mid-turn."""
     across = np.cross(points[5] - points[0], points[17] - points[0])
     side = float(across[2] / (np.linalg.norm(across) + 1e-9))
-    straight = np.mean([straightness(points, finger) for finger in FINGERS])
+    index, *others = (straightness(points, finger) for finger in FINGERS)
+    others = float(np.mean(others))
     up = points[12][1] < points[0][1]  # fingers above the wrist
-    return Look(t, x, y * 9 / 16, side, float(straight), bool(up), float(thumb_away(points)))
+    seen = points if flat is None else flat  # the depth of the tips is too rough for a pinch
+    gap = np.linalg.norm(seen[4][:2] - seen[8][:2]) / (np.linalg.norm(seen[9][:2] - seen[0][:2]) + 1e-9)
+    return Look(t, x, y * 9 / 16, side, (index + 3 * others) / 4, bool(up), index, others, float(gap))
 
 
 class HeldHand:
@@ -135,25 +128,31 @@ class CatchDetector(HeldHand):
             and self._held(path[held:], 1 if path[held].side > 0 else -1)
 
 
-class ButtonDetector(HeldHand):
-    """A fist with the thumb out presses the thumb down on the index finger, as on Ant-Man's glove.
-    The hand stays where it is, or putting it away after a thumbs up would count."""
+class PinchDetector(HeldHand):
+    """The thumb and a straight index finger are held apart, as if to show how small something is, and
+    then pinch. The other fingers are bent, or picking something up would count."""
 
-    HOLD, PRESS, GRIP = 0.40, 0.31, 0.25  # seconds the thumb is out, moves, and stays down
+    HOLD, CLOSE, GRIP = 0.20, 0.35, 0.20  # seconds they're apart, move, and stay together
+    DRIFT = 0.10  # how far the hand may move until they pinch, because you're still raising it
 
     def _done(self, path):
         now = path[0]
-        def here(look):
-            return look.straight < FIST and apart(look, now) < STILL
-        first = next((i for i, look in enumerate(path) if not here(look) or look.thumb > PRESSED), len(path))
+        def small(look):
+            return look.index > 0.85 and look.others < 0.80
+        first = next((i for i, look in enumerate(path) if not small(look) or look.gap > PINCHED
+                      or apart(look, now) > STILL), len(path))
         if first == 0 or now.t - path[first - 1].t < self.GRIP:
             return False
-        out = next((i for i in range(first, len(path)) if path[i].thumb > OUT), None)
-        if out is None or path[first - 1].t - path[out].t > self.PRESS:
+        opened = next((i for i in range(first, len(path)) if path[i].gap > GAP), None)
+        if opened is None or path[first - 1].t - path[opened].t > self.CLOSE \
+                or apart(path[opened], now) > self.DRIFT:
             return False
-        before = [look for look in path[out:] if path[out].t - look.t <= self.HOLD + 0.1]
-        good = sum(here(look) and look.thumb > OUT for look in before)
-        return before[0].t - before[-1].t >= self.HOLD and good >= 0.8 * len(before)
+        for look in path[opened:]:
+            if not small(look) or look.gap < GAP or apart(look, path[opened]) > self.DRIFT:
+                return False
+            if path[opened].t - look.t >= self.HOLD:
+                return True
+        return False
 
 
 def beside_eye(hand, face):

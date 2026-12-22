@@ -217,7 +217,7 @@ class MSeeYou:
         self.trace = None
         if args.trace:
             self.trace = csv.writer(open(args.trace, "w", newline=""))
-            self.trace.writerow(["t", "hand", "gap", "palm", "x", "y", "side", "straight", "up", "thumb",
+            self.trace.writerow(["t", "hand", "gap", "palm", "x", "y", "side", "straight", "up", "gap",
                                  "click", "character", "event"])
 
     # -- helpers
@@ -329,7 +329,7 @@ class MSeeYou:
             if hand:
                 look = look_at(when, *hand)
                 numbers = [*measure(hand[0]), look.x, look.y, look.side, look.straight, look.up,
-                           look.thumb]
+                           look.gap]
             self.trace.writerow([f"{when:.3f}", name, *(f"{n:.3f}" for n in numbers),
                                  f"{heard[-1]:.3f}" if heard else "", self.choice, event])
 
