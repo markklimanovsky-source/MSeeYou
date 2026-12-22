@@ -18,8 +18,8 @@ import numpy as np
 import sound
 import voice
 import winbits
-from effect import Bifrost, Dust, Illusion, OpticBlast, Room, Shrink
-from hands import FINGERS, CatchDetector, FlipDetector, PinchDetector, TempleDetector, straightness
+from effect import Bifrost, Dust, Illusion, OpticBlast, Room, Shrink, Flames
+from hands import FINGERS, BurstDetector, CatchDetector, FlipDetector, PinchDetector, TempleDetector, straightness
 from snap import ClickDetector, SnapConfirmer, SnapDetector, measure
 
 FPS = 30
@@ -235,6 +235,45 @@ class Catches(unittest.TestCase):
         for what, motion in cases.items():
             for fps in (30, 15):
                 self.assertEqual(self.times(motion, fps), 0, (what, fps))
+
+
+class Bursts(unittest.TestCase):
+    """`motion` gives (how closed, x, y, degrees turned) at each moment, or None if it isn't seen."""
+    times = Catches.times
+
+    def test_a_burst_counts_once(self):
+        for seconds in (0.07, 0.2, 0.3):
+            for turned in (0, 180, 35, -35):
+                for closed in (1, 0.75):
+                    for fps in (30, 15):
+                        def motion(t):
+                            return closed * (1 - ease(t, 1, seconds)), 0.7, 0.5, turned
+                        self.assertEqual(self.times(motion, fps, detector=BurstDetector), 1,
+                                         (seconds, turned, closed, fps))
+                        self.assertEqual(self.times(motion, fps), 0)  # that's Thor's
+
+    def test_blurred_while_it_opens(self):
+        def motion(t):
+            return None if 1.03 < t < 1.2 else (1 - ease(t, 1, 0.2), 0.7, 0.5, 0)
+        self.assertEqual(self.times(motion, detector=BurstDetector), 1)
+
+    def test_other_movements_do_nothing(self):
+        cases = {
+            "just a fist": lambda t: (1, 0.7, 0.5, 0),
+            "just an open hand": lambda t: (0, 0.7, 0.5, 0),
+            "raising an open hand": lambda t: (0, 0.7, 0.9 - 0.4 * ease(t, 0.8, 0.4), 0),
+            "making a fist": lambda t: (ease(t, 1, 0.2), 0.7, 0.5, 0),
+            "waving with your fingers": lambda t: (0.5 - 0.5 * np.cos(t * 2 * np.pi / 0.5), 0.7, 0.5, 0),
+            "opening it slowly": lambda t: (1 - ease(t, 0.8, 1.6), 0.7, 0.5, 0),
+            "opening it only for a moment": lambda t: (
+                1 - ease(t, 1, 0.1) + ease(t, 1.2, 0.1), 0.7, 0.5, 0),
+            "opening it while it moves": lambda t: (1 - ease(t, 1, 0.2), 0.3 + 0.2 * t, 0.5, 0),
+            "throwing something": lambda t: (1 - ease(t, 1, .2), 0.7 - 0.3 * ease(t, 1, .3), 0.5, 0),
+            "seen from the side": lambda t: (1 - ease(t, 1, 0.2), 0.7, 0.5, 85),
+        }
+        for what, motion in cases.items():
+            for fps in (30, 15):
+                self.assertEqual(self.times(motion, fps, detector=BurstDetector), 0, (what, fps))
 
 
 def pinching(gap, x=0.7, y=0.5, bent=(0, 0.7, 0.7, 0.7), turned=0, tilt=0, noise=0.0):
@@ -685,6 +724,46 @@ class Shrinks(unittest.TestCase):
         np.testing.assert_array_equal(picture, room)
 
 
+class Burning(unittest.TestCase):
+    def test_you_catch_fire_at_your_hand_and_burn_out(self):
+        room, frame, mask = scene()
+        effect, times, seen = Flames(room, mask, 1, 0.1, 2.4, seed=3, rest=0.3), [], {}
+        effect.hand = 420, 560
+        self.assertIs(effect.step(frame, mask, 1 / FPS), frame)
+        while not effect.finished:
+            self.assertLess(effect.clock, 5)
+            start = time.perf_counter()
+            picture = effect.step(frame, mask if effect.clock < effect.seconds else None, 1 / FPS)
+            times.append(1000 * (time.perf_counter() - start))
+            self.assertEqual((picture.shape, picture.dtype), (room.shape, np.uint8))
+            seen[round(effect.clock, 1)] = picture
+        print(f"\n  flames: {np.median(times):.1f} ms typical, {max(times):.1f} ms worst")
+        np.testing.assert_array_equal(picture, room)
+
+        def fiery(now, x, y):
+            """How much more red than blue there is around here."""
+            part = seen[now][y - 25:y + 25, x - 25:x + 25].astype(int)
+            return (part[..., 2] - part[..., 0]).mean()
+        self.assertGreater(fiery(0.3, 420, 560), 110)  # first at the hand...
+        self.assertLess(np.abs(seen[0.3][200:300, 600:680].astype(int) - frame[200:300, 600:680]).mean(), 30)
+        for x, y in ((420, 600), (640, 250), (640, 500), (850, 600)):  # ...then everywhere
+            self.assertGreater(fiery(1.1, x, y), 110, (x, y))
+        above = [fiery(now / 10, 640, 110) for now in range(8, 15)]
+        self.assertGreater(max(above), 60)  # the flames are taller than you
+        self.assertGreater(fiery(2.0, 640, 250), 60)  # your head goes last
+        self.assertLess(np.abs(seen[2.0][640:, 500:780].astype(int) - room[640:, 500:780]).mean(), 25)
+        after = np.abs(seen[2.6].astype(int) - room).mean()
+        self.assertLess(after, 6)
+
+    def test_slow_steps_nobody_and_no_hand(self):
+        room, frame, mask = scene()
+        for who, dt in ((mask, 0.1), (np.zeros_like(mask), 1 / FPS), (np.ones_like(mask), 1 / 15)):
+            effect = Flames(room, who, -1, seed=4)
+            while not effect.finished:
+                picture = effect.step(frame, who if effect.clock < effect.seconds else None, dt)
+            np.testing.assert_array_equal(picture, room)
+
+
 class Backgrounds(unittest.TestCase):
     def test_no_ghost_in_a_saved_background(self):
         room, frame, mask = scene()
@@ -1097,6 +1176,33 @@ class Leaving(unittest.TestCase):
         self.assertIsInstance(self.app.effect, Shrink)
         self.run_for(5)
         self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
+
+    def test_the_torch_leaves_when_a_fist_bursts_open(self):
+        eyes, closed = self.app.eyes, [None]
+        eyes.hands.side_effect = lambda frame: {} if closed[0] is None else {
+            "Right": (open_hand(0, curl=closed[0]), 0.7, 0.5)}
+        self.app.watcher.video_on = True
+        for name, state in (("antman", "live"), ("torch", "leaving")):
+            self.app.pick(name)
+            for closed[0] in (None, 0.95, 0):
+                self.run_for(0.5)
+            self.assertEqual((self.app.state, self.presses), (state, []))
+        self.assertIsInstance(self.app.effect, Flames)
+        np.testing.assert_allclose(self.app.effect.hand, (0.7 * 1280, 0.5 * 720))  # it starts there
+        self.run_for(6)
+        self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
+
+    def test_the_flames_follow_their_sound(self):
+        from characters import HumanTorch
+        part = lambda s, level: np.full((int(s * sound.RATE), 2), level, np.float32)
+        for parts, starts, ends in (((part(2.5, .5),), 0.05, 2.55), ((part(.3, .03), part(.5, .5)), .3, 2.0),
+                                    ((part(6, .5),), .05, 3.05)):
+            torch = HumanTorch({})
+            with mock.patch.object(sound, "yours", lambda *_: np.concatenate(parts)):
+                samples = torch.sounds(Path("nowhere"))[1]
+            self.assertAlmostEqual(torch.starts, starts, delta=0.06)
+            self.assertAlmostEqual(torch.seconds, ends, delta=0.06)
+            self.assertLessEqual(len(samples) / sound.RATE, torch.seconds + 1.61)
 
     def test_the_shrinking_follows_its_sound(self):
         from characters import AntMan

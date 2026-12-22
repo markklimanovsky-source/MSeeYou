@@ -10,6 +10,7 @@ dist/
 /thor.*
 /cyclops.*
 /antman.*
+/torch.*
 # Personal recordings
 test-recording.csv
 trace-*.csv

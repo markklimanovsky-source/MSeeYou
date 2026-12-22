@@ -11,6 +11,7 @@ Make a character's gesture, disappear the way they would, and leave the call:
 | **Thor** | Hold up an open hand, then make a fist, as if you catch your hammer | The Bifrost slams down and takes you |
 | **Cyclops** | Hold two fingers beside your eye | A red beam bursts out of your eyes, then swings up into the camera and blinds it |
 | **Ant-Man** | Hold your thumb and index finger apart, as if to show how small something is, then pinch | You shrink out of the picture and leave a trail of outlines behind |
+| **Human Torch** | Hold up a fist, then burst it open | Flame on! Fire spreads from that hand over your whole body, then goes out, and nobody's there |
 
 One character is active at a time. Choose it in MSeeYou's window.
 
@@ -163,6 +164,12 @@ front, because Windows doesn't let MSeeYou press keys there.
 - Then pinch, and keep the tips together for a moment. Both must be in the picture.
 - An OK sign, or only showing how small something is, doesn't count.
 
+**Human Torch**
+
+- Hold up a fist with your knuckles up, and keep it still for a moment.
+- Then open your hand quickly, palm or back to the camera, and keep it open until you burn.
+- Waving with your fingers, or opening your hand slowly, doesn't count.
+
 **Thanos**
 
 - Keep your hand in view and snap so that it can be heard. The click has to match the movement.
@@ -174,10 +181,11 @@ front, because Windows doesn't let MSeeYou press keys there.
 - The character's sound starts the moment your gesture is recognised. Thanos' dust follows after
   `pause_seconds`.
 - To use your own sound, save it in `C:\Users\<you>\.mseeyou` as `snap.mp3` for Thanos, `loki.mp3`
-  for Loki, `thor.mp3` for Thor, `cyclops.mp3` for Cyclops or `antman.mp3` for Ant-Man. WAV and M4A work too. The first 6 seconds are used. Then quit MSeeYou and
+  for Loki, `thor.mp3` for Thor, `cyclops.mp3` for Cyclops, `antman.mp3` for Ant-Man or `torch.mp3` for the Human Torch. WAV and M4A work too. The first 6 seconds are used. Then quit MSeeYou and
   open it again.
 - Thor's and Cyclops' beams start when their sound gets loud, and end when it stops being loud.
 - Ant-Man starts to shrink when his sound gets loud, and is gone about half a second later.
+- The Human Torch burns for as long as his sound is loud, between 1.7 and 3 seconds.
 - Your voice breaks up and dies away in the call. Windows has one level per microphone, so this
   turns it down for every program for a few seconds, then puts it back. If MSeeYou is cut off in
   the middle, the level is put back the next time it starts.

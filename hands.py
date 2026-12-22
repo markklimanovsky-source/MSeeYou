@@ -1,5 +1,5 @@
 """Recognising a hand that's held up open and still, and what it quickly does next: turn around, or
-close into a fist. A thumb and index finger that pinch. And two fingers held beside an eye.
+close into a fist. A fist that bursts open. A thumb and index finger that pinch. And two fingers held beside an eye.
 
 There's no click to back these up, so they're strict: a wave moves the hand and keeps the same side
 to the camera, and hands that move while you talk are rarely open, still and square to it first.
@@ -126,6 +126,36 @@ class CatchDetector(HeldHand):
         return held is not None and closed.t - path[held].t <= CLOSE \
             and apart(closed, path[held]) < GRAB \
             and self._held(path[held:], 1 if path[held].side > 0 else -1)
+
+
+class BurstDetector(HeldHand):
+    """A fist that's held up bursts open, and stays open."""
+
+    FIST = 0.75  # fingers less straight than this make a fist: measured 0.43 to 0.65
+    HOLD, OPEN, GRIP = 0.30, 0.38, 0.20  # seconds it's a fist, opens, and stays open
+    FACING = 0.50  # how squarely the open hand faces the camera
+
+    def _done(self, path):
+        now = path[0]
+        first = next((i for i, look in enumerate(path) if not shows(look, 1 if now.side > 0 else -1, self.FACING)
+                      or apart(look, now) > GRAB), len(path))
+        if first == 0 or now.t - path[first - 1].t < self.GRIP:
+            return False
+        fist = next((i for i in range(first, len(path)) if path[i].straight < self.FIST), None)
+        if fist is None or apart(path[fist], now) > GRAB:
+            return False
+        held = []
+        for look in path[fist:]:
+            if look.straight > self.FIST or not look.up or apart(look, path[fist]) > STILL:
+                return False
+            held.append(look)
+            if path[fist].t - look.t >= self.HOLD:
+                break
+        else:
+            return False
+        tightest = min(look.straight for look in held)  # it opens from there, and quickly
+        began = next(look for look in held if look.straight < tightest + 0.1)
+        return path[first - 1].t - began.t <= self.OPEN
 
 
 class PinchDetector(HeldHand):

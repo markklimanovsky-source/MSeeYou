@@ -8,8 +8,8 @@ from pathlib import Path
 import numpy as np
 
 import sound
-from effect import Bifrost, Dust, Illusion, OpticBlast, Shrink
-from hands import CatchDetector, FlipDetector, PinchDetector, TempleDetector
+from effect import Bifrost, Dust, Flames, Illusion, OpticBlast, Shrink
+from hands import BurstDetector, CatchDetector, FlipDetector, PinchDetector, TempleDetector
 from snap import SnapConfirmer, SnapDetector, measure
 
 SOUNDS = Path(__file__).resolve().parent / "sounds"
@@ -178,4 +178,37 @@ class AntMan:
         return Shrink(room, person, side, self.starts, self.seconds, rest=self.rest)
 
 
-CHARACTERS = {"thanos": Thanos, "loki": Loki, "thor": Thor, "cyclops": Cyclops, "antman": AntMan}
+class HumanTorch:
+    name = "Human Torch"
+    gesture = "Hold up a fist, then burst it open"
+    farewell = "Flame on!"
+    uses_face = False
+
+    def __init__(self, config):
+        self.pause, self.starts, self.seconds, self.rest = 0.0, 0.05, 1.8, 0.0
+        self.detector = BurstDetector()
+
+    def reset(self):
+        self.detector.reset()
+
+    def look(self, when, hands, heard, listening, face):
+        return self.detector.update(when, hands)
+
+    def sounds(self, yours):
+        fire = sound.yours(yours, "torch")
+        fire = sound.load(SOUNDS / "torch.wav") if fire is None else fire
+        level = sound.levels(fire)
+        loud = np.nonzero(level > 0.15 * level.max())[0] * sound.STEP
+        self.starts = max(0.05, float(loud[0]))  # you burn for as long as it's loud
+        self.seconds = self.starts + float(np.clip(loud[-1] + sound.STEP - loud[0], 1.7, 3.0))
+        over = min(len(fire) / sound.RATE, self.seconds + 1.6)
+        self.rest = max(0.0, over - self.seconds)
+        fire = sound.cut(fire, over, 1.0) * min(0.8, 0.25 / level.max())
+        return {1: fire, -1: fire}
+
+    def effect(self, room, person, side, face):
+        return Flames(room, person, side, self.starts, self.seconds, rest=self.rest)
+
+
+CHARACTERS = {"thanos": Thanos, "loki": Loki, "thor": Thor, "cyclops": Cyclops, "antman": AntMan,
+              "torch": HumanTorch}

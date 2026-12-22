@@ -320,7 +320,7 @@ class MSeeYou:
         if self.trace:
             self.write_trace(when, hands, heard, "GO" if hand else "")
         if hand:
-            self.begin(now, frame, hands[hand][1] if hand in hands else None)
+            self.begin(now, frame, hands.get(hand))
         return frame
 
     def write_trace(self, when, hands, heard, event):
@@ -362,11 +362,11 @@ class MSeeYou:
             self.say("Background saved. You can come back")
         self.capture_at, self.captured = None, []
 
-    def begin(self, now, frame, hand_x, test=False):
+    def begin(self, now, frame, hand, test=False):
         person = self.eyes.person(frame)
         columns = person.sum(axis=0)
         middle = float((columns * np.arange(WIDTH)).sum() / max(1e-6, columns.sum())) / WIDTH
-        side = 1 if hand_x is None or hand_x >= middle else -1
+        side = 1 if hand is None or hand[1] >= middle else -1
         self.on_air = self.watcher.video_on and not test
         self.for_real = self.on_air and not self.args.no_disconnect
         self.presses = 0
@@ -376,6 +376,8 @@ class MSeeYou:
                        to_call=self.watcher.video_on or test)
         face = self.eyes.face(frame) if self.character.uses_face else None
         self.effect = self.character.effect(self.room.render(frame, person), person, side, face)
+        if hand is not None:
+            self.effect.hand = hand[3].mean(axis=0) if len(hand) > 3 else (hand[1] * WIDTH, hand[2] * HEIGHT)
         log.info("%s (%s, background %.0f%% known)", self.character.name,
                  "leaving the call afterwards" if self.for_real else "practice",
                  100 * self.room.coverage)

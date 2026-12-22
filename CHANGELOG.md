@@ -8,6 +8,8 @@ project had a repository.
 - New character: **Cyclops**. Hold two fingers beside your eye, and a red beam bursts out of your eyes.
 - New character: **Ant-Man**. Hold your thumb and index finger apart, then pinch, and you shrink out of the
   picture.
+- New character: **Human Torch**. Hold up a fist and burst it open, and fire spreads from that hand over
+  your whole body.
 - The characters have their own page. The main page shows the one you chose.
 - Thor's beam shoots up in a quarter of a second, right when its sound stops being loud.
 

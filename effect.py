@@ -121,6 +121,7 @@ class Vanishing:
     LEVELS = np.arange(256, dtype=np.float32) / 255
 
     needs_person = True  # in each step, where you are in the picture
+    hand = None  # the pixel where the hand is that made the gesture, if there was one
 
     def __init__(self, room, person, side, seconds, seed=None):
         """`room` is the empty background. `side` is -1 or +1: which way things move."""
@@ -883,3 +884,165 @@ class Shrink(Vanishing):
         layer, clear = (cv2.resize(cv2.convertScaleAbs(i, alpha=a), size)
                         for i, a in ((layer, 1), (clear, 255)))
         picture[place] = cv2.add(cv2.multiply(picture[place], clear, scale=1 / 255), layer)
+
+
+def ripples(rng, height, width, tall, wide):
+    """Soft noise from 0 to 1 with spots of this size. It repeats, so it can scroll forever."""
+    y, x = np.fft.fftfreq(height)[:, None] * tall, np.fft.rfftfreq(width)[None] * wide
+    noise = np.fft.irfft2(np.fft.rfft2(rng.normal(size=(height, width))) * np.exp(-8 * (y * y + x * x)),
+                          (height, width))
+    return np.clip(0.5 + 0.25 * (noise - noise.mean()) / noise.std(), 0, 1).astype(np.float32)
+
+
+def shades(*stops):
+    """256 colours that pass through these: (where from 0 to 1, blue, green, red, how solid)."""
+    stops = np.float32(stops)
+    return np.stack([np.interp(np.linspace(0, 1, 256), stops[:, 0], stops[:, i])
+                     for i in range(1, 5)], 1).astype(np.float32)
+
+
+class Flames(Vanishing):
+    """Flame on! The fire starts at your hand and spreads until all of you burns. Then it goes out from
+    the bottom up, and nobody's in it."""
+
+    WIDE, HIGH = 480, 270  # the fire is worked out in a smaller picture
+    SPREAD, OUT = 0.30, 0.58  # when all of you burns, and when it starts to go out: shares of the time
+    FADE = 0.8  # seconds until the last ember is gone
+    RISE = 190  # how fast the flames go up, in pixels of the small picture a second
+    FIRE = shades((0, 0, 0, 0, 0), (0.10, 0, 4, 60, 0.06), (0.26, 0, 26, 185, 0.38),
+                  (0.45, 0, 78, 250, 0.72), (0.68, 12, 150, 255, 0.86), (0.88, 80, 215, 255, 0.93),
+                  (1, 175, 245, 255, 0.96))
+    BODY = shades((0, 0, 4, 40, 1), (0.2, 0, 20, 140, 1), (0.42, 0, 66, 240, 1), (0.65, 8, 140, 255, 1),
+                  (0.85, 90, 222, 255, 1), (1, 205, 250, 255, 1))[None, :, :3].astype(np.uint8)
+    COLOURS = (FIRE[None, :, :3] * FIRE[None, :, 3:]).astype(np.uint8)
+    CLEAR = (255 - 255 * FIRE[:, 3]).astype(np.uint8)
+
+    def __init__(self, room, person, side, starts=0.05, ends=2.3, seed=None, rest=0.0):
+        """You catch fire at `starts` seconds, and it's out at `ends`."""
+        super().__init__(room, person, side, ends, seed)
+        self.starts, self.rest = starts, rest
+        size = self.WIDE, self.HIGH
+        self.person = cv2.resize(person, size, interpolation=cv2.INTER_AREA)
+        self.heat = np.zeros((self.HIGH, self.WIDE), np.float32)
+        self.rows, self.columns = np.mgrid[:self.HIGH, :self.WIDE].astype(np.float32)
+        self.tongues = ripples(self.rng, 512, self.WIDE, 46, 15)
+        self.licks = ripples(self.rng, 512, self.WIDE, 26, 7)
+        self.sway = 0.6 * ripples(self.rng, 512, self.WIDE, 60, 48) \
+            + 0.4 * ripples(self.rng, 512, self.WIDE, 18, 16) - 0.5
+        self.catches = self.leaves = self.tone = None
+
+    @property
+    def finished(self):
+        return self.clock >= self.seconds + max(self.FADE, self.rest)
+
+    def _scroll(self, noise, speed):
+        """The noise as it is now, moving up at this speed."""
+        at = int(self.clock * speed) % 512
+        return np.take(noise, np.arange(at, at + self.HIGH) % 512, axis=0)
+
+    def _plan(self, frame):
+        """When each part of you catches fire, and when it goes out."""
+        solid, x0, x1, y0, y1 = self._extent(self.person)
+        hand = np.float32([(x0 + x1) / 2, y0 + 0.75 * (y1 - y0)]) if self.hand is None \
+            else np.float32(self.hand) * self.WIDE / self.width
+        rough = cv2.resize(self._noise(7, 16, 36), (self.WIDE, self.HIGH), interpolation=cv2.INTER_AREA)
+        away = np.hypot(self.columns - hand[0], self.rows - hand[1]) / self.HIGH
+        self.catches = self._evenly(away + 0.22 * rough, solid)
+        self.leaves = self._evenly(1 - self.rows / self.HIGH + 0.45 * rough, solid)
+        # Your lightest and darkest parts become the brightest and darkest fire
+        grey = cv2.cvtColor(cv2.resize(frame, (self.WIDE, self.HIGH)), cv2.COLOR_BGR2GRAY)
+        low, high = np.percentile(grey[solid], [4, 96])
+        self.tone = np.clip((np.arange(256) - low) / max(30.0, high - low), 0, 1) * 130 + 60
+
+    def step(self, frame, person, dt):
+        """The next picture. `person` can be None once `clock` has passed `seconds`."""
+        self.clock += dt
+        if self.clock < self.starts:
+            return frame
+        if self.clock >= self.seconds + self.FADE:
+            return self.room.copy()
+        if self.catches is None:
+            self._plan(frame)
+        size, full = (self.WIDE, self.HIGH), (self.width, self.height)
+        now = (self.clock - self.starts) / (self.seconds - self.starts)
+        if person is not None:
+            self.person = cv2.resize(person, size, interpolation=cv2.INTER_AREA)
+        caught = np.clip((1.12 * now / self.SPREAD - self.catches) / 0.10, 0, 1)
+        out = np.clip((1.12 * (now - self.OUT) / (1 - self.OUT) - self.leaves) / 0.10, 0, 1)
+        burning = caught * (1 - out) * self.person
+        tongues, licks = self._scroll(self.tongues, 1.25 * self.RISE), self._scroll(self.licks, 1.5 * self.RISE)
+        self._burn(burning, tongues, licks, dt)
+
+        if now < 1 and person is not None:
+            settle = float(smoothstep(now / self.OUT))
+            picture = cv2.addWeighted(frame, 1 - settle, self.room, settle, 0)
+            self._molten(picture, frame, caught, burning, tongues, licks)
+        else:
+            picture = self.room.copy()
+        fade = 1 - float(smoothstep((self.clock - self.seconds) / self.FADE))
+        self._draw(picture, burning, licks, fade)
+        self._spawn(burning, now, dt)
+        self._move_sparks(dt, jitter=420, gravity=-120)
+        self.sparks[:, 9] *= fade ** 0.2
+        self._glow(picture, np.zeros((self.height // 4, self.width // 4, 3), np.float32))
+        return picture
+
+    def _burn(self, burning, tongues, licks, dt):
+        """The heat rises, sways and cools. How fast it cools differs from place to place, which makes
+        the tongues of the flames."""
+        sway = self._scroll(self.sway, 0.7 * self.RISE)
+        self.heat = cv2.remap(self.heat, self.columns + sway * (420 * dt),
+                              self.rows + (0.6 + 0.8 * tongues) * (self.RISE * dt), cv2.INTER_LINEAR,
+                              borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+        cold = 1 - tongues
+        self.heat -= dt * (0.5 + 6.5 * cold * cold + 2.0 * (1 - licks))
+        np.maximum(self.heat, burning * (0.30 + 0.65 * tongues + 0.5 * licks), out=self.heat)
+
+    def _molten(self, picture, frame, caught, burning, tongues, licks):
+        """Your own picture in the colours of fire, with the empty room behind it."""
+        around = cv2.dilate(cv2.convertScaleAbs(self.person, alpha=255), np.ones((9, 9), np.uint8))
+        x, y, w, h = cv2.boundingRect(around)
+        if not w:
+            return
+        small = np.s_[y:y + h, x:x + w]
+        across, down = self.width / self.WIDE, self.height / self.HIGH
+        x0, x1, y0, y1 = (round(n) for n in (x * across, (x + w) * across, y * down, (y + h) * down))
+        box, size = np.s_[y0:y1, x0:x1], (x1 - x0, y1 - y0)
+        gone = np.clip(1.6 * caught[small] - 0.6, 0, 1) * around[small] / 255
+        solid, flicker = burning[small], (tongues + 1.1 * licks)[small] / 2.1
+        grey = cv2.LUT(cv2.cvtColor(frame[box], cv2.COLOR_BGR2GRAY), self.tone.astype(np.uint8))
+        flicker = cv2.resize(cv2.convertScaleAbs(np.clip(2.2 * flicker - 0.6, 0, 1), alpha=150), size)
+        grey = cv2.subtract(cv2.add(grey, flicker), 60)
+        body = cv2.LUT(cv2.merge([grey] * 3), self.BODY)
+        # What's seen is a mix of these three: you, the room and the fire
+        you, room, fire = (cv2.merge([cv2.resize(cv2.convertScaleAbs(i, alpha=255), size)] * 3) for i in
+                           ((1 - gone) * (1 - solid), gone * (1 - solid), solid))
+        picture[box] = cv2.add(cv2.add(cv2.multiply(picture[box], you, scale=1 / 255),
+                                       cv2.multiply(self.room[box], room, scale=1 / 255)),
+                               cv2.multiply(body, fire, scale=1 / 255))
+
+    def _draw(self, picture, burning, licks, fade):
+        full = self.width, self.height
+        heat = self.heat * (0.70 + 0.60 * licks) * (1 - 0.5 * burning)
+        heat = cv2.convertScaleAbs(heat, alpha=255 * fade)
+        layer = cv2.LUT(cv2.merge([heat] * 3), self.COLOURS)
+        # The room and you are lit by it
+        for size, blur, colour in (((64, 36), 7, (6, 56, 145)), ((160, 90), 3, (0, 24, 75))):
+            light = cv2.GaussianBlur(cv2.resize(self.heat, size, interpolation=cv2.INTER_AREA), (0, 0), blur)
+            light = cv2.merge([cv2.convertScaleAbs(light, alpha=c * fade) for c in colour])
+            layer = cv2.add(layer, cv2.resize(light, (self.WIDE, self.HIGH)))
+        clear = cv2.merge([cv2.resize(cv2.LUT(heat, self.CLEAR), full)] * 3)
+        picture[:] = cv2.add(cv2.multiply(picture, clear, scale=1 / 255), cv2.resize(layer, full))
+
+    def _spawn(self, burning, now, dt):
+        """Embers that fly up from what burns."""
+        ys, xs = np.nonzero(burning[::3, ::3] > 0.5)
+        n = min(len(xs), self.rng.poisson(420 * dt))
+        if n:
+            pick, rng = self.rng.integers(0, len(xs), n), self.rng
+            scale = 3 * self.width / self.WIDE
+            hot = rng.random((n, 1)) ** 2
+            self._add_sparks(xs[pick] * scale, ys[pick] * scale, rng.normal(0, 70, n),
+                             -rng.uniform(80, 380, n), rng.uniform(0.35, 1.0, n),
+                             np.float32([10, 90, 255]) + hot * np.float32([90, 130, 0]),
+                             rng.uniform(0.4, 1.0, n))
