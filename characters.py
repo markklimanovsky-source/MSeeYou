@@ -1,0 +1,68 @@
+"""The characters: each has a gesture, sounds, and a way to disappear. One is active at a time.
+
+To add one, write a class like these and put it in CHARACTERS.
+"""
+from pathlib import Path
+
+import sound
+from effect import Dust, Illusion
+from flip import FlipDetector
+from snap import SnapConfirmer, SnapDetector, measure
+
+SOUNDS = Path(__file__).resolve().parent / "sounds"
+
+
+class Thanos:
+    name = "Thanos"
+    gesture = "Snap your fingers"
+    farewell = "Mr. Stark, I don't feel so good..."
+
+    def __init__(self, config):
+        self.pause, self.seconds = config["pause_seconds"], config["dust_seconds"]
+        self.detector, self.confirmer = SnapDetector(), SnapConfirmer()
+
+    def reset(self):
+        self.detector.reset()
+
+    def look(self, when, hands, heard, listening):
+        """The name of the hand that made the gesture, or None. `heard` are the times of clicks."""
+        seen = self.detector.update(when, {name: measure(h[0]) for name, h in hands.items()})
+        return self.confirmer.update(when, seen, heard, listening)
+
+    def sounds(self, yours):
+        """What to play, by the side the effect goes to. `yours` is the folder with your own."""
+        dust = sound.make(self.seconds, 1)
+        snap = sound.yours(yours, "snap")
+        snap = sound.built_in_snap() if snap is None else snap
+        return {side: sound.together(snap, way, self.pause)
+                for side, way in ((1, dust), (-1, dust[:, ::-1]))}  # left is mirrored
+
+    def effect(self, room, person, side):
+        return Dust(room, person, side, self.seconds)
+
+
+class Loki:
+    name = "Loki"
+    gesture = "Hold up an open hand, then turn it around"
+    farewell = "You were talking to an illusion..."
+
+    def __init__(self, config):
+        self.pause, self.seconds = 0.1, config["illusion_seconds"]
+        self.detector = FlipDetector()
+
+    def reset(self):
+        self.detector.reset()
+
+    def look(self, when, hands, heard, listening):
+        return self.detector.update(when, hands)
+
+    def sounds(self, yours):
+        vanish = sound.yours(yours, "loki")
+        vanish = 0.8 * (sound.load(SOUNDS / "loki.mp3") if vanish is None else vanish)
+        return {1: vanish, -1: vanish}
+
+    def effect(self, room, person, side):
+        return Illusion(room, person, side, self.seconds)
+
+
+CHARACTERS = {"thanos": Thanos, "loki": Loki}

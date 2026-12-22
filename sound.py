@@ -1,7 +1,5 @@
-"""The sounds of the effect: a snap, then one soft whoosh as you turn to dust.
-
-Both are made from scratch, but a snap.mp3 or snap.wav in this folder replaces the snap. They play
-on your speakers, and also into the VB-CABLE that Discord listens to, if there is one.
+"""Playing the characters' sounds, on your speakers and also into the VB-CABLE that Discord listens
+to, if there is one. Thanos' snap and whoosh are made here from scratch; others are in `sounds`.
 """
 import logging
 
@@ -90,16 +88,20 @@ def load(path, longest=6.0):
     return samples.astype(np.float32)
 
 
-def snap_from(folder):
-    """Your own snap sound if there is one in `folder`, otherwise the built-in one."""
-    for path in sorted(folder.glob("snap.*")):
+def yours(folder, name):
+    """Your own sound if `folder` has a snap.mp3, for example, or else None."""
+    for path in sorted(folder.glob(f"{name}.*")):
         if path.suffix.lower() in (".mp3", ".wav", ".m4a"):
             try:
                 samples = load(path)
-                log.info("Snap sound: %s", path.name)
+                log.info("Your own sound: %s", path.name)
                 return samples
             except Exception as problem:
-                log.warning("Couldn't use %s (%s). Using the built-in snap", path.name, problem)
+                log.warning("Couldn't use %s (%s). Using the built-in one", path.name, problem)
+    return None
+
+
+def built_in_snap():
     return np.repeat(make_snap()[:, None], 2, axis=1)
 
 

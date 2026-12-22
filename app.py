@@ -1,4 +1,4 @@
-"""MSeeYou: snap your fingers on a Discord video call, turn to dust, and leave the call.
+"""MSeeYou: make a gesture on a Discord video call, disappear like in the films, and leave the call.
 
 Webcam -> this program -> OBS Virtual Camera -> Discord. See README.md.
 """
@@ -30,15 +30,17 @@ from mediapipe.tasks.python import vision
 
 import sound
 import winbits
-from effect import Dust, Room
-from snap import ClickDetector, SnapConfirmer, SnapDetector, measure
+from characters import CHARACTERS
+from effect import Room
+from flip import look_at
+from snap import ClickDetector, measure
 from voice import VoiceDust, put_back
 
 HERE = Path(__file__).resolve().parent
 DATA = Path.home() / ".mseeyou"  # not in this folder, which may be synced or shared
 WIDTH, HEIGHT, FPS = 1280, 720, 30
 WINDOW = "MSeeYou"
-# Your settings and snap sound: beside the code, or with the other data when it's a single .exe
+# Your settings and sounds: beside the code, or with the other data when it's a single .exe
 YOURS = DATA if winbits.PACKED else HERE
 log = logging.getLogger("mseeyou")
 
@@ -148,14 +150,15 @@ class Eyes:
         return np.array(mask.numpy_view(), np.float32).reshape(frame.shape[:2])
 
     def hands(self, frame):
-        """{name: (21x3 landmarks in metres, wrist x as 0..1 across the picture)}"""
+        """{name: (21x3 landmarks in metres, wrist x and y as 0..1 of the picture)}"""
         found = self.hand_model.detect_for_video(*self._image(frame))
         result = {}
         for i, (label, world, flat) in enumerate(zip(
                 found.handedness, found.hand_world_landmarks, found.hand_landmarks)):
             name = label[0].category_name
             name = name if name not in result else f"{name}{i}"
-            result[name] = (np.array([(p.x, p.y, p.z) for p in world], np.float32), flat[0].x)
+            result[name] = (np.array([(p.x, p.y, p.z) for p in world], np.float32),
+                            flat[0].x, flat[0].y)
         return result
 
 
@@ -172,18 +175,17 @@ class MSeeYou:
         self.mic_record = DATA / "microphone-level.json"
         put_back(self.mic_record)
         self.voice = None
-        self.sounds = {}
-        if config["sound"]:
-            right = sound.make(config["dust_seconds"], 1)
-            snap = sound.snap_from(YOURS)
-            self.sounds = {side: sound.together(snap, dust, config["pause_seconds"])
-                           for side, dust in ((1, right), (-1, right[:, ::-1]))}  # left is mirrored
-        self.detector, self.confirmer = SnapDetector(), SnapConfirmer()
+        self.characters = {name: kind(config) for name, kind in CHARACTERS.items()}
+        self.all_sounds = {name: c.sounds(YOURS) if config["sound"] else {}
+                           for name, c in self.characters.items()}
+        self.choice_file = DATA / "character.txt"
+        choice = self.choice_file.read_text().strip() if self.choice_file.exists() else ""
+        self.choose(choice if choice in self.characters else next(iter(self.characters)))
         self.state, self.since = "idle", 0.0
         self.message, self.message_until = "", 0.0
         self.practice_until = 0.0
         self.frame_number = 0
-        self.dust = None
+        self.effect = None
         self.for_real = False
         self.presses = 0
         self.window = False
@@ -193,13 +195,19 @@ class MSeeYou:
         self.trace = None
         if args.trace:
             self.trace = csv.writer(open(args.trace, "w", newline=""))
-            self.trace.writerow(["t", "hand", "gap", "palm", "facing", "click", "event"])
+            self.trace.writerow(["t", "hand", "gap", "palm", "x", "y", "side", "straight", "up", "click",
+                                 "character", "event"])
 
     # -- helpers
 
     def say(self, text, seconds=5.0):
         log.info(text)
         self.message, self.message_until = text, time.perf_counter() + seconds
+
+    def choose(self, name):
+        """Switch to another character."""
+        self.choice, self.character, self.sounds = name, self.characters[name], self.all_sounds[name]
+        self.character.reset()
 
     def enter(self, state, now):
         log.info("%s -> %s", self.state, state)
@@ -213,14 +221,14 @@ class MSeeYou:
             sound.refresh()  # you may have plugged in headphones since
         if listen:
             self.mic.start()
-        self.detector.reset()
+        self.character.reset()
         self.frame_number = 0
         self.enter("live", now)
 
     def sleep(self, now):
         self.webcam.stop()
         self.mic.stop()
-        self.webcam = self.dust = self.capture_at = None
+        self.webcam = self.effect = self.capture_at = None
         self.end_sounds()
         self.enter("idle", now)
 
@@ -235,7 +243,7 @@ class MSeeYou:
     def come_back(self, now):
         """Return to the live picture."""
         self.end_sounds()
-        self.detector.reset()
+        self.character.reset()
         self.enter("live", now)
 
     # -- states
@@ -265,8 +273,8 @@ class MSeeYou:
 
         if self.state == "live":
             return self.live(now, when, frame, fresh)
-        if self.state == "dust":
-            return self.dissolve(now, frame)
+        if self.state == "leaving":
+            return self.vanish(now, frame)
         return self.gone(now)
 
     def live(self, now, when, frame, fresh):
@@ -278,25 +286,22 @@ class MSeeYou:
         if self.frame_number % 5 == 0:
             self.learn_room(frame)
         hands = self.eyes.hands(frame)
-        sizes = {name: measure(points) for name, (points, _) in hands.items()}
-        seen = self.detector.update(when, sizes)
         heard = self.mic.heard
-        snapped = self.confirmer.update(when, seen, heard, self.mic.stream is not None)
+        hand = self.character.look(when, hands, heard, self.mic.stream is not None)
         if self.trace:
-            for name, (gap, palm) in (sizes or {"-": (0, 0)}).items():
-                facing = self.palm_facing(name, hands[name][0]) if name in hands else 0
-                self.trace.writerow([f"{when:.3f}", name, f"{gap:.3f}", f"{palm:.3f}",
-                                     f"{facing:.2f}", f"{heard[-1]:.3f}" if heard else "",
-                                     "SNAP" if snapped else "seen" if seen else ""])
-        if snapped:
-            self.begin(now, frame, hands[snapped][1] if snapped in hands else None)
+            self.write_trace(when, hands, heard, "GO" if hand else "")
+        if hand:
+            self.begin(now, frame, hands[hand][1] if hand in hands else None)
         return frame
 
-    @staticmethod
-    def palm_facing(name, points):
-        """1 when the palm faces the camera, -1 for the back of the hand. Only for the trace."""
-        across = np.cross(points[5] - points[0], points[17] - points[0])
-        return float(across[2] / (np.linalg.norm(across) + 1e-9)) * (1 if name[0] == "L" else -1)
+    def write_trace(self, when, hands, heard, event):
+        for name, hand in (hands or {"-": None}).items():
+            numbers = [0] * 7
+            if hand:
+                look = look_at(when, *hand)
+                numbers = [*measure(hand[0]), look.x, look.y, look.side, look.straight, look.up]
+            self.trace.writerow([f"{when:.3f}", name, *(f"{n:.3f}" for n in numbers),
+                                 f"{heard[-1]:.3f}" if heard else "", self.choice, event])
 
     def learn_room(self, frame):
         if self.room.saved and self.room_checked:
@@ -336,29 +341,28 @@ class MSeeYou:
         self.for_real = self.on_air and not self.args.no_disconnect
         self.presses = 0
         self.started = False
-        if self.sounds:  # the snap now, the dust after the pause
+        if self.sounds:
             sound.play(self.sounds[side], self.config["sound_volume"],
                        to_call=self.watcher.video_on or test)
-        self.dust = Dust(self.room.render(frame, person), person, side,
-                         self.config["dust_seconds"])
-        log.info("SNAP (%s, background %.0f%% known)",
+        self.effect = self.character.effect(self.room.render(frame, person), person, side)
+        log.info("%s (%s, background %.0f%% known)", self.character.name,
                  "leaving the call afterwards" if self.for_real else "practice",
                  100 * self.room.coverage)
-        self.enter("dust", now)
-        self.last_step = now + self.config["pause_seconds"]
+        self.enter("leaving", now)
+        self.last_step = now + self.character.pause
 
-    def dissolve(self, now, frame):
+    def vanish(self, now, frame):
         if now < self.last_step:
             return frame
         if not self.started:
             self.started = True
             if self.on_air and self.config["voice_dust"]:
-                self.voice = VoiceDust(self.config["dust_seconds"], self.mic_record)
+                self.voice = VoiceDust(self.character.seconds, self.mic_record)
                 self.voice.start()
         dt, self.last_step = min(0.1, now - self.last_step), now
-        person = self.eyes.person(frame) if self.dust.clock < self.dust.seconds else None
-        picture = self.dust.step(frame, person, dt)
-        if self.dust.finished:
+        person = self.eyes.person(frame) if self.effect.clock < self.effect.seconds else None
+        picture = self.effect.step(frame, person, dt)
+        if self.effect.finished:
             self.enter("gone", now)
         return picture
 
@@ -379,7 +383,7 @@ class MSeeYou:
                          f"keybind is {self.config['leave_hotkey']}")
         elif waited > 0.2:
             self.come_back(now)
-        return self.dust.room
+        return self.effect.room
 
     # -- window
 
@@ -393,11 +397,11 @@ class MSeeYou:
         elif self.state == "idle":
             status = "Waiting for Discord video (webcam is off)"
         elif self.state == "live":
-            status = "Discord video is on. Snap to leave" if self.watcher.video_on \
-                else "Practice: snap away, you won't leave"
+            status = (f"Discord video is on. {self.character.gesture} to leave" if self.watcher.video_on
+                      else f"Practice, you won't leave: {self.character.gesture.lower()}")
         else:
-            status = "Mr. Stark, I don't feel so good..."
-        bar = np.full((84, 640, 3), 20, np.uint8)
+            status = self.character.farewell
+        bar = np.full((104, 640, 3), 20, np.uint8)
         font = cv2.FONT_HERSHEY_SIMPLEX
         scale = min(0.55, 0.55 * 616 / cv2.getTextSize(status, font, 0.55, 1)[0][0])
         cv2.putText(bar, status, (12, 24), font, scale, (240, 240, 240), 1, cv2.LINE_AA)
@@ -406,7 +410,8 @@ class MSeeYou:
                 (50, "1 practice    2 test effect    3 save background"
                      f"{' (saved)' if self.room.saved else ''}    Space stop effect"),
                 (70, f"4 start with Discord: {'ON' if self.automatic else 'off'}    5 test call sound    "
-                     + ("Esc hide    0 turn off" if hidden else "Esc quit"))):
+                     + ("Esc hide    0 turn off" if hidden else "Esc quit")),
+                (90, f"6 character: {self.character.name}")):
             cv2.putText(bar, text, (12, y), font, 0.42, (150, 150, 150), 1, cv2.LINE_AA)
         cv2.imshow(WINDOW, np.vstack([view, bar]))
 
@@ -424,7 +429,7 @@ class MSeeYou:
                 self.say("Webcam starting. Press 2 again once you can see yourself")
             elif self.state == "live" and self.webcam.latest[2] is not None:
                 self.begin(now, self.webcam.latest[2], None, test=True)
-        elif key == " " and self.state in ("dust", "gone"):
+        elif key == " " and self.state in ("leaving", "gone"):
             self.say("Stopped" if not self.for_real or self.presses else "Stopped. You're staying", 2)
             self.come_back(now)
         elif key == "4":
@@ -436,6 +441,11 @@ class MSeeYou:
                      else "MSeeYou will only run when you open it")
         elif key == "5" and self.state in ("idle", "live"):
             self.test_call_sound()
+        elif key == "6" and self.state in ("idle", "live"):
+            names = list(self.characters)
+            self.choose(names[(names.index(self.choice) + 1) % len(names)])
+            self.choice_file.write_text(self.choice)
+            self.say(f"{self.character.name}: {self.character.gesture.lower()} to leave")
         elif key == "0" and self.args.background:
             self.turned_off = True
         return code != 27
@@ -508,6 +518,12 @@ class MSeeYou:
             cv2.destroyAllWindows()
 
 
+def load_config(standard, yours):
+    """Your settings, with the standard ones for any that yours doesn't have yet."""
+    return {**tomllib.loads(standard.read_text(encoding="utf-8")),
+            **tomllib.loads(yours.read_text(encoding="utf-8"))}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--practice", action="store_true", help="webcam on even without Discord")
@@ -526,7 +542,7 @@ def main():
             if len(sys.argv) > 1:
                 ctypes.windll.user32.MessageBoxW(
                     None, "MSeeYou is already running, so these options were ignored:\n"
-                    f"{' '.join(sys.argv[1:])}\n\nA snap with Discord video on will leave the call. "
+                    f"{' '.join(sys.argv[1:])}\n\nYour gesture will leave the call if Discord video is on. "
                     "To use the options, press 0 in its window first.", "MSeeYou", 0x30)
         sys.exit(winbits.ALREADY_OPEN)
 
@@ -540,9 +556,9 @@ def main():
     try:
         if not (YOURS / "config.toml").exists():
             shutil.copyfile(HERE / "config.toml", YOURS / "config.toml")
-        if winbits.starts_with_windows():
+        if winbits.starts_with_windows() and not (args.practice or args.no_disconnect):
             winbits.start_with_windows(True)  # in case the program was moved
-        config = tomllib.loads((YOURS / "config.toml").read_text(encoding="utf-8"))
+        config = load_config(HERE / "config.toml", YOURS / "config.toml")
         winbits.parse_hotkey(config["leave_hotkey"])
         winbits.fix_vcam_formats(WIDTH, HEIGHT, FPS)
         log.info("Started %s", " ".join(sys.argv[1:]))

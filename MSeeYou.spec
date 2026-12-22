@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_all
 
-datas = [('models', 'models'), ('config.toml', '.')]
+datas = [('models', 'models'), ('sounds', 'sounds'), ('config.toml', '.')]
 binaries = []
 hiddenimports = ['sounddevice']
 tmp_ret = collect_all('mediapipe')

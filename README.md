@@ -2,7 +2,14 @@
 
 Superpowers for your Discord video calls. Discord itself isn't modified.
 
-**The snap:** snap your fingers, turn to dust, and leave the call. More characters can follow.
+Make a character's gesture, disappear the way they would, and leave the call:
+
+| Character | Gesture | What happens |
+|---|---|---|
+| **Thanos** | Snap your fingers | You turn to dust |
+| **Loki** | Hold up an open hand, then turn it around | Green light passes through you. You were only an illusion |
+
+One character is active at a time. Press **6** in MSeeYou's window to switch.
 
     webcam -> MSeeYou -> OBS Virtual Camera -> Discord
 
@@ -15,10 +22,10 @@ Made for Windows 10 and 11. A fan project, not connected to or endorsed by Marve
 | Windows 10 or 11, a webcam and the Discord desktop app | Yes | | |
 | OBS Studio | **Yes** | [obsproject.com](https://obsproject.com) | Its virtual camera carries the picture to Discord. You never have to open OBS |
 | MSeeYou.exe | **Yes** | **Releases** on this page | The effect. You don't need Python |
-| VB-CABLE | Optional | [vb-audio.com/Cable](https://vb-audio.com/Cable/) | Lets the others hear the snap and the whoosh |
+| VB-CABLE | Optional | [vb-audio.com/Cable](https://vb-audio.com/Cable/) | Lets the others hear the sounds |
 
-Without VB-CABLE, the others still see you turn to dust and hear your voice break up. Only you hear the
-snap and the whoosh. It's the fiddliest part, so it's the [last step](#4-optional-let-the-others-hear-the-sounds).
+Without VB-CABLE, the others still see you disappear and hear your voice break up. Only you hear the
+sounds. It's the fiddliest part, so it's the [last step](#4-optional-let-the-others-hear-the-sounds).
 
 ## Set up once
 
@@ -37,7 +44,7 @@ Open User Settings (the gear beside your name).
 | Voice & Video | Camera | **OBS Virtual Camera** |
 | Keybinds | Add a keybind with the action **Disconnect from Voice Channel** | **Ctrl+Shift+Alt+L** |
 
-Without the keybind, you turn to dust but stay in the call.
+Without the keybind, you disappear but stay in the call.
 
 Discord sometimes moves or renames settings, so the names may differ a little.
 
@@ -47,15 +54,15 @@ Click its window first, so that it gets your key presses.
 
 1. Press **3** and step out of the picture until it says the background is saved. Leave your chair
    where it normally is. Do it again if the camera moves or the light changes a lot.
-2. Press **1** for practice mode and snap a few times. Press **1** again to stop.
+2. Press **6** to choose a character, then **1** for practice mode, and try the gesture a few times. Press **1** again to stop.
 3. Press **4** so that "start with Discord" says ON.
-4. Join an empty voice channel, turn your video on and snap. You should turn to dust and leave.
+4. Join an empty voice channel, turn your video on and make the gesture. You should disappear and leave.
 
 ### 4. Optional: let the others hear the sounds
 
-Skip this if you don't mind being the only one who hears the snap and the whoosh.
+Skip this if you don't mind being the only one who hears the sounds.
 
-Without VB-CABLE, only you hear the snap and the dust. With it, Windows passes your microphone into
+Without VB-CABLE, only you hear the sounds. With it, Windows passes your microphone into
 the cable, MSeeYou adds its sounds, and Discord listens to the other end. Your voice doesn't go
 through MSeeYou, so the call still hears you when MSeeYou is closed.
 
@@ -78,21 +85,22 @@ setup program removes the cable.
 ## Use it
 
 With "start with Discord" on, there's nothing to open. MSeeYou starts and stops with Discord and
-never shows a window by itself. Turn your video on, snap, and you're gone.
+never shows a window by itself. Turn your video on, make the gesture, and you're gone.
 
 To see its window, open `MSeeYou.exe` again. Closing the window only hides it again.
 
-Your webcam and microphone stay off until Discord shows your video, and snaps only count during
-that time. To have a call without snapping, pick your normal webcam in Discord.
+Your webcam and microphone stay off until Discord shows your video, and gestures only count during
+that time. To have a call without them, pick your normal webcam in Discord.
 
 | Key | What it does |
 |---|---|
-| 1 | Practice mode on or off. Uses the webcam without Discord, so you can play with it. If Discord video is on, a snap still leaves the call |
+| 1 | Practice mode on or off. Uses the webcam without Discord, so you can play with it. If Discord video is on, the gesture still leaves the call |
 | 2 | Play the effect without snapping. Never leaves the call, but the call can see and hear it |
 | 3 | Save the empty background |
 | Space | With this window in front, stop the effect and come back. During a real snap, you stay in the call |
 | 4 | Start with Discord, on or off |
-| 5 | Play the snap and dust only into the call, to test VB-CABLE with Discord's mic test |
+| 5 | Play the sounds only into the call, to test VB-CABLE with Discord's mic test |
+| 6 | Switch character. Your choice is remembered |
 | Esc | Hide the window. If "start with Discord" is off, quit |
 | 0 | Turn off until Discord is restarted. Only when it was started with Discord |
 
@@ -110,12 +118,20 @@ front, because Windows doesn't let MSeeYou press keys there.
 | It can't start the virtual camera | Stop the virtual camera in OBS, and close any other copy of MSeeYou |
 | No picture from the webcam | Close other programs that use the webcam, and choose OBS Virtual Camera in Discord |
 | It uses the wrong webcam | Put part of the right one's name after `camera` in [the settings](#settings) |
-| You turn to dust but stay in the call | Check the Disconnect from Voice Channel keybind in Discord |
+| You disappear but stay in the call | Check the Disconnect from Voice Channel keybind in Discord |
 | A smudge stays behind | Press **3** to save the background again |
-| Snaps are missed | See the next section |
+| The gesture is missed | See the next section. Check with **6** that you have the right character |
 | The others can't hear the sounds | You need VB-CABLE, which is [step 4](#4-optional-let-the-others-hear-the-sounds). If you have it, press **5** during Discord's mic test |
 
-## Getting snaps to register
+## Getting your gesture to register
+
+**Loki**
+
+- Hold your open hand up, fingers pointing up and palm to the camera. Keep it still for half a second.
+- Then turn it around quickly, so that the back faces the camera. Keep your fingers open.
+- Waving, or turning your hand slowly, doesn't count.
+
+**Thanos**
 
 - Keep your hand in view and snap so that it can be heard. The click has to match the movement.
 - While you're typing or talking, the app also needs to see your thumb and middle finger touch
@@ -123,9 +139,10 @@ front, because Windows doesn't let MSeeYou press keys there.
 
 ## Sound
 
-- A snap plays the moment yours is recognised, then the dust starts after `pause_seconds`.
-- To use your own snap sound, save it in `C:\Users\<you>\.mseeyou` as `snap.mp3`, `snap.wav` or `snap.m4a`. The
-  first 6 seconds are used. Restart Discord afterwards.
+- The character's sound starts the moment your gesture is recognised. Thanos' dust follows after
+  `pause_seconds`.
+- To use your own sound, save it in `C:\Users\<you>\.mseeyou` as `snap.mp3` for Thanos or `loki.mp3`
+  for Loki. WAV and M4A work too. The first 6 seconds are used. Restart Discord afterwards.
 - Your voice breaks up and dies away in the call. Windows has one level per microphone, so this
   turns it down for every program for a few seconds, then puts it back. If MSeeYou is cut off in
   the middle, the level is put back the next time it starts.
@@ -145,9 +162,11 @@ log are kept in `C:\Users\<you>\.mseeyou`.
 - `main.py`: starts the app or the background part
 - `app.py`: the app
 - `background.py`: waits for Discord, then runs the app without a window
-- `snap.py`: recognises a snap by sight and sound
-- `effect.py`: the dust and the background
-- `sound.py`, `voice.py`: the snap and dust sounds, and your voice breaking up
+- `characters.py`: the characters. Add new ones here
+- `snap.py`, `flip.py`: recognise a snap by sight and sound, and a hand turning around by sight
+- `effect.py`: the background, and the ways to disappear
+- `sound.py`, `voice.py`: the sounds, and your voice breaking up
+- `sounds`: sounds from other people, with [credits](sounds/CREDITS.md)
 - `winbits.py`: camera list, hotkey, and noticing when Discord is showing your video
 - `tests.py`: checks that need no webcam or Discord
 

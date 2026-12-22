@@ -9,10 +9,11 @@ camera = ""
 # Set to false if your microphone doesn't pick up your snaps.
 microphone = true
 
-pause_seconds = 1.2   # the wait between the snap and the first dust
-dust_seconds = 3.2    # how long you take to crumble
+pause_seconds = 1.2   # Thanos: the wait between the snap and the first dust
+dust_seconds = 3.2    # Thanos: how long you take to crumble
+illusion_seconds = 1.7   # Loki: how long the light takes to pass through you
 empty_seconds = 0.8   # how long the empty room is shown before leaving
 
-sound = true          # play the snap and the dust. The call hears them too, through VB-CABLE
+sound = true          # play the character's sounds. The call hears them too, through VB-CABLE
 sound_volume = 0.5    # 0 to 1
-voice_dust = true     # break up your voice as you crumble, by turning down the microphone
+voice_dust = true     # break up your voice as you disappear, by turning down the microphone

@@ -16,7 +16,8 @@ import numpy as np
 import sound
 import voice
 import winbits
-from effect import Dust, Room
+from effect import Dust, Illusion, Room
+from flip import FlipDetector
 from snap import ClickDetector, SnapConfirmer, SnapDetector, measure
 
 FPS = 30
@@ -113,6 +114,79 @@ class Snaps(unittest.TestCase):
         self.assertEqual(talking, [])
 
 
+def open_hand(turned, curl=0.0, tilt=0.0):
+    """An open hand, turned this many degrees around its own length. 0 and 180 are the two sides."""
+    points = np.zeros((21, 3), np.float64)
+    points[1:5] = [(-0.03, -0.02, 0), (-0.05, -0.04, 0), (-0.065, -0.055, 0), (-0.08, -0.07, 0)]
+    for start, x in ((5, -0.03), (9, -0.01), (13, 0.01), (17, 0.03)):
+        at, angle = np.array([x, -0.09, 0.0]), 0.0
+        points[start] = at
+        for joint, length in enumerate((0.04, 0.025, 0.02), 1):
+            angle += curl * np.pi / 2
+            at = at + length * np.array([0, -np.cos(angle), np.sin(angle)])
+            points[start + joint] = at
+    a, b = np.radians(turned), np.radians(tilt)
+    turn = np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]])
+    lean = np.array([[np.cos(b), -np.sin(b), 0], [np.sin(b), np.cos(b), 0], [0, 0, 1]])
+    return points @ turn.T @ lean.T
+
+
+def ease(t, start, seconds):
+    x = np.clip((t - start) / seconds, 0, 1)
+    return x * x * (3 - 2 * x)
+
+
+class Flips(unittest.TestCase):
+    """`motion` gives (degrees turned, x, y) at each moment, or None when the hand isn't seen."""
+
+    def times(self, motion, fps=FPS, seconds=3.0, name=lambda t: "Right", noise=0.004, **shape):
+        rng, detector, count = np.random.default_rng(5), FlipDetector(), 0
+        for i in range(int(seconds * fps)):
+            now = motion(i / fps)
+            hands = {}
+            if now:
+                points = open_hand(now[0], **shape) + rng.normal(0, noise, (21, 3))
+                hands = {name(i / fps): (points, now[1] + rng.normal(0, 0.002), now[2])}
+            count += bool(detector.update(i / fps, hands))
+        return count
+
+    def test_a_flip_counts_once(self):
+        for seconds in (0.2, 0.35, 0.5):
+            for first, last in ((0, 180), (180, 0), (15, 170), (0, -165)):
+                for fps in (30, 15):
+                    def motion(t):
+                        return first + (last - first) * ease(t, 1.0, seconds), 0.7, 0.5
+                    self.assertEqual(self.times(motion, fps), 1, (seconds, first, last, fps))
+
+    def test_blurred_or_renamed_during_the_turn(self):
+        def motion(t):
+            return None if 1.08 < t < 1.28 else (180 * ease(t, 1.0, 0.35), 0.7 + 0.03 * ease(t, 1, .35), 0.5)
+        self.assertEqual(self.times(motion), 1)
+        self.assertEqual(self.times(motion, name=lambda t: "Right" if t < 1.2 else "Left"), 1)
+
+    def test_other_movements_do_nothing(self):
+        cases = {
+            "just holding it up": lambda t: (0, 0.7, 0.5),
+            "waving": lambda t: (25 * np.sin(t * 9), 0.7 + 0.08 * np.sin(t * 9), 0.5),
+            "waving with a twist": lambda t: (55 * np.sin(t * 12), 0.7 + 0.03 * np.sin(t * 12), 0.5),
+            "turning it slowly": lambda t: (180 * ease(t, 0.8, 1.6), 0.7, 0.5),
+            "turning without holding it up": lambda t: (180 * ease(t, 0.2, 0.3), 0.7, 0.5),
+            "turning back and forth": lambda t: (90 - 90 * np.cos(t * 2 * np.pi / 0.7), 0.7, 0.5),
+            "turning while it moves": lambda t: (180 * ease(t, 1, 0.3), 0.4 + 0.3 * t, 0.5),
+            "only half a turn": lambda t: (100 * ease(t, 1, 0.3), 0.7, 0.5),
+        }
+        for what, motion in cases.items():
+            for fps in (30, 15):
+                self.assertEqual(self.times(motion, fps), 0, (what, fps))
+
+    def test_only_an_open_upright_hand_counts(self):
+        def flip(t):
+            return 180 * ease(t, 1.0, 0.3), 0.7, 0.5
+        self.assertEqual(self.times(flip), 1)
+        self.assertEqual(self.times(flip, curl=0.7), 0)  # a fist
+        self.assertEqual(self.times(flip, tilt=180), 0)  # hanging down
+
+
 class Clicks(unittest.TestCase):
     RATE = 48000
 
@@ -202,6 +276,39 @@ class Visuals(unittest.TestCase):
         self.assertGreater(guess[inside].min(), 0)
 
 
+class Illusions(unittest.TestCase):
+    def test_leaves_exactly_the_empty_room_and_the_face_goes_last(self):
+        room, frame, mask = scene()
+        effect, times = Illusion(room, mask, 1, 1.7, seed=1), []
+        body, face = np.s_[600:700, 540:740], np.s_[200:300, 600:680]
+        halfway = None
+        while not effect.finished:
+            start = time.perf_counter()
+            picture = effect.step(frame, mask if effect.clock < effect.seconds else None, 1 / FPS)
+            times.append(1000 * (time.perf_counter() - start))
+            self.assertLess(effect.clock, 4)
+            if halfway is None and effect.clock > 0.8:
+                halfway = picture.copy()
+        print(f"\n  illusion: {np.median(times):.1f} ms typical, {max(times):.1f} ms worst")
+        self.assertLess(np.abs(halfway[body].astype(int) - room[body]).mean(), 12)  # gone
+        self.assertLess(np.abs(halfway[face].astype(int) - frame[face]).mean(), 25)  # still there
+        np.testing.assert_array_equal(effect.step(frame, None, 1 / FPS), room)
+
+    def test_the_wall_behind_stays_still(self):
+        room, frame, mask = scene()
+        effect = Illusion(room, mask, 1, 1.7, seed=1)
+        for _ in range(30):
+            picture = effect.step(frame, mask, 1 / FPS)
+            self.assertLessEqual(np.abs(picture[80:260, :200].astype(int) - room[80:260, :200]).max(), 2)
+
+    def test_nobody_in_the_picture(self):
+        room, frame, mask = scene()
+        effect = Illusion(room, np.zeros_like(mask), 1, 0.5)
+        while not effect.finished:
+            picture = effect.step(room, np.zeros_like(mask) if effect.clock < 0.5 else None, 1 / FPS)
+        self.assertLessEqual(np.abs(picture.astype(int) - room).max(), 1)
+
+
 class Backgrounds(unittest.TestCase):
     def test_no_ghost_in_a_saved_background(self):
         room, frame, mask = scene()
@@ -275,7 +382,8 @@ class Sounds(unittest.TestCase):
 
     def test_snap_comes_first_and_dust_after_the_pause(self):
         with tempfile.TemporaryDirectory() as folder:
-            snap = sound.snap_from(Path(folder))
+            self.assertIsNone(sound.yours(Path(folder), "snap"))
+        snap = sound.built_in_snap()
         dust = sound.make(3.2, 1)
         both = sound.together(snap, dust, 1.2)
         start = int(1.2 * sound.RATE)
@@ -297,10 +405,11 @@ class Sounds(unittest.TestCase):
             with wave.open(str(path), "wb") as file:
                 file.setparams((1, 2, rate, 0, "NONE", ""))
                 file.writeframes((tone * 32767).astype("<i2").tobytes())
-            samples = sound.snap_from(Path(folder))
+            samples = sound.yours(Path(folder), "snap")
+            self.assertIsNone(sound.yours(Path(folder), "loki"))
             path.write_bytes(b"not a sound")
             with self.assertLogs("mseeyou", "WARNING"):
-                self.assertEqual(sound.snap_from(Path(folder)).shape[1], 2)
+                self.assertIsNone(sound.yours(Path(folder), "snap"))
         self.assertEqual(samples.shape, (6 * sound.RATE, 2))
         self.assertAlmostEqual(float(np.abs(samples).max()), 1, delta=0.02)
         self.assertGreater(np.abs(samples[:200]).max(), 0.5)  # the silence is gone
@@ -419,7 +528,7 @@ class Leaving(unittest.TestCase):
     def setUp(self):
         import app
         _, self.frame, self.mask = scene()
-        self.presses, self.now, self.snap_at = [], 100.0, None
+        self.presses, self.now, self.snap_at, self.flipping = [], 100.0, None, False
         eyes, webcam = mock.Mock(), mock.Mock(error=None)
         eyes.person.side_effect = lambda frame: self.mask
         eyes.hands.side_effect = lambda frame: self.hands()
@@ -439,7 +548,7 @@ class Leaving(unittest.TestCase):
         self.addCleanup(patch.stop)
         self.webcam, self.leaves = webcam, 1  # how many presses it takes Discord to react
         config = dict(leave_hotkey="ctrl+shift+alt+l", camera="", microphone=False,
-                      pause_seconds=0.5, dust_seconds=1.0, empty_seconds=0.8,
+                      pause_seconds=0.5, dust_seconds=1.0, illusion_seconds=1.0, empty_seconds=0.8,
                       sound=False, voice_dust=True)
         self.args = argparse.Namespace(practice=False, no_disconnect=False, no_mic=True, trace=None,
                                        background=False, seconds=None)
@@ -453,7 +562,10 @@ class Leaving(unittest.TestCase):
     def hands(self):
         if self.snap_at is None or self.now < self.snap_at:
             return {}
-        return {"Right": (hand(*(PRESS if self.now < self.snap_at + 0.2 else LANDED)), 0.9)}
+        if self.flipping:  # held up for 0.7 s, then turned around in 0.3 s
+            turned = np.clip((self.now - self.snap_at - 0.7) / 0.3, 0, 1)
+            return {"Right": (open_hand(180 * turned), 0.8, 0.5)}
+        return {"Right": (hand(*(PRESS if self.now < self.snap_at + 0.2 else LANDED)), 0.9, 0.5)}
 
     def run_for(self, seconds):
         for _ in range(round(seconds * FPS)):
@@ -470,7 +582,7 @@ class Leaving(unittest.TestCase):
         self.run_for(1)
         self.snap()
         self.run_for(1.5)
-        self.assertEqual((self.app.state, self.presses), ("dust", []))
+        self.assertEqual((self.app.state, self.presses), ("leaving", []))
         self.run_for(6)
         self.assertEqual(self.presses, [("ctrl+shift+alt+l", "gone")])
         self.assertEqual(self.app.state, "idle")
@@ -483,7 +595,7 @@ class Leaving(unittest.TestCase):
             self.run_for(1)
             self.snap()
             self.run_for(wait)
-            self.assertIn(self.app.state, ("dust", "gone"))
+            self.assertIn(self.app.state, ("leaving", "gone"))
             self.snap_at = None
             self.app.key(ord(" "), self.now)
             self.assertIs(self.run_for(3), self.frame)
@@ -493,7 +605,7 @@ class Leaving(unittest.TestCase):
         self.app.watcher.video_on = True
         self.run_for(1)
         self.app.key(ord("2"), self.now)
-        self.assertEqual(self.app.state, "dust")
+        self.assertEqual(self.app.state, "leaving")
         self.run_for(7)
         self.assertEqual((self.app.state, self.presses), ("live", []))
         self.voice.assert_not_called()
@@ -534,8 +646,65 @@ class Leaving(unittest.TestCase):
         self.app.args.background, self.app.automatic, self.app.room.saved = True, False, True
         with mock.patch.object(cv2, "putText") as put, mock.patch.object(cv2, "imshow"):
             self.app.show(None, self.now)
+            for name in self.app.characters:
+                self.app.choose(name)
+                for self.app.state in ("idle", "live", "gone"):
+                    for self.app.watcher.video_on in (True, False):
+                        self.app.show(None, self.now)
         for text, at, font, scale in (call.args[1:5] for call in put.call_args_list):
             self.assertLess(at[0] + cv2.getTextSize(text, font, scale, 1)[0][0], 640, text)
+
+    def test_loki_leaves_with_a_flip_and_not_a_snap(self):
+        self.app.key(ord("6"), self.now)
+        self.assertEqual(self.app.character.name, "Loki")
+        self.app.watcher.video_on = True
+        self.run_for(1)
+        self.snap()
+        self.run_for(3)
+        self.assertEqual((self.app.state, self.presses), ("live", []))
+        self.flipping = True
+        self.snap()
+        self.run_for(1.2)
+        self.assertEqual((self.app.state, type(self.app.effect)), ("leaving", Illusion))
+        self.run_for(6)
+        self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
+
+    def test_a_flip_does_nothing_for_thanos(self):
+        self.app.watcher.video_on = self.flipping = True
+        self.run_for(1)
+        self.snap()
+        self.run_for(4)
+        self.assertEqual((self.app.state, self.presses), ("live", []))
+
+    def test_the_choice_of_character_is_remembered(self):
+        import app
+        self.app.all_sounds = {"thanos": {1: "snap"}, "loki": {1: "vanish"}}
+        self.app.key(ord("6"), self.now)
+        self.assertEqual(self.app.sounds, {1: "vanish"})
+        self.assertEqual(app.MSeeYou(self.app.config, self.args, None).character.name, "Loki")
+        self.app.key(ord("6"), self.now)
+        self.assertEqual(app.MSeeYou(self.app.config, self.args, None).character.name, "Thanos")
+        self.app.choice_file.write_text("somebody else")
+        self.assertEqual(app.MSeeYou(self.app.config, self.args, None).character.name, "Thanos")
+
+    def test_settings_from_an_older_version_still_work(self):
+        import app
+        standard = Path(__file__).parent / "config.toml"
+        with tempfile.TemporaryDirectory() as folder:
+            old = Path(folder) / "config.toml"
+            old.write_text("sound_volume = 0.3\npause_seconds = 1.2\n", encoding="utf-8")
+            config = app.load_config(standard, old)
+        self.assertEqual((config["sound_volume"], config["illusion_seconds"]), (0.3, 1.7))
+
+    def test_every_character_has_working_sounds(self):
+        from characters import CHARACTERS
+        import app
+        config = app.load_config(*[Path(__file__).parent / "config.toml"] * 2)
+        with tempfile.TemporaryDirectory() as folder:
+            for kind in CHARACTERS.values():
+                for samples in kind(config).sounds(Path(folder)).values():
+                    self.assertEqual(samples.shape[1], 2)
+                    self.assertTrue(0.3 < np.abs(samples).max() <= 0.81)
 
     def test_snap_with_video_off_does_nothing(self):
         self.snap()
@@ -567,7 +736,7 @@ class Leaving(unittest.TestCase):
         self.assertEqual((self.app.state, len(self.presses)), ("gone", 3))
         self.assertIsNone(self.app.voice)  # you're still in the call, so you can talk again
         beep.assert_called()
-        self.assertIs(picture, self.app.dust.room)
+        self.assertIs(picture, self.app.effect.room)
 
     def test_practice_never_leaves_and_can_repeat(self):
         self.app.key(ord("1"), self.now)
@@ -575,7 +744,7 @@ class Leaving(unittest.TestCase):
             self.run_for(1)
             self.snap()
             self.run_for(1)
-            self.assertEqual(self.app.state, "dust")
+            self.assertEqual(self.app.state, "leaving")
             self.snap_at = None
             self.run_for(7)
             self.assertEqual(self.app.state, "live")

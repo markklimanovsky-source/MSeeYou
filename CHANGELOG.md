@@ -5,6 +5,9 @@ project had a repository.
 
 ## Unreleased
 
+- New character: **Loki**. Hold up an open hand and turn it around, and green light passes through you.
+- Key 6 switches between characters, and the choice is remembered.
+- Settings files from older versions keep working when new settings are added.
 - The README now lists what to install, what to change in Discord, and fixes for common problems.
 
 ## 0.2.0

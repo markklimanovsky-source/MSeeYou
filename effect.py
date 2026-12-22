@@ -1,4 +1,4 @@
-"""The visuals: remembering the empty room, and crumbling a person into dust over it."""
+"""The visuals: remembering the empty room, and the ways a person can disappear into it."""
 import cv2
 import numpy as np
 
@@ -113,28 +113,19 @@ class Room:
         return True
 
 
-class Dust:
-    """Dissolves the live picture of a person into drifting specks. Make one per snap."""
+class Vanishing:
+    """What every way to disappear shares. Make one each time.
 
-    ASH = np.array([62, 72, 84], np.float32)  # warm grey-brown, in BGR
+    `step` gives the next picture until `finished`. From then on it's exactly `room`."""
+
     LEVELS = np.arange(256, dtype=np.float32) / 255
 
-    def __init__(self, room, person, side, seconds=3.2, seed=None):
-        """`room` is the empty background. `side` is -1 or +1: where the wind blows, and the
-        edge of the body that goes first."""
+    def __init__(self, room, person, side, seconds, seed=None):
+        """`room` is the empty background. `side` is -1 or +1: which way things move."""
         self.room, self.side, self.seconds = room, side, seconds
         self.height, self.width = room.shape[:2]
         self.rng = np.random.default_rng(seed)
         self.clock = 0.0
-        self.order = self._make_order(person)
-        self.order8 = np.round(self.order * 255).astype(np.uint8)
-        self.cell_order = self.order[CELL // 2::CELL, CELL // 2::CELL]
-        self.ash = np.empty_like(room)
-        self.ash[:] = self.ASH.astype(np.uint8)
-        self.flow = self._make_flow()
-        self.specks = np.zeros((0, 11), np.float32)  # x y vx vy age life b g r drift size
-
-    # -- set-up
 
     def _noise(self, *cells):
         total = np.zeros((self.height, self.width), np.float32)
@@ -146,15 +137,44 @@ class Dust:
             weight *= 0.55
         return total
 
-    def _make_order(self, person):
-        """When each pixel goes, 0..1: a sweep from one side, broken up by noise."""
+    @staticmethod
+    def _extent(person):
+        """The solid parts of the person, and the box around them: x0, x1, y0, y1."""
         solid = person > 0.5
         ys, xs = np.nonzero(solid[::4, ::4])
         if len(xs) < 20:
             solid = np.ones_like(solid)
             ys, xs = np.nonzero(solid[::4, ::4])
-        x0, x1 = np.percentile(xs, [1, 99]) * 4
-        y0, y1 = np.percentile(ys, [1, 99]) * 4
+        return solid, *np.percentile(xs, [1, 99]) * 4, *np.percentile(ys, [1, 99]) * 4
+
+    @staticmethod
+    def _evenly(order, solid):
+        """Scale `order` so that the person goes from 0 to just before 1."""
+        low, high = np.percentile(order[solid], [0.2, 99.8])
+        return np.clip((order - low) / (high - low), 0.0, 1.0).astype(np.float32) * 0.97
+
+
+class Dust(Vanishing):
+    """Dissolves the live picture of a person into drifting specks."""
+
+    ASH = np.array([62, 72, 84], np.float32)  # warm grey-brown, in BGR
+
+    def __init__(self, room, person, side, seconds=3.2, seed=None):
+        """`side` is where the wind blows, and the edge of the body that goes first."""
+        super().__init__(room, person, side, seconds, seed)
+        self.order = self._make_order(person)
+        self.order8 = np.round(self.order * 255).astype(np.uint8)
+        self.cell_order = self.order[CELL // 2::CELL, CELL // 2::CELL]
+        self.ash = np.empty_like(room)
+        self.ash[:] = self.ASH.astype(np.uint8)
+        self.flow = self._make_flow()
+        self.specks = np.zeros((0, 11), np.float32)  # x y vx vy age life b g r drift size
+
+    # -- set-up
+
+    def _make_order(self, person):
+        """When each pixel goes, 0..1: a sweep from one side, broken up by noise."""
+        solid, x0, x1, y0, y1 = self._extent(person)
         across = np.clip((np.arange(self.width, dtype=np.float32) - x0) / max(1, x1 - x0), 0, 1)
         if self.side > 0:
             across = 1 - across
@@ -164,8 +184,7 @@ class Dust:
                                 dtype=np.float32)
         order += 0.16 * cv2.resize(grain, None, fx=CELL, fy=CELL,
                                    interpolation=cv2.INTER_NEAREST)[:self.height, :self.width]
-        low, high = np.percentile(order[solid], [0.2, 99.8])
-        return np.clip((order - low) / (high - low), 0.0, 1.0).astype(np.float32) * 0.97
+        return self._evenly(order, solid)
 
     def _make_flow(self):
         """A swirling wind map (1/8 size): the curl of smooth noise, so dust eddies."""
@@ -285,3 +304,123 @@ class Dust:
                         continue  # round off the big flakes
                     at = start + oy * self.width + ox
                     flat[at] = (flat[at] * keep + paint).astype(np.uint8)
+
+
+class Illusion(Vanishing):
+    """You were never there: a band of green-gold light rises through the person, who ripples as it
+    comes and is gone behind it. The face goes last."""
+
+    GREEN, GOLD = np.array([70, 255, 60], np.float32), np.array([70, 205, 255], np.float32)  # BGR
+    SPARKS = 900  # a second
+
+    def __init__(self, room, person, side, seconds=1.7, seed=None):
+        super().__init__(room, person, side, seconds, seed)
+        solid, _, _, y0, y1 = self._extent(person)
+        up = 1 - (np.arange(self.height, dtype=np.float32) - y0) / max(1, y1 - y0)
+        self.order = self._evenly(up[:, None] + 0.17 * self._noise(6, 14, 34), solid)
+        self.order8 = np.round(self.order * 255).astype(np.uint8)
+        self.rows, self.columns = np.mgrid[:self.height, :self.width].astype(np.float32)
+        self.sparks = np.zeros((0, 8), np.float32)  # x y vx vy age life gold brightness
+
+    @property
+    def finished(self):
+        return self.clock >= self.seconds and len(self.sparks) == 0
+
+    def step(self, frame, person, dt):
+        """The next picture. `person` can be None once `clock` has passed `seconds`."""
+        self.clock += dt
+        now = float(smoothstep(self.clock / self.seconds))
+        light = np.zeros((self.height // 4, self.width // 4), np.float32)
+        if now < 1:
+            picture = self._shimmer(frame, person, now, light)
+            self._spawn(person, now, dt)
+        else:
+            picture = self.room.copy()
+        self._rise(dt)
+        if now < 1 or len(self.sparks):
+            self._glow(picture, light)
+        return picture
+
+    def _shimmer(self, frame, person, now, light):
+        settle = float(smoothstep((now - 0.55) / 0.45))
+        picture = cv2.addWeighted(frame, 1 - settle, self.room, settle, 0)
+        body = grow(person, 18)
+        x, y, w, h = cv2.boundingRect((body > 0).astype(np.uint8))
+        if w == 0:
+            return picture
+        box = np.s_[y:y + h, x:x + w]
+        body, order, solid = body[box], self.order8[box], person[box]
+        ahead = self.LEVELS - now  # how far the light still has to rise to get there
+
+        # Just above the light, the picture of you ripples sideways like a disturbed reflection
+        start = min(1.0, now * 12)  # so that it doesn't jump in on the first frame
+        shake = (13 * start * np.exp(-(ahead / 0.13) ** 2)).astype(np.float32)
+        wave = np.sin(np.arange(y, y + h, dtype=np.float32) / 7 + self.clock * 30)[:, None]
+        shift = cv2.multiply(cv2.LUT(order, shake), body) * wave  # the wall behind stays still
+        you = cv2.remap(frame, self.columns[box] + shift, self.rows[box], cv2.INTER_LINEAR,
+                        borderMode=cv2.BORDER_REPLICATE)
+
+        # ...turns green and see-through...
+        tint = start * (0.12 + 0.5 * np.exp(-(np.maximum(0, ahead) / 0.16) ** 2))
+        tint = cv2.multiply(cv2.LUT(order, tint.astype(np.float32)), solid)
+        grey = cv2.cvtColor(you, cv2.COLOR_BGR2GRAY)
+        green = cv2.merge([cv2.convertScaleAbs(grey, alpha=a) for a in (0.45, 1.25, 0.5)])
+        you = cv2.blendLinear(you, green, 1 - tint, tint)
+
+        # ...and is gone once the light has passed
+        thin = 0.45 * start * np.exp(-(np.maximum(0, ahead) / 0.10) ** 2)
+        gone = np.maximum(np.clip(0.5 - ahead * 45, 0, 1), thin)
+        gone = cv2.LUT(order, gone.astype(np.float32))
+        swap = settle + body * (gone - settle)
+        picture[box] = cv2.blendLinear(you, self.room[box], 1 - swap, swap)
+
+        edge = start * (0.75 * np.exp(-(ahead / 0.013) ** 2) + 0.13 * np.exp(-(ahead / 0.06) ** 2))
+        edge = cv2.multiply(cv2.LUT(self.order8[::4, ::4].copy(), edge.astype(np.float32)),
+                            person[::4, ::4].copy())
+        light += edge * min(1.0, (1 - now) * 12)
+        return picture
+
+    def _spawn(self, person, now, dt):
+        """Sparks leave the person where the light is."""
+        ys, xs = np.nonzero((np.abs(self.order[::4, ::4] - now) < 0.03) & (person[::4, ::4] > 0.5))
+        n = min(len(xs), self.rng.poisson(self.SPARKS * dt))
+        if not n:
+            return
+        pick, rng = self.rng.integers(0, len(xs), n), self.rng
+        new = np.zeros((n, 8), np.float32)
+        new[:, 0], new[:, 1] = xs[pick] * 4, ys[pick] * 4
+        new[:, 2], new[:, 3] = rng.normal(0, 45, n) + 25 * self.side, -rng.uniform(30, 190, n)
+        new[:, 5] = rng.uniform(0.25, 0.85, n)
+        new[:, 6], new[:, 7] = rng.random(n) < 0.35, rng.uniform(0.4, 1.0, n)
+        self.sparks = np.concatenate([self.sparks, new])
+
+    def _rise(self, dt):
+        s = self.sparks
+        s[:, 4] += dt
+        s = s[(s[:, 4] < s[:, 5]) & (s[:, 0] > 4) & (s[:, 0] < self.width - 5) & (s[:, 1] > 4)
+              & (s[:, 1] < self.height - 5)]
+        s[:, 0:2] += s[:, 2:4] * dt
+        s[:, 2] += self.rng.normal(0, 260, len(s)) * dt
+        self.sparks = s[(s[:, 0] > 4) & (s[:, 0] < self.width - 5) & (s[:, 1] > 4)]
+
+    def _glow(self, picture, light):
+        """Add the light and the sparks, with a soft bloom around them."""
+        colour = self.GREEN * 0.85 + self.GOLD * 0.15
+        layer = light[..., None] * colour
+        s = self.sparks
+        if len(s):
+            fade = (s[:, 7] * (1 - smoothstep(s[:, 4] / s[:, 5])))[:, None]
+            shade = (self.GREEN + (self.GOLD - self.GREEN) * s[:, 6:7]) * fade
+            np.add.at(layer, (s[:, 1].astype(int) // 4, s[:, 0].astype(int) // 4), 0.8 * shade)
+        bloom = cv2.GaussianBlur(layer, (0, 0), 6) * 0.8 + cv2.GaussianBlur(layer, (0, 0), 1) * 0.8
+        bloom = cv2.resize(np.clip(bloom, 0, 255).astype(np.uint8), (self.width, self.height),
+                           interpolation=cv2.INTER_LINEAR)
+        cv2.add(picture, bloom, picture)
+        if len(s):  # a bright point in the middle of each spark
+            size = np.where(s[:, 7] > 0.75, 2, 1)
+            for oy in range(2):
+                for ox in range(2):
+                    on = size > max(ox, oy)
+                    at = s[on, 1].astype(int) + oy, s[on, 0].astype(int) + ox
+                    lit = picture[at] + 0.6 * shade[on] + 110 * fade[on]
+                    picture[at] = np.minimum(255, lit).astype(np.uint8)

@@ -3,9 +3,10 @@ __pycache__/
 build/
 dist/
 # Your own snap sound: clips from films are copyrighted, so don't share them
-snap.mp3
-snap.wav
-snap.m4a
+/snap.mp3
+/snap.wav
+/snap.m4a
+/loki.*
 # Personal recordings
 test-recording.csv
 trace-*.csv
