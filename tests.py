@@ -1,0 +1,702 @@
+"""Checks that need no webcam, microphone or Discord. Never presses the leave-call keys."""
+import argparse
+import csv
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import cv2
+import numpy as np
+
+import sound
+import voice
+import winbits
+from effect import Dust, Room
+from snap import ClickDetector, SnapConfirmer, SnapDetector, measure
+
+FPS = 30
+
+
+def hand(gap, palm):
+    """A made-up hand with the given thumb-middle gap and middle-tip-to-palm distance."""
+    points = np.zeros((21, 3), np.float32)
+    points[[5, 9, 13, 17]] = [(-0.2, 1, 0), (0, 1, 0), (0.2, 1, 0), (0.4, 1, 0)]
+    centre = points[[0, 5, 9, 13, 17]].mean(axis=0)
+    points[12] = centre + np.array([0, 0, palm])
+    points[4] = points[12] + np.array([gap, 0, 0])
+    return points
+
+
+def play(frames, fps=FPS):
+    """Feeds (gap, palm) pairs, or None for a lost hand. Returns [(frame, saw the touch)]."""
+    detector, found = SnapDetector(), []
+    for i, f in enumerate(frames):
+        seen = detector.update(i / fps, {} if f is None else {"Right": measure(hand(*f))})
+        if seen:
+            found.append((i, seen[1]))
+    return found
+
+
+PRESS, UNSURE, LANDED, OPEN = (0.2, 0.95), (0.6, 1.0), (0.9, 0.45), (1.1, 1.7)
+
+
+def closing(seconds, start=1.7):
+    """A hand closing into a fist."""
+    return [(0.9, float(p)) for p in np.linspace(start, 0.45, round(seconds * FPS))]
+
+
+class Snaps(unittest.TestCase):
+    def test_snap(self):
+        self.assertEqual(play([OPEN] * 5 + [PRESS] * 6 + [LANDED] * 5), [(11, True)])
+
+    def test_snap_with_blurred_frames(self):
+        self.assertEqual(play([PRESS] * 6 + [None] * 4 + [LANDED] * 5), [(10, True)])
+
+    def test_snap_in_dim_light_at_15_fps(self):
+        self.assertEqual(play([PRESS] * 4 + [None] + [LANDED] * 3, fps=15), [(5, True)])
+
+    def test_snap_when_the_touch_cannot_be_seen(self):
+        self.assertEqual(play([UNSURE] * 8 + [LANDED] * 5), [(8, False)])
+
+    def test_ordinary_gestures_do_nothing(self):
+        self.assertEqual(play([PRESS] * 10 + [OPEN] * 10), [])             # letting go of a pinch
+        self.assertEqual(play([OPEN] * 5 + [LANDED] * 20), [])             # grabbing something
+        self.assertEqual(play(closing(0.7) + [LANDED] * 20), [])           # making a fist
+        self.assertEqual(play([PRESS] * 40), [])                           # OK sign
+        self.assertEqual(play([PRESS] * 6 + [None] * 20 + [LANDED] * 5), [])  # hand left view
+
+    def confirm(self, touched, clicks, need=True):
+        """A snap seen at 5 seconds, with clicks at these times."""
+        confirmer = SnapConfirmer()
+        return any(confirmer.update(t / 30, ("Right", touched) if t == 150 else None,
+                                    [c for c in clicks if c <= t / 30], need)
+                   for t in range(200))
+
+    def test_sound_must_agree(self):
+        self.assertTrue(self.confirm(False, [4.96]))
+        self.assertTrue(self.confirm(False, [5.05]))
+        self.assertFalse(self.confirm(True, []))
+        self.assertFalse(self.confirm(True, [4.8, 5.2]))
+
+    def test_amid_typing_the_touch_must_be_seen(self):
+        typing = [4.2, 4.5, 4.8, 5.01]
+        self.assertFalse(self.confirm(False, typing))
+        self.assertTrue(self.confirm(True, typing))
+
+    def test_without_a_microphone_the_touch_must_be_seen(self):
+        self.assertTrue(self.confirm(True, [], need=False))
+        self.assertFalse(self.confirm(False, [], need=False))
+
+    def test_real_recording(self):
+        """One person's session: snapping from 87 to 215 s, then talking, waving and typing."""
+        if not (Path(__file__).parent / "test-recording.csv").exists():
+            self.skipTest("the recording is personal, so it isn't shared")
+        detector, confirmer, clicks, frames, snaps = SnapDetector(), SnapConfirmer(), [], {}, []
+        with open(Path(__file__).parent / "test-recording.csv") as file:
+            for row in csv.DictReader(file):
+                sizes, click = frames.setdefault(float(row["t"]), ({}, row["click"]))
+                if row["hand"] != "-":
+                    sizes[row["hand"]] = float(row["gap"]), float(row["palm"])
+        for t, (sizes, click) in frames.items():
+            if click and (not clicks or float(click) - clicks[-1] > 0.05):
+                clicks.append(float(click))
+            if confirmer.update(t, detector.update(t, sizes), clicks, True):
+                snaps.append(t)
+        snapping, talking = [t for t in snaps if 87 < t < 215], [t for t in snaps if t > 223]
+        print(f"\n  recording: {len(snapping)} snaps, {len(talking)} false alarms")
+        self.assertGreaterEqual(len(snapping), 19)  # the first version found 8
+        self.assertEqual(talking, [])
+
+
+class Clicks(unittest.TestCase):
+    RATE = 48000
+
+    def listen(self, sound):
+        detector = ClickDetector(self.RATE)
+        step = self.RATE // 50
+        for i in range(0, len(sound) - step + 1, step):
+            detector.feed(sound[i:i + step], (i + step) / self.RATE)
+        return list(detector.clicks)
+
+    def setUp(self):
+        self.rng = np.random.default_rng(1)
+        self.t = np.arange(self.RATE * 2) / self.RATE
+        self.hiss = self.rng.normal(0, 0.002, len(self.t)).astype(np.float32)
+
+    def test_hears_a_snap(self):
+        burst = np.where(self.t >= 1, np.exp(-(self.t - 1) / 0.006), 0)
+        sound = self.hiss + 0.25 * burst * np.sin(2 * np.pi * 2400 * self.t)
+        heard = self.listen(sound.astype(np.float32))
+        self.assertEqual(len(heard), 1)
+        self.assertAlmostEqual(heard[0], 1.0, delta=0.03)
+
+    def test_ignores_hiss_and_humming(self):
+        self.assertEqual(self.listen(self.hiss), [])
+        swell = np.clip((self.t - 0.6) / 0.25, 0, 1)
+        voice = sum(np.sin(2 * np.pi * 140 * k * self.t) / k for k in range(1, 9))
+        self.assertEqual(self.listen((self.hiss + 0.15 * swell * voice).astype(np.float32)), [])
+
+
+def scene(width=1280, height=720):
+    """An empty room, the same room with a 'person' in it, and the person's mask."""
+    y, x = np.mgrid[0:height, 0:width].astype(np.float32)
+    room = np.dstack([90 + x / 16, 110 + y / 12, 150 - x / 20]).astype(np.uint8)
+    for i in range(6):
+        cv2.rectangle(room, (60 + i * 200, 80), (170 + i * 200, 260), (60 + 20 * i, 90, 40), -1)
+    mask = np.zeros((height, width), np.uint8)
+    cv2.ellipse(mask, (640, 290), (105, 140), 0, 0, 360, 255, -1)
+    cv2.ellipse(mask, (640, 720), (300, 290), 0, 0, 360, 255, -1)
+    person = np.dstack([110 + 50 * np.sin(x / 23), 130 + 40 * np.sin(y / 17), 190 + x * 0])
+    frame = np.where(mask[..., None] > 0, person.astype(np.uint8), room)
+    return room, frame, cv2.GaussianBlur(mask, (15, 15), 0).astype(np.float32) / 255
+
+
+class Visuals(unittest.TestCase):
+    def dissolve(self, side):
+        room, frame, mask = scene()
+        dust, covered, times = Dust(room, mask, side, seed=3), [], []
+        inside = (mask > 0.9).astype(np.uint8)
+        while not dust.finished:
+            self.assertLess(dust.clock, 6, "the dust never settled")
+            # Like the app, stop tracking the person once they're gone
+            person = mask if dust.clock < dust.seconds else None
+            start = time.perf_counter()
+            picture = dust.step(frame, person, 1 / FPS)
+            times.append(1000 * (time.perf_counter() - start))
+            changed = cv2.absdiff(picture, frame).max(axis=2) > 25
+            covered.append(cv2.mean(changed.astype(np.uint8), inside)[0])
+        np.testing.assert_array_equal(picture, room)
+        self.assertLess(covered[0], 0.05)
+        self.assertGreater(covered[-1], 0.9)
+        print(f"\n  dust: {np.median(times):.1f} ms typical, {max(times):.1f} ms worst")
+
+    def test_leaves_exactly_the_empty_room_blowing_left(self):
+        self.dissolve(-1)
+
+    def test_leaves_exactly_the_empty_room_blowing_right(self):
+        self.dissolve(1)
+
+    def test_room_is_learned_around_a_moving_person(self):
+        room, _, mask = scene()
+        learner = Room(1280, 720)
+        blank = np.full_like(room, 200)
+        for shift in np.repeat(range(-600, 601, 200), Room.STEADY + 1):
+            m = cv2.warpAffine(mask, np.float32([[1, 0, int(shift)], [0, 1, 0]]), (1280, 720))
+            learner.learn(np.where(m[..., None] > 0.02, blank, room), m)
+        self.assertGreater(learner.coverage, 0.95)
+        self.assertLess(np.abs(learner.picture - room)[learner.known > 0].mean(), 2)
+
+    def test_room_guess_has_no_person_in_it(self):
+        room, frame, mask = scene()
+        learner = Room(1280, 720)
+        for _ in range(Room.STEADY):
+            learner.learn(frame, mask)
+        guess = learner.render(frame, mask).astype(int)
+        inside = mask > 0.9
+        self.assertLess(np.abs(guess - room)[inside].mean(), np.abs(frame.astype(int) - room)[inside].mean())
+        self.assertGreater(guess[inside].min(), 0)
+
+
+class Backgrounds(unittest.TestCase):
+    def test_no_ghost_in_a_saved_background(self):
+        room, frame, mask = scene()
+        saved = Room(1280, 720)
+        saved.set([room] * 3)
+        for _ in range(20):
+            saved.learn(frame, np.zeros_like(mask))  # the person was missed completely
+        np.testing.assert_array_equal(saved.picture, room)
+
+    def test_brief_misses_do_not_leave_a_ghost(self):
+        room, frame, mask = scene()
+        learner = Room(1280, 720)
+        for i in range(40):
+            learner.learn(frame, np.zeros_like(mask) if i % 8 == 0 else mask)
+        self.assertEqual(np.count_nonzero(learner.known[mask > 0.9]), 0)
+
+    def test_saved_background_follows_the_light(self):
+        room, frame, mask = scene()
+        saved = Room(1280, 720)
+        saved.set([room])
+        x = np.linspace(0.6, 0.95, 1280)[None, :, None]  # dimmer, and more so on the left
+        light = x * np.array([1.0, 0.95, 0.9])
+        now, truth = (np.clip(i * light, 0, 255).astype(np.uint8) for i in (frame, room))
+        error = np.abs(saved.render(now, mask).astype(int) - truth)
+        self.assertLess(error[mask > 0.9].mean(), 6)
+        self.assertLess(saved.mismatch(now, mask), 6)
+        self.assertGreater(saved.mismatch(np.roll(now, 90, axis=1), np.roll(mask, 90, axis=1)), 6)
+
+    def test_moved_chair_leaves_no_patch(self):
+        room, frame, mask = scene()
+
+        def with_chair(image, x):
+            image = image.copy()
+            image[300:, x:x + 130] = (35, 35, 40)  # beside the person, not over them
+            return image
+        saved = Room(1280, 720)
+        saved.set([with_chair(room, 960)])
+        for shift in (40, 80):
+            result = saved.render(with_chair(frame, 960 + shift), mask).astype(int)
+            error = np.abs(result - with_chair(room, 960))[mask > 0.9]
+            self.assertLess(error.mean(), 2)
+            self.assertLess(error.max(), 15)
+
+    def test_save_and_load(self):
+        room, _, _ = scene()
+        with tempfile.TemporaryDirectory() as folder:
+            first, second = Room(1280, 720), Room(1280, 720)
+            first.set([room])
+            first.save(Path(folder) / "b.png")
+            self.assertTrue(second.load(Path(folder) / "b.png"))
+        np.testing.assert_array_equal(second.picture, room)
+        self.assertTrue(second.saved)
+
+
+class Sounds(unittest.TestCase):
+    def test_dust_sound(self):
+        for side, near, far in ((1, 1, 0), (-1, 0, 1)):
+            samples = sound.make(3.2, side)
+            self.assertEqual(samples.shape, (int((3.2 + sound.TAIL) * sound.RATE), 2))
+            self.assertLessEqual(np.abs(samples).max(), 0.81)
+            self.assertLess(np.abs(samples[-50:]).max(), 0.01)
+            level = np.sqrt((samples[:len(samples) // 14 * 14].reshape(14, -1) ** 2).mean(axis=1))
+            top = level.argmax()  # one swell: up once, down once
+            self.assertTrue((np.diff(level[:top + 1]) > 0).all() and (np.diff(level[top:]) < 0).all())
+            self.assertLess(np.abs(samples).max(), 6 * level.max())  # no clicks sticking out
+            power = np.abs(np.fft.rfft(samples[:, near])) ** 2
+            low = np.fft.rfftfreq(len(samples), 1 / sound.RATE) < 200
+            self.assertLess(power[low].sum(), 0.02 * power.sum())  # no rumble
+            late = np.sqrt((samples[len(samples) // 2:] ** 2).mean(axis=0))
+            self.assertGreater(late[near], 1.3 * late[far])
+
+    def test_snap_comes_first_and_dust_after_the_pause(self):
+        with tempfile.TemporaryDirectory() as folder:
+            snap = sound.snap_from(Path(folder))
+        dust = sound.make(3.2, 1)
+        both = sound.together(snap, dust, 1.2)
+        start = int(1.2 * sound.RATE)
+        self.assertEqual(len(both), start + len(dust))
+        self.assertLessEqual(np.abs(both).max(), 0.81)
+        self.assertLess(np.abs(both).max(axis=1).argmax(), 0.02 * sound.RATE)  # sharp and at once
+        level = [np.sqrt((both[int(a * sound.RATE):int(b * sound.RATE)] ** 2).mean())
+                 for a, b in ((0, 0.05), (0.9, 1.15), (2, 2.6))]
+        self.assertLess(level[1], level[2])  # it's quiet in between
+        self.assertLess(level[2], 0.5 * level[0])  # and the snap is the loud part
+
+    def test_your_own_snap_file(self):
+        import wave
+        rate = 44100
+        t = np.arange(rate * 9) / rate
+        tone = np.where(t < 0.5, 0, 0.3 * np.sin(2 * np.pi * 440 * t))  # quiet, after a silence
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "snap.wav"
+            with wave.open(str(path), "wb") as file:
+                file.setparams((1, 2, rate, 0, "NONE", ""))
+                file.writeframes((tone * 32767).astype("<i2").tobytes())
+            samples = sound.snap_from(Path(folder))
+            path.write_bytes(b"not a sound")
+            with self.assertLogs("mseeyou", "WARNING"):
+                self.assertEqual(sound.snap_from(Path(folder)).shape[1], 2)
+        self.assertEqual(samples.shape, (6 * sound.RATE, 2))
+        self.assertAlmostEqual(float(np.abs(samples).max()), 1, delta=0.02)
+        self.assertGreater(np.abs(samples[:200]).max(), 0.5)  # the silence is gone
+        second = np.abs(np.fft.rfft(samples[:sound.RATE, 0]))
+        self.assertEqual(int(second.argmax()), 440)
+
+    def test_goes_to_the_call_only_when_asked(self):
+        for to_call, cable, expected in ((True, 7, [None, 7]), (False, 7, [None]), (True, None, [None])):
+            with mock.patch.object(sound, "cable", lambda: cable), \
+                    mock.patch.object(sound, "_start") as start:
+                sound.play(np.zeros((9, 2)), 0.5, to_call)
+                self.assertEqual([call.args[1] for call in start.call_args_list], expected)
+        with mock.patch.object(sound, "cable", lambda: 7), mock.patch.object(sound, "_start") as start:
+            sound.play(np.zeros((9, 2)), 0.5, True, to_you=False)
+            self.assertEqual([call.args[1] for call in start.call_args_list], [7])
+
+    def test_never_listens_to_the_cable(self):
+        import sounddevice as sd
+        self.assertFalse(sd.query_devices(sound.microphone())["name"].startswith("CABLE"))
+        real = sd.query_devices
+
+        def cable_is_default(device=None, kind=None):
+            return {"name": "CABLE Output (VB-Audio Virtual "} if kind else real(device)
+        with mock.patch.object(sd, "query_devices", cable_is_default):
+            chosen = real(sound.microphone())
+        self.assertGreater(chosen["max_input_channels"], 0)
+        self.assertFalse(chosen["name"].startswith("CABLE"))
+
+    def test_voice_crumbles_to_nothing(self):
+        import random
+        dice = random.Random(1)
+        levels = [np.mean([voice.crumble(p, dice) for _ in range(500)]) for p in (0, 0.3, 0.6, 1)]
+        self.assertEqual((levels[0], levels[-1]), (1, 0))
+        self.assertEqual(levels, sorted(levels, reverse=True))
+
+
+class FakeMicrophones:
+    levels, history = {}, []
+
+    def carrying_voice_to(self, pids):
+        return ["mic"]
+
+    def get(self, name):
+        return self.levels[name]
+
+    def set(self, name, level):
+        self.levels[name] = level
+        self.history.append(level)
+        return True
+
+    def close(self):
+        pass
+
+
+class Voice(unittest.TestCase):
+    """Never touches the real microphone level."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.record = Path(folder.name) / "level.json"
+        FakeMicrophones.levels, FakeMicrophones.history = {"mic": 0.82}, []
+
+    def test_level_is_put_back(self):
+        effect = voice.VoiceDust(0.5, self.record, FakeMicrophones)
+        effect.start()
+        time.sleep(0.9)
+        self.assertEqual(FakeMicrophones.levels["mic"], 0)
+        self.assertTrue(self.record.exists())
+        effect.restore()
+        self.assertEqual(FakeMicrophones.levels["mic"], 0.82)
+        self.assertFalse(self.record.exists())
+        self.assertLessEqual(max(FakeMicrophones.history), 0.82)
+
+    def test_level_is_put_back_after_a_crash(self):
+        self.record.write_text('{"mic": 0.82}')
+        FakeMicrophones.levels["mic"] = 0
+        voice.put_back(self.record, FakeMicrophones())
+        self.assertEqual(FakeMicrophones.levels["mic"], 0.82)
+        self.assertFalse(self.record.exists())
+
+    def test_can_find_the_microphone_discord_uses(self):
+        mics = voice.Microphones()
+        for name in mics.used_by(winbits.discord_pids()):
+            self.assertTrue(0 <= mics.get(name) <= 1)
+        self.assertEqual(mics.used_by([]), [])
+        titles = []
+        mics._which(lambda device: titles.append(mics._title(device)))
+        self.assertTrue(titles and all(titles), titles)
+        self.assertEqual(len(mics.everything()), len(titles))
+        self.assertEqual(len(mics.cables()), sum(t.startswith("CABLE") for t in titles))
+        mics.close()
+
+    def test_the_cable_itself_is_never_turned_down(self):
+        class Mics(voice.Microphones):
+            def __init__(self, discord, own):
+                self.discord, self.own = discord, own
+
+            def used_by(self, pids):
+                return self.own if pids == [os.getpid()] else self.discord
+
+            def everything(self):
+                return ["webcam", "headset", "cable"]
+
+            def cables(self):
+                return ["cable"]
+        for discord, own, expected in ((["webcam"], ["headset"], ["webcam"]), ([], ["webcam"], []),
+                                       (["cable"], ["webcam"], ["webcam"]),
+                                       (["cable"], [], ["webcam", "headset"])):
+            self.assertEqual(Mics(discord, own).carrying_voice_to([1]), expected)
+
+
+class Leaving(unittest.TestCase):
+    """The whole app on a made-up clock, with a fake webcam, fake hands and a fake Discord."""
+
+    def setUp(self):
+        import app
+        _, self.frame, self.mask = scene()
+        self.presses, self.now, self.snap_at = [], 100.0, None
+        eyes, webcam = mock.Mock(), mock.Mock(error=None)
+        eyes.person.side_effect = lambda frame: self.mask
+        eyes.hands.side_effect = lambda frame: self.hands()
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for name, value in {"Eyes": lambda: eyes, "Webcam": lambda wanted: webcam,
+                            "DATA": Path(folder.name)}.items():
+            patch = mock.patch.object(app, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.voice = mock.Mock()
+        patch = mock.patch.object(app, "VoiceDust", self.voice)
+        patch.start()
+        self.addCleanup(patch.stop)
+        patch = mock.patch.object(winbits, "press_hotkey", self.pressed)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.webcam, self.leaves = webcam, 1  # how many presses it takes Discord to react
+        config = dict(leave_hotkey="ctrl+shift+alt+l", camera="", microphone=False,
+                      pause_seconds=0.5, dust_seconds=1.0, empty_seconds=0.8,
+                      sound=False, voice_dust=True)
+        self.args = argparse.Namespace(practice=False, no_disconnect=False, no_mic=True, trace=None,
+                                       background=False, seconds=None)
+        self.app = app.MSeeYou(config, self.args, None)
+
+    def pressed(self, keys):
+        self.presses.append((keys, self.app.state))
+        if len(self.presses) >= self.leaves:
+            self.app.watcher.video_on = False
+
+    def hands(self):
+        if self.snap_at is None or self.now < self.snap_at:
+            return {}
+        return {"Right": (hand(*(PRESS if self.now < self.snap_at + 0.2 else LANDED)), 0.9)}
+
+    def run_for(self, seconds):
+        for _ in range(round(seconds * FPS)):
+            self.now += 1 / FPS
+            self.webcam.latest = (round(self.now * FPS), self.now, self.frame)
+            picture = self.app.tick(self.now)
+        return picture
+
+    def snap(self):
+        self.snap_at = self.now
+
+    def test_snap_with_video_on_leaves_once(self):
+        self.app.watcher.video_on = True
+        self.run_for(1)
+        self.snap()
+        self.run_for(1.5)
+        self.assertEqual((self.app.state, self.presses), ("dust", []))
+        self.run_for(6)
+        self.assertEqual(self.presses, [("ctrl+shift+alt+l", "gone")])
+        self.assertEqual(self.app.state, "idle")
+        self.voice.return_value.start.assert_called_once()
+        self.voice.return_value.restore.assert_called_once()
+
+    def test_space_stops_it_and_you_stay(self):
+        for wait in (0.6, 1.5, 3.2):  # before the first dust, halfway, and in the empty room
+            self.app.watcher.video_on = True
+            self.run_for(1)
+            self.snap()
+            self.run_for(wait)
+            self.assertIn(self.app.state, ("dust", "gone"))
+            self.snap_at = None
+            self.app.key(ord(" "), self.now)
+            self.assertIs(self.run_for(3), self.frame)
+            self.assertEqual((self.app.state, self.presses, self.app.voice), ("live", [], None))
+
+    def test_trying_the_effect_in_a_call_does_not_leave(self):
+        self.app.watcher.video_on = True
+        self.run_for(1)
+        self.app.key(ord("2"), self.now)
+        self.assertEqual(self.app.state, "dust")
+        self.run_for(7)
+        self.assertEqual((self.app.state, self.presses), ("live", []))
+        self.voice.assert_not_called()
+
+    def test_sounds_start_with_the_snap(self):
+        self.app.sounds = {1: "right", -1: "left"}
+        self.app.config["sound_volume"] = 0.5
+        with mock.patch.object(sound, "play") as play, mock.patch.object(sound, "refresh"):
+            self.app.key(ord("1"), self.now)
+            for video, test in ((False, False), (True, True), (True, False)):
+                self.app.watcher.video_on = video
+                self.run_for(1)
+                if test:
+                    self.app.key(ord("2"), self.now)
+                else:
+                    self.snap()
+                    self.run_for(0.5)
+                self.assertFalse(self.app.started)  # still whole when the sound starts
+                play.assert_called_once_with("right", 0.5, to_call=video)
+                play.reset_mock()
+                self.snap_at = None
+                self.run_for(7)
+                self.assertEqual(self.app.state, "live")
+
+    def test_call_sound_plays_only_to_the_call(self):
+        self.app.config["sound_volume"] = 0.5
+        with mock.patch.object(sound, "play") as play, mock.patch.object(sound, "refresh"), \
+                mock.patch.object(sound, "cable") as cable:
+            for sounds, found, plays in (({}, 7, 0), ({1: "right"}, None, 0), ({1: "right"}, 7, 1)):
+                self.app.sounds, cable.return_value = sounds, found
+                self.app.key(ord("5"), self.now)
+                self.assertEqual(play.call_count, plays)
+                self.assertTrue(self.app.message)
+            play.assert_called_once_with("right", 0.5, to_call=True, to_you=False)
+            self.assertEqual((self.app.state, self.presses), ("idle", []))
+
+    def test_key_text_fits_the_window(self):
+        self.app.args.background, self.app.automatic, self.app.room.saved = True, False, True
+        with mock.patch.object(cv2, "putText") as put, mock.patch.object(cv2, "imshow"):
+            self.app.show(None, self.now)
+        for text, at, font, scale in (call.args[1:5] for call in put.call_args_list):
+            self.assertLess(at[0] + cv2.getTextSize(text, font, scale, 1)[0][0], 640, text)
+
+    def test_snap_with_video_off_does_nothing(self):
+        self.snap()
+        self.assertIsNone(self.run_for(6))
+        self.assertEqual((self.app.state, self.presses), ("idle", []))
+
+    def test_turning_video_off_midway_cancels_leaving(self):
+        self.app.watcher.video_on = True
+        self.run_for(1)
+        self.snap()
+        self.run_for(1.5)
+        self.app.watcher.video_on = False
+        self.run_for(6)
+        self.assertEqual((self.app.state, self.presses), ("idle", []))
+
+    def test_tries_again_if_discord_misses_the_keys(self):
+        self.leaves, self.app.watcher.video_on = 2, True
+        self.run_for(1)
+        self.snap()
+        self.run_for(10)
+        self.assertEqual((self.app.state, len(self.presses)), ("idle", 2))
+
+    @mock.patch("winsound.MessageBeep")
+    def test_stays_gone_if_discord_ignores_the_keys(self, beep):
+        self.leaves, self.app.watcher.video_on = 99, True
+        self.run_for(1)
+        self.snap()
+        picture = self.run_for(14)
+        self.assertEqual((self.app.state, len(self.presses)), ("gone", 3))
+        self.assertIsNone(self.app.voice)  # you're still in the call, so you can talk again
+        beep.assert_called()
+        self.assertIs(picture, self.app.dust.room)
+
+    def test_practice_never_leaves_and_can_repeat(self):
+        self.app.key(ord("1"), self.now)
+        for _ in range(2):
+            self.run_for(1)
+            self.snap()
+            self.run_for(1)
+            self.assertEqual(self.app.state, "dust")
+            self.snap_at = None
+            self.run_for(7)
+            self.assertEqual(self.app.state, "live")
+        self.assertEqual(self.presses, [])
+        self.voice.assert_not_called()
+
+    def test_practice_on_during_a_real_call_recovers(self):
+        self.app.key(ord("1"), self.now)
+        self.app.watcher.video_on = True
+        self.run_for(1)
+        self.snap()
+        self.run_for(1)
+        self.snap_at = None
+        self.run_for(7)
+        self.assertEqual((self.app.state, len(self.presses)), ("live", 1))
+
+
+class Background(unittest.TestCase):
+    def watch(self, discord, results):
+        """Plays `discord` (open or not, one look at a time) and returns what happened."""
+        from importlib.machinery import SourceFileLoader
+        from importlib.util import module_from_spec, spec_from_loader
+        path = str(Path(__file__).parent / "background.pyw")
+        module = module_from_spec(spec_from_loader("background", SourceFileLoader("background", path)))
+        module.__loader__.exec_module(module)
+        looks, events = iter(discord), []
+
+        class Over(Exception):
+            pass
+
+        def running():
+            try:
+                return next(looks)
+            except StopIteration:
+                raise Over from None
+        with mock.patch.object(winbits, "discord_running", running), \
+                mock.patch.object(winbits, "starts_with_windows", lambda: True):
+            try:
+                module.watch(lambda: events.append("run") or results.pop(0), events.append)
+            except Over:
+                return events
+
+    def test_follows_discord(self):
+        self.assertEqual(self.watch([False, False, True, False, True], [0, 0]),
+                         [3, 3, "run", 3, "run"])
+
+    def test_turned_off_until_discord_restarts(self):
+        self.assertEqual(self.watch([True, True, True, False, True], [winbits.TURNED_OFF, 0]),
+                         ["run", 3, 3, "run"])
+
+    def test_waits_before_retrying_after_a_problem(self):
+        self.assertEqual(self.watch([True, True], [1, 0]), ["run", 20, "run"])
+
+    def test_one_copy_at_a_time(self):
+        first, second = winbits.Instance("MSeeYouTest"), winbits.Instance("MSeeYouTest")
+        self.assertEqual((first.first, second.first), (True, False))
+        self.assertFalse(first.asked_to_show())
+        second.ask_to_show()
+        self.assertTrue(first.asked_to_show())
+        self.assertFalse(first.asked_to_show())
+        first.close()
+        second.close()
+
+    def test_sign_in_entry(self):
+        with mock.patch.object(winbits, "_RUN_NAME", "MSeeYou test"):
+            self.assertFalse(winbits.starts_with_windows())
+            winbits.start_with_windows(True)
+            self.assertTrue(winbits.starts_with_windows())
+            winbits.start_with_windows(False)
+            self.assertFalse(winbits.starts_with_windows())
+
+
+class Windows(unittest.TestCase):
+    def test_hotkey_codes(self):
+        self.assertEqual(winbits.parse_hotkey("ctrl+shift+alt+l"), [0xA2, 0xA0, 0xA4, 0x4C])
+        with self.assertRaises(ValueError):
+            winbits.parse_hotkey("ctrl+banana")
+
+    def test_virtual_camera_size_file(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, APPDATA=folder):
+            winbits.fix_vcam_formats(1280, 720, 30)
+            winbits.fix_vcam_formats(640, 480, 30)  # must not replace what's there
+            self.assertEqual((Path(folder) / "obs-virtualcam.txt").read_text(), "1280x720x333333")
+
+    def test_virtual_camera_is_listed(self):
+        self.assertIn(winbits.VCAM_NAME, winbits.list_cameras())
+
+    def test_notices_who_is_watching(self):
+        import pyvirtualcam
+        try:
+            pyvirtualcam.Camera(1280, 720, FPS).close()
+        except RuntimeError:
+            self.skipTest("the virtual camera is missing or in use. Close MSeeYou and OBS first")
+        index = winbits.list_cameras().index(winbits.VCAM_NAME)
+        viewer = ("import cv2,os,sys,time\n"
+                  f"c=cv2.VideoCapture({index},cv2.CAP_DSHOW)\n"
+                  "end=time.time()+2\n"
+                  "while time.time()<end: c.read()\n"
+                  "print(os.getpid(),flush=True); sys.stdin.readline(); c.release()\n"
+                  "print('released',flush=True); sys.stdin.readline()")
+        with pyvirtualcam.Camera(1280, 720, FPS, fmt=pyvirtualcam.PixelFormat.BGR) as camera:
+            camera.send(np.zeros((720, 1280, 3), np.uint8))
+            self.assertEqual(winbits.vcam_readers(), 0)
+            child = subprocess.Popen([sys.executable, "-c", viewer], text=True,
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            try:
+                pid = int(child.stdout.readline())
+                self.assertEqual(winbits.vcam_readers(), 1)
+                self.assertTrue(winbits.is_watching_vcam(pid))
+                # Someone is watching, but it isn't Discord, so a snap must not leave the call
+                self.assertFalse(winbits.DiscordWatcher().check())
+                with mock.patch.object(winbits, "discord_pids", lambda: [pid]):
+                    self.assertTrue(winbits.DiscordWatcher().check())
+                child.stdin.write("\n"); child.stdin.flush()
+                self.assertEqual(child.stdout.readline().strip(), "released")
+                time.sleep(0.2)
+                self.assertEqual(winbits.vcam_readers(), 0)
+                self.assertFalse(winbits.is_watching_vcam(pid))
+            finally:
+                child.communicate("\n")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

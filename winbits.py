@@ -1,0 +1,332 @@
+"""Windows-only plumbing: camera names, the leave-call hotkey, and "is Discord watching?"."""
+import ctypes
+import os
+import sys
+import threading
+import time
+import uuid
+import winreg
+from ctypes import wintypes as wt
+
+VCAM_NAME = "OBS Virtual Camera"
+VCAM_SECTION = "OBSVirtualCamVideo"  # shared memory the virtual camera's frames travel through
+
+k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+u32 = ctypes.WinDLL("user32", use_last_error=True)
+ntdll = ctypes.WinDLL("ntdll")
+kernelbase = ctypes.WinDLL("kernelbase")
+ole32 = ctypes.WinDLL("ole32")
+oleaut32 = ctypes.WinDLL("oleaut32")
+
+
+# ---------------------------------------------------------------- camera list
+
+def _guid(text):
+    return (ctypes.c_ubyte * 16).from_buffer_copy(uuid.UUID(text).bytes_le)
+
+
+def _call(obj, slot, *args, types=()):
+    """Call method number `slot` of a COM object."""
+    vtable = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+    proto = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *types)
+    return proto(vtable[slot])(obj, *args)
+
+
+def _release(obj):
+    if obj:
+        _call(obj, 2)
+
+
+class _VARIANT(ctypes.Structure):
+    _fields_ = [("vt", ctypes.c_ushort), ("r", ctypes.c_ushort * 3),
+                ("ptr", ctypes.c_void_p), ("pad", ctypes.c_void_p)]
+
+
+def list_cameras():
+    """DirectShow camera names, in the same order OpenCV's CAP_DSHOW numbers them."""
+    ole32.CoInitializeEx(None, 0)
+    names = []
+    dev_enum, monikers = ctypes.c_void_p(), ctypes.c_void_p()
+    pp = ctypes.POINTER(ctypes.c_void_p)
+    hr = ole32.CoCreateInstance(
+        _guid("62BE5D10-60EB-11d0-BD3B-00A0C911CE86"), None, 1,
+        _guid("29840822-5B84-11D0-BD3B-00A0C911CE86"), ctypes.byref(dev_enum))
+    if hr != 0:
+        raise OSError(f"Could not list cameras (0x{hr & 0xFFFFFFFF:08X})")
+    try:
+        # ICreateDevEnum::CreateClassEnumerator; returns S_FALSE when there are no cameras
+        hr = _call(dev_enum, 3, _guid("860BB310-5D01-11d0-BD3B-00A0C911CE86"),
+                   ctypes.byref(monikers), 0, types=(ctypes.c_void_p, pp, wt.DWORD))
+        if hr != 0:
+            return names
+        while True:
+            moniker = ctypes.c_void_p()
+            if _call(monikers, 3, 1, ctypes.byref(moniker), None,
+                     types=(wt.ULONG, pp, ctypes.c_void_p)) != 0:
+                break
+            bag, name = ctypes.c_void_p(), ""
+            # IMoniker::BindToStorage -> IPropertyBag::Read("FriendlyName")
+            if _call(moniker, 9, None, None, _guid("55272A00-42CB-11CE-8135-00AA004BB851"),
+                     ctypes.byref(bag),
+                     types=(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, pp)) == 0:
+                var = _VARIANT()
+                if _call(bag, 3, "FriendlyName", ctypes.byref(var), None,
+                         types=(wt.LPCWSTR, ctypes.POINTER(_VARIANT), ctypes.c_void_p)) == 0:
+                    name = ctypes.wstring_at(var.ptr)
+                    oleaut32.VariantClear(ctypes.byref(var))
+                _release(bag)
+            names.append(name)
+            _release(moniker)
+    finally:
+        _release(monikers)
+        _release(dev_enum)
+    return names
+
+
+# --------------------------------------------------------------------- hotkey
+
+class _KEYBDINPUT(ctypes.Structure):
+    _fields_ = [("wVk", wt.WORD), ("wScan", wt.WORD), ("dwFlags", wt.DWORD),
+                ("time", wt.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class _INPUT(ctypes.Structure):
+    class _U(ctypes.Union):
+        _fields_ = [("ki", _KEYBDINPUT), ("pad", ctypes.c_ubyte * 32)]
+    _anonymous_ = ("u",)
+    _fields_ = [("type", wt.DWORD), ("u", _U)]
+
+
+_KEYS = {"ctrl": 0xA2, "shift": 0xA0, "alt": 0xA4, "win": 0x5B}
+_KEYS.update({f"f{n}": 0x6F + n for n in range(1, 25)})
+
+
+def parse_hotkey(text):
+    """'ctrl+shift+alt+l' -> virtual-key codes. These don't depend on the typing language."""
+    codes = []
+    for part in text.lower().replace(" ", "").split("+"):
+        if part in _KEYS:
+            codes.append(_KEYS[part])
+        elif len(part) == 1 and part.isascii() and part.isalnum():
+            codes.append(ord(part.upper()))
+        else:
+            raise ValueError(f"Unknown key '{part}' in hotkey '{text}'")
+    return codes
+
+
+def press_hotkey(text):
+    codes = parse_hotkey(text)
+
+    def send(vk, up):
+        item = _INPUT(type=1)
+        item.ki = _KEYBDINPUT(vk, u32.MapVirtualKeyW(vk, 0), 2 if up else 0, 0, 0)
+        if u32.SendInput(1, ctypes.byref(item), ctypes.sizeof(_INPUT)) != 1:
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    pressed = []
+    try:
+        for vk in codes:
+            send(vk, False)
+            pressed.append(vk)
+            time.sleep(0.02)
+        time.sleep(0.15)  # long enough for programs that only look now and then
+    finally:
+        for vk in reversed(pressed):  # never leave Ctrl or Alt stuck down
+            send(vk, True)
+            time.sleep(0.01)
+
+
+# ------------------------------------------------------- is Discord watching?
+
+class _PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [("dwSize", wt.DWORD), ("cntUsage", wt.DWORD), ("pid", wt.DWORD),
+                ("heap", ctypes.c_size_t), ("module", wt.DWORD), ("threads", wt.DWORD),
+                ("parent", wt.DWORD), ("pri", wt.LONG), ("flags", wt.DWORD),
+                ("exe", wt.WCHAR * 260)]
+
+
+k32.OpenFileMappingW.restype = wt.HANDLE
+k32.OpenFileMappingW.argtypes = [wt.DWORD, wt.BOOL, wt.LPCWSTR]
+k32.CreateToolhelp32Snapshot.restype = wt.HANDLE
+k32.CreateToolhelp32Snapshot.argtypes = [wt.DWORD, wt.DWORD]
+k32.Process32FirstW.argtypes = k32.Process32NextW.argtypes = [
+    wt.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+k32.OpenProcess.restype = wt.HANDLE
+k32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+k32.CloseHandle.argtypes = [wt.HANDLE]
+ntdll.NtQueryObject.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.ULONG,
+                                ctypes.c_void_p]
+ntdll.NtQueryInformationProcess.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.ULONG,
+                                            ctypes.c_void_p]
+k32.GetCurrentProcess.restype = wt.HANDLE
+k32.DuplicateHandle.argtypes = [wt.HANDLE, wt.HANDLE, wt.HANDLE, ctypes.POINTER(wt.HANDLE),
+                                wt.DWORD, wt.BOOL, wt.DWORD]
+kernelbase.CompareObjectHandles.argtypes = [wt.HANDLE, wt.HANDLE]
+
+
+def fix_vcam_formats(width, height, fps):
+    """Make the virtual camera usable in Discord even when nothing is feeding it.
+
+    On its own it takes its picture size from a file that OBS writes the first time OBS's virtual
+    camera is started. Without that file it claims to have no formats, and Discord gives up on it.
+    """
+    path = os.path.join(os.environ["APPDATA"], "obs-virtualcam.txt")
+    if not os.path.exists(path):
+        with open(path, "w", encoding="ascii") as file:
+            file.write(f"{width}x{height}x{10_000_000 // fps}")
+
+
+def vcam_readers():
+    """How many programs are pulling frames from the virtual camera right now.
+
+    Each one holds a handle to the shared memory while it plays the camera and closes it when
+    it stops. Two handles are always ours: the one that sends frames and the one opened here.
+    """
+    handle = k32.OpenFileMappingW(0x0004, False, VCAM_SECTION)
+    if not handle:
+        return 0
+    try:
+        info = (wt.ULONG * 14)()
+        if ntdll.NtQueryObject(handle, 0, info, ctypes.sizeof(info), None) != 0:
+            return 0
+        return max(0, info[2] - 2)
+    finally:
+        k32.CloseHandle(handle)
+
+
+def _discord_processes():
+    """(name, process ID) of everything that belongs to Discord."""
+    snap = k32.CreateToolhelp32Snapshot(2, 0)
+    entry, found = _PROCESSENTRY32W(dwSize=ctypes.sizeof(_PROCESSENTRY32W)), []
+    more = k32.Process32FirstW(snap, ctypes.byref(entry))
+    while more:
+        if entry.exe.lower().startswith("discord"):
+            found.append((entry.exe.lower(), entry.pid))
+        more = k32.Process32NextW(snap, ctypes.byref(entry))
+    k32.CloseHandle(snap)
+    return found
+
+
+def discord_pids():
+    return [pid for _, pid in _discord_processes()]
+
+
+def discord_running():
+    """Whether Discord itself is open, also in the tray. Its helper services don't count."""
+    return any(name in ("discord.exe", "discordptb.exe", "discordcanary.exe")
+               for name, _ in _discord_processes())
+
+
+class _HANDLEENTRY(ctypes.Structure):
+    _fields_ = [("value", ctypes.c_size_t), ("handles", ctypes.c_size_t),
+                ("pointers", ctypes.c_size_t), ("access", wt.ULONG), ("kind", wt.ULONG),
+                ("attributes", wt.ULONG), ("reserved", wt.ULONG)]
+
+
+def _open_handles(process):
+    """Everything a process has open, or [] if Windows won't say."""
+    size, needed = 1 << 18, wt.ULONG()
+    while size < 1 << 25:
+        buffer = ctypes.create_string_buffer(size)
+        status = ntdll.NtQueryInformationProcess(process, 51, buffer, size, ctypes.byref(needed))
+        if status == 0:
+            count = ctypes.c_size_t.from_buffer(buffer).value
+            return (_HANDLEENTRY * count).from_buffer(buffer, 2 * ctypes.sizeof(ctypes.c_size_t))
+        if status & 0xFFFFFFFF != 0xC0000004:  # anything but "the buffer is too small"
+            break
+        size *= 4
+    return []
+
+
+def is_watching_vcam(pid):
+    """Whether this very program is pulling frames from the virtual camera."""
+    ours = k32.OpenFileMappingW(0x0004, False, VCAM_SECTION)
+    if not ours:
+        return False
+    me, process = k32.GetCurrentProcess(), k32.OpenProcess(0x0440, False, pid)
+    try:
+        kind = next((h.kind for h in _open_handles(me) if h.value == ours), None)
+        for item in _open_handles(process) if process else []:
+            if item.kind != kind:
+                continue
+            copy = wt.HANDLE()
+            if k32.DuplicateHandle(process, item.value, me, ctypes.byref(copy), 0x0004, False, 0):
+                same = kernelbase.CompareObjectHandles(ours, copy)
+                k32.CloseHandle(copy)
+                if same:
+                    return True
+        return False
+    finally:
+        k32.CloseHandle(ours)
+        if process:
+            k32.CloseHandle(process)
+
+
+class DiscordWatcher(threading.Thread):
+    """Keeps `video_on` true only while Discord is actually showing the virtual camera."""
+
+    def __init__(self, interval=0.4):
+        super().__init__(daemon=True)
+        self.interval, self.video_on = interval, False
+
+    def check(self):
+        return vcam_readers() > 0 and any(is_watching_vcam(pid) for pid in discord_pids())
+
+    def run(self):
+        while True:
+            try:
+                self.video_on = self.check()
+            except OSError:
+                self.video_on = False  # can't tell, so never leave a call by mistake
+            time.sleep(self.interval)
+
+
+# ------------------------------------------------- running in the background
+
+PYTHONW = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+TURNED_OFF, ALREADY_OPEN = 3, 4  # exit codes that background.pyw understands
+_RUN, _RUN_NAME = r"Software\Microsoft\Windows\CurrentVersion\Run", "MSeeYou"
+
+k32.CreateEventW.restype = wt.HANDLE
+k32.CreateEventW.argtypes = [ctypes.c_void_p, wt.BOOL, wt.BOOL, wt.LPCWSTR]
+k32.SetEvent.argtypes = [wt.HANDLE]
+k32.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
+
+
+class Instance:
+    """Makes sure only one copy runs. A second copy can ask the first to show its window."""
+
+    def __init__(self, name):
+        ctypes.set_last_error(0)
+        self.signal = k32.CreateEventW(None, False, False, "Local\\" + name)
+        self.first = ctypes.get_last_error() != 183  # 183: it already existed
+
+    def ask_to_show(self):
+        k32.SetEvent(self.signal)
+
+    def asked_to_show(self):
+        return k32.WaitForSingleObject(self.signal, 0) == 0
+
+    def close(self):
+        k32.CloseHandle(self.signal)
+
+
+def starts_with_windows():
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN) as key:
+            return bool(winreg.QueryValueEx(key, _RUN_NAME)[0])
+    except OSError:
+        return False
+
+
+def start_with_windows(on):
+    """Add or remove the sign-in entry, which Task Manager also lists under Startup apps."""
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "background.pyw")
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN, 0, winreg.KEY_SET_VALUE) as key:
+        if on:
+            winreg.SetValueEx(key, _RUN_NAME, 0, winreg.REG_SZ, f'"{PYTHONW}" "{script}"')
+        else:
+            try:
+                winreg.DeleteValue(key, _RUN_NAME)
+            except FileNotFoundError:
+                pass

@@ -1,0 +1,18 @@
+# The keys MSeeYou presses to leave the call. They must match the keybind in Discord:
+# User Settings > Keybinds > Disconnect from Voice Channel
+leave_hotkey = "ctrl+shift+alt+l"
+
+# Part of your webcam's name, such as "Logitech". Leave it empty to use the first one
+camera = ""
+
+# Only count a snap if it's heard as well as seen. This prevents leaving by accident.
+# Set to false if your microphone doesn't pick up your snaps.
+microphone = true
+
+pause_seconds = 1.2   # the wait between the snap and the first dust
+dust_seconds = 3.2    # how long you take to crumble
+empty_seconds = 0.8   # how long the empty room is shown before leaving
+
+sound = true          # play the snap and the dust. The call hears them too, through VB-CABLE
+sound_volume = 0.5    # 0 to 1
+voice_dust = true     # break up your voice as you crumble, by turning down the microphone

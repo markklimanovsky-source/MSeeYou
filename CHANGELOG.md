@@ -1,0 +1,31 @@
+# Changes
+
+Add new changes under "Unreleased". Everything up to 0.1.0 was made on 22 December 2026, before the
+project had a repository.
+
+## Unreleased
+
+## 0.1.0
+
+### The snap
+- Snap on a Discord video call to turn to dust and leave the call.
+- Recognises a snap by the middle finger whipping into the palm plus the click. The first version had
+  to see the fingers touch, and missed many snaps.
+- Presses the leave keys up to three times, and warns with a sound if you're still in the call.
+- Space cancels it. Practice mode and a test key never leave the call.
+
+### Picture
+- Uses a saved photo of the empty room. Fixed a smudge caused by updating that photo while in use.
+- Adjusts the photo to the current light, and warns when the camera has moved.
+- Fixed Discord rejecting the OBS camera when it listed no picture sizes.
+
+### Sound
+- A snap, then a 1.2 second pause, then one soft whoosh. The whoosh replaced a crackling, windy sound.
+- Your own snap.mp3, snap.wav or snap.m4a replaces the built-in snap.
+- Your voice breaks up as you crumble.
+- With VB-CABLE, the call hears the sounds too. Key 5 tests that.
+
+### Running it
+- Can start and close with Discord, without a window.
+- Renamed from Snap Cam to MSeeYou, to make room for more characters.
+- Works with any webcam, sets itself up from MSeeYou.bat, and says so if OBS is missing.
