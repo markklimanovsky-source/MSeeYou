@@ -18,7 +18,7 @@ Made for Windows 10 and 11. A fan project, not connected to or endorsed by Marve
 | VB-CABLE | Optional | [vb-audio.com/Cable](https://vb-audio.com/Cable/) | Lets the others hear the snap and the whoosh |
 
 Without VB-CABLE, the others still see you turn to dust and hear your voice break up. Only you hear the
-snap and the whoosh. It's the fiddliest part, so try everything else first.
+snap and the whoosh. It's the fiddliest part, so it's the [last step](#4-optional-let-the-others-hear-the-sounds).
 
 ## Set up once
 
@@ -39,14 +39,6 @@ Open User Settings (the gear beside your name).
 
 Without the keybind, you turn to dust but stay in the call.
 
-Only with VB-CABLE, after [setting it up](#letting-the-call-hear-it):
-
-| Where | Setting | Set it to |
-|---|---|---|
-| Voice & Video | Input Device | **CABLE Output** |
-| Voice & Video | Noise Suppression | Off, if the others can't hear the sounds |
-| Voice & Video | Echo Cancellation | Off, only if that wasn't enough |
-
 Discord sometimes moves or renames settings, so the names may differ a little.
 
 ### 3. Set up MSeeYou
@@ -58,6 +50,30 @@ Click its window first, so that it gets your key presses.
 2. Press **1** for practice mode and snap a few times. Press **1** again to stop.
 3. Press **4** so that "start with Discord" says ON.
 4. Join an empty voice channel, turn your video on and snap. You should turn to dust and leave.
+
+### 4. Optional: let the others hear the sounds
+
+Skip this if you don't mind being the only one who hears the snap and the whoosh.
+
+Without VB-CABLE, only you hear the snap and the dust. With it, Windows passes your microphone into
+the cable, MSeeYou adds its sounds, and Discord listens to the other end. Your voice doesn't go
+through MSeeYou, so the call still hears you when MSeeYou is closed.
+
+1. Download [VB-CABLE](https://vb-audio.com/Cable/), extract it, run `VBCABLE_Setup_x64.exe` as
+   administrator, then restart the PC.
+2. In Windows' Sound settings, check that your output and input are still your speakers and your own
+   microphone. Neither may be the cable.
+3. Press Win+R and run `mmsys.cpl`. Under Recording, open your microphone's Properties. On the Listen
+   tab, tick "Listen to this device" and choose "CABLE Input" for playback.
+4. In Discord's Voice & Video settings, choose "CABLE Output" as the input device.
+5. Start Discord's mic test and speak. You should hear yourself, even with MSeeYou off.
+6. With the mic test still on, stay quiet and press 5 in MSeeYou's window. That plays the sounds only
+   into the call, so if you hear them, so will the others. If you don't, turn off Noise Suppression in
+   Discord. If that isn't enough, try Echo Cancellation too, but without headphones the others may
+   then hear themselves.
+
+To undo it, choose your own microphone in Discord again and untick "Listen to this device". The same
+setup program removes the cable.
 
 ## Use it
 
@@ -97,7 +113,7 @@ front, because Windows doesn't let MSeeYou press keys there.
 | You turn to dust but stay in the call | Check the Disconnect from Voice Channel keybind in Discord |
 | A smudge stays behind | Press **3** to save the background again |
 | Snaps are missed | See the next section |
-| The others can't hear the sounds | They need VB-CABLE. If you have it, press **5** during Discord's mic test |
+| The others can't hear the sounds | You need VB-CABLE, which is [step 4](#4-optional-let-the-others-hear-the-sounds). If you have it, press **5** during Discord's mic test |
 
 ## Getting snaps to register
 
@@ -113,28 +129,6 @@ front, because Windows doesn't let MSeeYou press keys there.
 - Your voice breaks up and dies away in the call. Windows has one level per microphone, so this
   turns it down for every program for a few seconds, then puts it back. If MSeeYou is cut off in
   the middle, the level is put back the next time it starts.
-
-### Letting the call hear it
-
-Without VB-CABLE, only you hear the snap and the dust. With it, Windows passes your microphone into
-the cable, MSeeYou adds its sounds, and Discord listens to the other end. Your voice doesn't go
-through MSeeYou, so the call still hears you when MSeeYou is closed.
-
-1. Download [VB-CABLE](https://vb-audio.com/Cable/), extract it, run `VBCABLE_Setup_x64.exe` as
-   administrator, then restart the PC.
-2. In Windows' Sound settings, check that your output and input are still your speakers and your own
-   microphone. Neither may be the cable.
-3. Press Win+R and run `mmsys.cpl`. Under Recording, open your microphone's Properties. On the Listen
-   tab, tick "Listen to this device" and choose "CABLE Input" for playback.
-4. In Discord's Voice & Video settings, choose "CABLE Output" as the input device.
-5. Start Discord's mic test and speak. You should hear yourself, even with MSeeYou off.
-6. With the mic test still on, stay quiet and press 5 in MSeeYou's window. That plays the sounds only
-   into the call, so if you hear them, so will the others. If you don't, turn off Noise Suppression in
-   Discord. If that isn't enough, try Echo Cancellation too, but without headphones the others may
-   then hear themselves.
-
-To undo it, choose your own microphone in Discord again and untick "Listen to this device". The same
-setup program removes the cable.
 
 ## Settings
 
