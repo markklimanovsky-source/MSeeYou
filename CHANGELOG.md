@@ -14,8 +14,8 @@ project had a repository.
   picture and snap out of it.
 - New character: **Invisible Woman**. Hold both palms up to the camera, and you turn to glass.
 - Open hands beside your body now disappear with you. They were often left out.
-- Effects are smoother while the window is hidden, because Windows no longer slows MSeeYou down while your
-  webcam is on.
+- While your webcam is on, MSeeYou asks Windows not to slow it down, which can happen to programs whose
+  window is hidden.
 - The characters have their own page. The main page shows the one you chose.
 - Thor's beam shoots up in a quarter of a second, right when its sound stops being loud.
 
