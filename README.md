@@ -8,6 +8,7 @@ Make a character's gesture, disappear the way they would, and leave the call:
 |---|---|---|
 | **Thanos** | Snap your fingers | You turn to dust |
 | **Loki** | Hold up an open hand, then turn it around | Green light passes through you. You were only an illusion |
+| **Thor** | Hold up an open hand, then make a fist, as if you catch your hammer | The Bifrost slams down and takes you |
 
 One character is active at a time. Choose it in MSeeYou's window.
 
@@ -87,27 +88,30 @@ setup program removes the cable.
 With **Start with Discord** on, there's nothing to open. MSeeYou starts and stops with Discord and
 never shows a window by itself. Turn your video on, make the gesture, and you're gone.
 
-To see its window, press **Ctrl+Shift+Alt+M** or open MSeeYou from the Start menu. Closing the window
-hides it again. The keys only work while MSeeYou is running, so while Discord is open.
+To see its window, press **Ctrl+Shift+Alt+M** or open MSeeYou from the Start menu. **Hide** in Settings,
+or Esc, hides it again. The red X quits MSeeYou, and with **Start with Discord** on it opens again the
+next time you start Discord. The keys only work while MSeeYou is running.
 
 Your webcam and microphone stay off until Discord shows your video, and gestures only count during
 that time. To have a call without them, pick your normal webcam in Discord.
 
 | In the window | What it does |
 |---|---|
-| Thanos, Loki | Switch character. Your choice is remembered |
+| Thanos, Loki, Thor | Switch character. Your choice is remembered |
 | Practice | Uses the webcam without Discord, so you can play with it. If Discord video is on, the gesture still leaves the call |
 | Try the effect | Plays it without the gesture. Never leaves the call, but the call can see and hear it |
 | Stop, or Space | Stops the effect and brings you back. If you were leaving, you stay in the call |
 
 | In Settings | What it does |
 |---|---|
+| Enabled | When it's off, gestures do nothing and Discord just gets your webcam. It stays off until you turn it on again |
 | Empty background | Saves it again |
-| Start with Discord | Runs hidden while Discord is open. When it's off, closing the window quits MSeeYou |
+| Start with Discord | Opens by itself, without a window, whenever Discord is open |
 | Key to show MSeeYou | Click it and press the keys you want: an F-key, or a letter or number with at least two of Ctrl, Shift and Alt. Backspace removes it, and Esc cancels |
 | In the Start menu | Adds MSeeYou there, or takes it out |
 | Sound in the call | Plays the sounds only into the call, to test VB-CABLE with Discord's mic test |
-| Quit MSeeYou | Really closes it. With Start with Discord on, it stays off until you restart Discord |
+| Hide this window | MSeeYou keeps running until Discord closes. Esc does the same |
+| Quit MSeeYou | Closes it, like the red X. With Start with Discord on, it opens again the next time you start Discord |
 
 Don't run OBS's own virtual camera at the same time. Only one program can use it.
 
@@ -137,6 +141,12 @@ front, because Windows doesn't let MSeeYou press keys there.
 - Then turn it around quickly, so that the back faces the camera. Keep your fingers open.
 - Waving, or turning your hand slowly, doesn't count.
 
+**Thor**
+
+- Hold your open hand up in the same way, for half a second.
+- Then close it into a fist and keep it closed for a moment. Keep your hand in the same place.
+- Waving with your fingers, or just raising a fist, doesn't count.
+
 **Thanos**
 
 - Keep your hand in view and snap so that it can be heard. The click has to match the movement.
@@ -147,16 +157,17 @@ front, because Windows doesn't let MSeeYou press keys there.
 
 - The character's sound starts the moment your gesture is recognised. Thanos' dust follows after
   `pause_seconds`.
-- To use your own sound, save it in `C:\Users\<you>\.mseeyou` as `snap.mp3` for Thanos or `loki.mp3`
-  for Loki. WAV and M4A work too. The first 6 seconds are used. Restart Discord afterwards.
+- To use your own sound, save it in `C:\Users\<you>\.mseeyou` as `snap.mp3` for Thanos, `loki.mp3`
+  for Loki or `thor.mp3` for Thor. WAV and M4A work too. The first 6 seconds are used. Then quit MSeeYou and
+  open it again.
 - Your voice breaks up and dies away in the call. Windows has one level per microphone, so this
   turns it down for every program for a few seconds, then puts it back. If MSeeYou is cut off in
   the middle, the level is put back the next time it starts.
 
 ## Settings
 
-Edit `C:\Users\<you>\.mseeyou\config.toml` for the hotkey, camera, timing, sounds, and whether a snap must also be heard. Restart
-Discord afterwards.
+Edit `C:\Users\<you>\.mseeyou\config.toml` for the hotkey, camera, timing, sounds, and whether a snap must also be heard. Then quit
+MSeeYou and open it again.
 
 ## Privacy
 
@@ -169,7 +180,7 @@ log are kept in `C:\Users\<you>\.mseeyou`.
 - `app.py`: the app
 - `background.py`: waits for Discord, then runs the app without a window
 - `characters.py`: the characters. Add new ones here
-- `snap.py`, `flip.py`: recognise a snap by sight and sound, and a hand turning around by sight
+- `snap.py`, `hands.py`: recognise a snap by sight and sound, and an open hand that turns around or closes
 - `effect.py`: the background, and the ways to disappear
 - `sound.py`, `voice.py`: the sounds, and your voice breaking up
 - `sounds`: sounds from other people, with [credits](sounds/CREDITS.md)

@@ -126,6 +126,45 @@ class Vanishing:
         self.height, self.width = room.shape[:2]
         self.rng = np.random.default_rng(seed)
         self.clock = 0.0
+        self.sparks = np.zeros((0, 10), np.float32)  # x y vx vy age life blue green red brightness
+
+    def _add_sparks(self, x, y, vx, vy, life, colour, brightness):
+        new = np.zeros((len(x), 10), np.float32)
+        for i, column in enumerate((x, y, vx, vy)):
+            new[:, i] = column
+        new[:, 5], new[:, 6:9], new[:, 9] = life, colour, brightness
+        self.sparks = np.concatenate([self.sparks, new])
+
+    def _move_sparks(self, dt, jitter, gravity=0.0):
+        s = self.sparks
+        s[:, 4] += dt
+        s = s[(s[:, 4] < s[:, 5]) & (s[:, 0] > 4) & (s[:, 0] < self.width - 5) & (s[:, 1] > 4)
+              & (s[:, 1] < self.height - 5)]
+        s[:, 0:2] += s[:, 2:4] * dt
+        s[:, 2] += self.rng.normal(0, jitter, len(s)) * dt
+        s[:, 3] += gravity * dt
+        self.sparks = s[(s[:, 0] > 4) & (s[:, 0] < self.width - 5) & (s[:, 1] > 4)
+                        & (s[:, 1] < self.height - 5)]
+
+    def _glow(self, picture, layer):
+        """Add light and the sparks, with a soft bloom around them. `layer` is a quarter as large."""
+        s = self.sparks
+        if len(s):
+            fade = (s[:, 9] * (1 - smoothstep(s[:, 4] / s[:, 5])))[:, None]
+            shade = s[:, 6:9] * fade
+            np.add.at(layer, (s[:, 1].astype(int) // 4, s[:, 0].astype(int) // 4), 0.8 * shade)
+        bloom = cv2.GaussianBlur(layer, (0, 0), 6) * 0.8 + cv2.GaussianBlur(layer, (0, 0), 1) * 0.8
+        bloom = cv2.resize(np.clip(bloom, 0, 255).astype(np.uint8), (self.width, self.height),
+                           interpolation=cv2.INTER_LINEAR)
+        cv2.add(picture, bloom, picture)
+        if len(s):  # a bright point in the middle of each spark
+            size = np.where(s[:, 9] > 0.75, 2, 1)
+            for oy in range(2):
+                for ox in range(2):
+                    on = size > max(ox, oy)
+                    at = s[on, 1].astype(int) + oy, s[on, 0].astype(int) + ox
+                    lit = picture[at] + 0.6 * shade[on] + 110 * fade[on]
+                    picture[at] = np.minimum(255, lit).astype(np.uint8)
 
     def _noise(self, *cells):
         total = np.zeros((self.height, self.width), np.float32)
@@ -320,7 +359,6 @@ class Illusion(Vanishing):
         self.order = self._evenly(up[:, None] + 0.17 * self._noise(6, 14, 34), solid)
         self.order8 = np.round(self.order * 255).astype(np.uint8)
         self.rows, self.columns = np.mgrid[:self.height, :self.width].astype(np.float32)
-        self.sparks = np.zeros((0, 8), np.float32)  # x y vx vy age life gold brightness
 
     @property
     def finished(self):
@@ -336,9 +374,9 @@ class Illusion(Vanishing):
             self._spawn(person, now, dt)
         else:
             picture = self.room.copy()
-        self._rise(dt)
+        self._move_sparks(dt, jitter=260)
         if now < 1 or len(self.sparks):
-            self._glow(picture, light)
+            self._glow(picture, light[..., None] * (self.GREEN * 0.85 + self.GOLD * 0.15))
         return picture
 
     def _shimmer(self, frame, person, now, light):
@@ -387,40 +425,143 @@ class Illusion(Vanishing):
         if not n:
             return
         pick, rng = self.rng.integers(0, len(xs), n), self.rng
-        new = np.zeros((n, 8), np.float32)
-        new[:, 0], new[:, 1] = xs[pick] * 4, ys[pick] * 4
-        new[:, 2], new[:, 3] = rng.normal(0, 45, n) + 25 * self.side, -rng.uniform(30, 190, n)
-        new[:, 5] = rng.uniform(0.25, 0.85, n)
-        new[:, 6], new[:, 7] = rng.random(n) < 0.35, rng.uniform(0.4, 1.0, n)
-        self.sparks = np.concatenate([self.sparks, new])
+        vx, vy = rng.normal(0, 45, n) + 25 * self.side, -rng.uniform(30, 190, n)
+        life, gold = rng.uniform(0.25, 0.85, n), rng.random(n)[:, None] < 0.35
+        self._add_sparks(xs[pick] * 4, ys[pick] * 4, vx, vy, life,
+                         np.where(gold, self.GOLD, self.GREEN), rng.uniform(0.4, 1.0, n))
 
-    def _rise(self, dt):
-        s = self.sparks
-        s[:, 4] += dt
-        s = s[(s[:, 4] < s[:, 5]) & (s[:, 0] > 4) & (s[:, 0] < self.width - 5) & (s[:, 1] > 4)
-              & (s[:, 1] < self.height - 5)]
-        s[:, 0:2] += s[:, 2:4] * dt
-        s[:, 2] += self.rng.normal(0, 260, len(s)) * dt
-        self.sparks = s[(s[:, 0] > 4) & (s[:, 0] < self.width - 5) & (s[:, 1] > 4)]
 
-    def _glow(self, picture, light):
-        """Add the light and the sparks, with a soft bloom around them."""
-        colour = self.GREEN * 0.85 + self.GOLD * 0.15
-        layer = light[..., None] * colour
-        s = self.sparks
-        if len(s):
-            fade = (s[:, 7] * (1 - smoothstep(s[:, 4] / s[:, 5])))[:, None]
-            shade = (self.GREEN + (self.GOLD - self.GREEN) * s[:, 6:7]) * fade
-            np.add.at(layer, (s[:, 1].astype(int) // 4, s[:, 0].astype(int) // 4), 0.8 * shade)
-        bloom = cv2.GaussianBlur(layer, (0, 0), 6) * 0.8 + cv2.GaussianBlur(layer, (0, 0), 1) * 0.8
-        bloom = cv2.resize(np.clip(bloom, 0, 255).astype(np.uint8), (self.width, self.height),
-                           interpolation=cv2.INTER_LINEAR)
-        cv2.add(picture, bloom, picture)
-        if len(s):  # a bright point in the middle of each spark
-            size = np.where(s[:, 7] > 0.75, 2, 1)
-            for oy in range(2):
-                for ox in range(2):
-                    on = size > max(ox, oy)
-                    at = s[on, 1].astype(int) + oy, s[on, 0].astype(int) + ox
-                    lit = picture[at] + 0.6 * shade[on] + 110 * fade[on]
-                    picture[at] = np.minimum(255, lit).astype(np.uint8)
+class Bifrost(Vanishing):
+    """The rainbow bridge slams down on you, pulls you up into the light, and is gone."""
+
+    SLAM, LIFT, GONE = 0.06, 0.36, 0.66  # when the beam lands, you rise, and only light is left
+
+    def __init__(self, room, person, side, seconds=2.4, seed=None):
+        super().__init__(room, person, side, seconds, seed)
+        _, x0, x1, _, _ = self._extent(person)
+        self.middle = (x0 + x1) / 2
+        self.reach = float(np.clip(0.42 * (x1 - x0), 130, 330))  # half as wide as the beam gets
+        self.x = np.arange(0, self.width, 2, dtype=np.float32) - self.middle
+        self.y = np.arange(0, self.height, 8, dtype=np.float32)
+        self.streaks = self._make_streaks(tall=len(self.y) * 4)
+
+    def _make_streaks(self, tall):
+        """Rainbow light, in fine upright threads. It repeats downwards, so that it can keep moving."""
+        wide = len(self.x)
+        across = self.x / self.reach
+        threads = cv2.GaussianBlur(self.rng.random((1, wide), dtype=np.float32), (0, 0), 1.6)[0]
+        threads = np.clip((threads - threads.mean()) / threads.std() * 0.42 + 0.68, 0.32, 1.7)
+        drift = cv2.GaussianBlur(self.rng.random((1, wide), dtype=np.float32), (0, 0), 14)[0]
+        hue = (0.45 * across + 2.5 * (drift - drift.mean()) + 0.5) % 1.0
+        hsv = np.stack([hue * 179, np.full(wide, 235), np.full(wide, 255)], axis=1)
+        colour = cv2.cvtColor(hsv[None].astype(np.uint8), cv2.COLOR_HSV2BGR)[0].astype(np.float32)
+        rows = np.concatenate([(cloud := self.rng.random((tall // 6, wide // 5), dtype=np.float32)),
+                               cloud[:2]])
+        clouds = cv2.resize(rows, (wide, tall + tall // 3), interpolation=cv2.INTER_CUBIC)[:tall]
+        light = threads * (0.45 + 0.9 * clouds)
+        return np.concatenate([light, light[:len(self.y)]])[..., None] * colour
+
+    @property
+    def finished(self):
+        return self.clock >= self.seconds and len(self.sparks) == 0
+
+    def step(self, frame, person, dt):
+        """The next picture. `person` can be None once `clock` has passed `seconds`."""
+        self.clock += dt
+        now = self.clock / self.seconds
+        picture = self._people(frame, person, now) if now < self.GONE else self.room.copy()
+        if now < 1:
+            self._beam(picture, now)
+            self._throw(now, dt)
+        self._move_sparks(dt, jitter=120, gravity=520)
+        if len(self.sparks):
+            self._glow(picture, np.zeros((self.height // 4, self.width // 4, 3), np.float32))
+        flash = 0.45 * np.exp(-((now - self.SLAM - 0.015) / 0.03) ** 2) \
+            + 0.8 * np.exp(-((now - self.GONE) / 0.05) ** 2)
+        if flash > 0.01 and now < 1:
+            picture = cv2.convertScaleAbs(picture, alpha=1 - flash, beta=255 * flash)
+        shake = 9 * float(np.exp(-max(0.0, now - self.SLAM) / 0.07)) * (self.SLAM < now < self.LIFT)
+        if shake > 0.6:
+            dx, dy = self.rng.uniform(-shake, shake, 2)
+            picture = cv2.warpAffine(picture, np.float32([[1, 0, dx], [0, 1, dy]]),
+                                     (self.width, self.height), borderMode=cv2.BORDER_REPLICATE)
+        return picture
+
+    def _people(self, frame, person, now):
+        """You in the room: first as you are, then lit up, then stretched up into the light."""
+        settle = float(smoothstep((now - self.SLAM) / (self.LIFT - self.SLAM)))
+        if settle <= 0:
+            return frame.copy()
+        picture = cv2.addWeighted(frame, 1 - settle, self.room, settle, 0)
+        body = grow(person, 5)
+        x, y, w, h = cv2.boundingRect((body > 0).astype(np.uint8))
+        if w == 0:
+            return picture
+        lift = max(0.0, (now - self.LIFT) / (self.GONE - self.LIFT))
+        you, body = frame[y:, x:x + w], body[y:, x:x + w]
+        lit = 0.9 * settle * np.exp(-(self.x[x // 2:(x + w + 1) // 2] / self.reach) ** 2).mean()
+        you = cv2.convertScaleAbs(you, alpha=1 + 0.45 * lit, beta=20 * lit + 150 * lift)
+        if lift > 0:
+            rise = (self.height * 1.1) * lift ** 2.2
+            top = max(0, int(y - rise))
+            # What's below the picture's edge isn't known, so your lowest row becomes a trail of light
+            move = np.float32([[1, 0, 0], [0, 1 + 1.6 * lift ** 2, y - rise - top]])
+            size = w, self.height - top
+            how = dict(flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+            you, body = (cv2.warpAffine(part, move, size, **how) for part in (you, body))
+            blur = 1 + 2 * int(45 * lift)
+            you = cv2.blur(you, (1, blur))
+            body = cv2.blur(body, (1 + 2 * int(6 * lift), blur)) * float(1 - smoothstep((lift - 0.45) / 0.5))
+            y = top
+        picture[y:, x:x + w] = cv2.blendLinear(you, picture[y:, x:x + w], body, 1 - body)
+        return picture
+
+    def _beam(self, picture, now):
+        fall = min(1.0, now / self.SLAM)
+        leave = float(smoothstep((now - self.GONE) / (0.92 - self.GONE)))
+        opened = float(smoothstep((now - self.SLAM * 0.7) / 0.10))
+        half = self.reach * (0.10 + 0.90 * opened) * (1 - 0.93 * leave) * (1 + 0.03 * np.sin(self.clock * 38))
+        strength = 1 - float(smoothstep((now - 0.86) / 0.13))
+        far = np.abs(self.x)
+        beam = 1 / (1 + np.exp(np.clip((far - half) / (0.05 * half + 3), -30, 30)))
+        core = np.exp(-(self.x / (0.30 * half + 1)) ** 2)
+        white = 60 + 150 * float(smoothstep((now - self.LIFT) / (self.GONE - self.LIFT)))  # hides you last
+        if now < self.SLAM * 2:
+            white = 190 - 130 * now / (self.SLAM * 2)
+        air = np.exp(-far / (0.9 * half + 60))
+        down = np.ones_like(self.y)
+        if fall < 1:
+            down = 1 / (1 + np.exp(np.clip((self.y - fall * (self.height + 120)) / 14, -30, 30)))
+        if leave > 0:  # it's pulled up again, from the bottom
+            down = 1 / (1 + np.exp(np.clip((self.y - (1.15 - 1.1 * leave) * self.height) / 40, -30, 30)))
+        rows = len(self.streaks) - len(self.y)
+        start = int(-self.clock * 330) % rows
+        layer = self.streaks[start:start + len(self.y)] * (0.95 * beam)[None, :, None]
+        layer += (np.outer(np.ones_like(self.y), white * core * beam + 22 * air))[..., None]
+        layer *= (strength * down)[:, None, None]
+        layer = np.clip(layer, 0, 255).astype(np.uint8)
+        # Dim what's behind the beam first, or its colours would turn white
+        inside = np.nonzero(beam > 0.02)[0]
+        columns = np.s_[:, inside[0] * 2:inside[-1] * 2 + 2]
+        dim = 1 - 0.5 * strength * np.outer(down, beam[inside[0]:inside[-1] + 1])
+        dim = cv2.resize((dim * 255).astype(np.uint8), (2 * (inside[-1] - inside[0] + 1), self.height))
+        picture[columns] = cv2.multiply(picture[columns], cv2.merge([dim] * 3), scale=1 / 255)
+        cv2.add(picture, cv2.resize(layer, (self.width, self.height), interpolation=cv2.INTER_LINEAR),
+                picture)
+
+    def _throw(self, now, dt):
+        """Sparks fly from where the beam hits, and a last few when it's gone."""
+        rate = 2600 * np.exp(-((now - self.SLAM - 0.03) / 0.05) ** 2) \
+            + (420 if self.SLAM < now < self.GONE else 0)
+        n = self.rng.poisson(rate * dt)
+        if not n:
+            return
+        rng = self.rng
+        way = rng.choice([-1, 1], n)
+        x = self.middle + way * self.reach * rng.uniform(0.5, 1.0, n)
+        y = self.height * rng.uniform(0.55, 0.985, n)
+        hsv = np.stack([rng.uniform(0, 179, n), np.full(n, 150), np.full(n, 255)], axis=1)
+        colour = cv2.cvtColor(hsv[None].astype(np.uint8), cv2.COLOR_HSV2BGR)[0]
+        self._add_sparks(np.clip(x, 6, self.width - 7), y, way * rng.uniform(60, 460, n),
+                         -rng.uniform(40, 420, n), rng.uniform(0.2, 0.75, n), colour,
+                         rng.uniform(0.4, 1.0, n))

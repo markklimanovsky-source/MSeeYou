@@ -6,10 +6,12 @@ project had a repository.
 ## Unreleased
 
 - New character: **Loki**. Hold up an open hand and turn it around, and green light passes through you.
+- New character: **Thor**. Hold up an open hand and make a fist, and the Bifrost takes you.
+- Gestures can be turned off in Settings. Discord then just gets your webcam.
 - New window with buttons instead of number keys. The everyday ones are on the main page, and the rest
   are in Settings.
 - Press Ctrl+Shift+Alt+M to show the window while it's hidden. You can choose other keys in Settings.
-- With "Start with Discord" on, closing the window now always hides it. Quit is in Settings.
+- The red X now quits MSeeYou. Hide is in Settings, or press Esc.
 - Switch between characters in the window. The choice is remembered.
 - MSeeYou can add itself to the Start menu, and has its own icon.
 - "Try the effect" starts the webcam by itself, so you only click once.

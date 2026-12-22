@@ -38,7 +38,7 @@ class Window:
         self.root.configure(bg=BACK)
         self.root.resizable(False, False)
         self.root.report_callback_exception = lambda *error: log.error("Window", exc_info=error)
-        self.root.protocol("WM_DELETE_WINDOW", app.close)
+        self.root.protocol("WM_DELETE_WINDOW", app.quit)
         self.root.bind("<KeyPress>", self._key)
         self.root.bind("<FocusOut>", lambda event: self.capture(False))
         if icon:
@@ -94,15 +94,18 @@ class Window:
 
         self.save = self._button(page, "Save background", lambda: self.app.save_background(now()),
                                  PURPLE, BACK)
+        self.enable = self._button(page, "Turn gestures back on", self.app.toggle_enabled, PURPLE, BACK)
         self.cards = tk.Frame(page, bg=BACK)
         self.cards.pack(fill="x", padx=gap, pady=(gap, 0))
         self.card = {}
         for i, (name, character) in enumerate(self.app.characters.items()):
             card = tk.Frame(self.cards, bg=PANEL, cursor="hand2", highlightthickness=self.px(2))
-            card.grid(row=0, column=i, sticky="nsew", padx=(gap // 2 if i else 0, 0 if i else gap // 2))
+            card.grid(row=0, column=i, sticky="nsew", padx=(
+                gap // 2 if i else 0, gap // 2 if i < len(self.app.characters) - 1 else 0))
             self.cards.columnconfigure(i, weight=1, uniform="cards")
             title = tk.Label(card, text=character.name, bg=PANEL, fg=TEXT, font=self.font(15, "bold"))
-            about = tk.Label(card, text=character.gesture, bg=PANEL, fg=DIM, font=self.font(12))
+            about = tk.Label(card, text=character.gesture, bg=PANEL, fg=DIM, font=self.font(12),
+                             justify="left", wraplength=self.size[0] // len(self.app.characters) - 4 * gap)
             title.pack(anchor="w", padx=gap, pady=(self.px(6), 0))
             about.pack(anchor="w", padx=gap, pady=(0, self.px(7)))
             for part in (card, title, about):
@@ -130,9 +133,9 @@ class Window:
 
         def row(title, about):
             line = tk.Frame(page, bg=PANEL)
-            line.pack(fill="x", padx=gap, pady=(0, self.px(6)))
+            line.pack(fill="x", padx=gap, pady=(0, self.px(5)))
             words = tk.Frame(line, bg=PANEL)
-            words.pack(side="left", padx=gap, pady=self.px(8))
+            words.pack(side="left", padx=gap, pady=self.px(5))
             tk.Label(words, text=title, bg=PANEL, fg=TEXT, font=self.font(14)).pack(anchor="w")
             below = tk.Label(words, text=about, bg=PANEL, fg=DIM, font=self.font(12))
             below.pack(anchor="w")
@@ -149,9 +152,11 @@ class Window:
             made.pack(side="right", padx=gap)
             return made
 
+        line, _ = row("Enabled", "When it's off, gestures do nothing and Discord just gets your webcam")
+        self.enabled = switch(line, self.app.toggle_enabled)
         line, self.background = row("Empty background", "")
         button(line, "Save", self._save_background)
-        line, _ = row("Start with Discord", "Runs hidden while Discord is open. Closing this window hides it")
+        line, _ = row("Start with Discord", "Opens by itself, without a window, whenever Discord is open")
         self.automatic = switch(line, self.app.toggle_automatic)
         line, self.key_help = row("Key to show MSeeYou", "")
         self.key_button = button(line, "", lambda: self.capture(not self.capturing))
@@ -159,6 +164,8 @@ class Window:
         self.start_menu = switch(line, self.app.toggle_start_menu)
         line, _ = row("Sound in the call", "Plays it only into the call, to test VB-CABLE")
         button(line, "Test", self.app.test_call_sound)
+        line, self.hide_help = row("Hide this window", "")
+        button(line, "Hide (Esc)", self.app.hide)
         line, self.quit_help = row("Quit MSeeYou", "")
         button(line, "Quit", self.app.quit)
         self.note = tk.Label(page, bg=BACK, fg=TEXT, font=self.font(13), anchor="w",
@@ -185,7 +192,7 @@ class Window:
             if self.page is self.settings:
                 self.turn_to(self.main)
             else:
-                self.app.close()
+                self.app.hide()
         return "break"
 
     def capture(self, on):
@@ -265,7 +272,9 @@ class Window:
         app, gap = self.app, self.px(12)
         self._set(self.status, text=app.status(now))
         self._set(self.note, text=app.message if now < app.message_until else "")
-        self._place(self.save, not app.room.saved, before=self.cards, fill="x", padx=gap, pady=(gap, 0))
+        above = dict(before=self.cards, fill="x", padx=gap, pady=(gap, 0))
+        self._place(self.save, app.enabled and not app.room.saved, **above)
+        self._place(self.enable, not app.enabled, **above)
         for name, card in self.card.items():
             edge = PURPLE if name == app.choice else PANEL
             self._set(card, highlightbackground=edge, highlightcolor=edge)
@@ -280,6 +289,7 @@ class Window:
 
         self._set(self.background, text="Saved. Do it again if the camera or the light changes"
                   if app.room.saved else "Not saved yet, so you'll leave a smudge behind")
+        self._set(self.enabled, image=self.switches[app.enabled])
         self._set(self.automatic, image=self.switches[app.automatic])
         self._set(self.start_menu, image=self.switches[app.in_start_menu])
         self._set(self.key_button, text=(self.pressing or "Press the keys...") if self.capturing
@@ -287,8 +297,12 @@ class Window:
                   fg=BACK if self.capturing else TEXT)
         self._set(self.key_help, text="Esc cancels, Backspace removes it" if self.capturing
                   else "Brings this window back while it's hidden")
-        self._set(self.quit_help, text="Stays off until Discord is restarted" if app.automatic
-                  else "Closing the window does the same")
+        self._set(self.hide_help, text="Keeps running. "
+                  + (f"{winbits.spell(app.show_key)} brings it back" if app.show_key
+                     else "Open MSeeYou again to bring it back"))
+        self._set(self.quit_help, text="Like the red X. "
+                  + ("It opens again the next time you start Discord" if app.automatic
+                     else "Gestures stop working until you open it again"))
 
     def destroy(self):
         self.root.destroy()

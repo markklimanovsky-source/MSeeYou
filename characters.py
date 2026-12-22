@@ -5,8 +5,8 @@ To add one, write a class like these and put it in CHARACTERS.
 from pathlib import Path
 
 import sound
-from effect import Dust, Illusion
-from flip import FlipDetector
+from effect import Bifrost, Dust, Illusion
+from hands import CatchDetector, FlipDetector
 from snap import SnapConfirmer, SnapDetector, measure
 
 SOUNDS = Path(__file__).resolve().parent / "sounds"
@@ -65,4 +65,28 @@ class Loki:
         return Illusion(room, person, side, self.seconds)
 
 
-CHARACTERS = {"thanos": Thanos, "loki": Loki}
+class Thor:
+    name = "Thor"
+    gesture = "Hold up an open hand, then make a fist"
+    farewell = "Heimdall, open the Bifrost!"
+
+    def __init__(self, config):
+        self.pause, self.seconds = 0.1, config["bifrost_seconds"]
+        self.detector = CatchDetector()
+
+    def reset(self):
+        self.detector.reset()
+
+    def look(self, when, hands, heard, listening):
+        return self.detector.update(when, hands)
+
+    def sounds(self, yours):
+        beam = sound.yours(yours, "thor")
+        beam = 0.8 * (sound.load(SOUNDS / "thor.mp3") if beam is None else beam)
+        return {1: beam, -1: beam}
+
+    def effect(self, room, person, side):
+        return Bifrost(room, person, side, self.seconds)
+
+
+CHARACTERS = {"thanos": Thanos, "loki": Loki, "thor": Thor}

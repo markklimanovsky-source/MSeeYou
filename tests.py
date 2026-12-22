@@ -17,8 +17,8 @@ import numpy as np
 import sound
 import voice
 import winbits
-from effect import Dust, Illusion, Room
-from flip import FlipDetector
+from effect import Bifrost, Dust, Illusion, Room
+from hands import CatchDetector, FlipDetector
 from snap import ClickDetector, SnapConfirmer, SnapDetector, measure
 
 FPS = 30
@@ -188,6 +188,54 @@ class Flips(unittest.TestCase):
         self.assertEqual(self.times(flip, tilt=180), 0)  # hanging down
 
 
+class Catches(unittest.TestCase):
+    """`motion` gives (how closed, x, y, degrees turned) at each moment, or None if it isn't seen."""
+
+    def times(self, motion, fps=FPS, seconds=3.0, detector=CatchDetector, name=lambda t: "Right"):
+        rng, detector, count = np.random.default_rng(6), detector(), 0
+        for i in range(int(seconds * fps)):
+            now, hands = motion(i / fps), {}
+            if now:
+                closed, x, y, turned = now
+                points = open_hand(turned, curl=0.95 * closed) + rng.normal(0, 0.004, (21, 3))
+                hands = {name(i / fps): (points, x + rng.normal(0, 0.002), y)}
+            count += bool(detector.update(i / fps, hands))
+        return count
+
+    def test_a_catch_counts_once(self):
+        for seconds in (0.1, 0.25, 0.4):
+            for turned in (0, 180, 25, -20):
+                for fps in (30, 15):
+                    def motion(t):
+                        return ease(t, 1.0, seconds), 0.7, 0.5 + 0.05 * ease(t, 1.0, seconds), turned
+                    self.assertEqual(self.times(motion, fps), 1, (seconds, turned, fps))
+                    self.assertEqual(self.times(motion, fps, detector=FlipDetector), 0)
+
+    def test_blurred_or_renamed_while_it_closes(self):
+        def motion(t):
+            return None if 1.05 < t < 1.25 else (ease(t, 1.0, 0.25), 0.7, 0.5, 0)
+        self.assertEqual(self.times(motion), 1)
+        self.assertEqual(self.times(motion, name=lambda t: "Right" if t < 1.2 else "Left"), 1)
+
+    def test_other_movements_do_nothing(self):
+        cases = {
+            "just holding it up": lambda t: (0, 0.7, 0.5, 0),
+            "just a fist": lambda t: (1, 0.7, 0.5, 0),
+            "raising a fist": lambda t: (1, 0.7, 0.9 - 0.4 * ease(t, 0.8, 0.4), 0),
+            "waving with your fingers": lambda t: (0.5 - 0.5 * np.cos(t * 2 * np.pi / 0.5), 0.7, 0.5, 0),
+            "waving goodbye once": lambda t: (ease(t, 1, .15) - ease(t, 1.3, .15), 0.7, 0.5, 0),
+            "closing it slowly": lambda t: (ease(t, 0.8, 1.6), 0.7, 0.5, 0),
+            "closing it without holding it up": lambda t: (ease(t, 0.2, 0.2), 0.7, 0.5, 0),
+            "grabbing something to the side": lambda t: (ease(t, 1, .2), 0.7 - 0.3 * ease(t, 1, .4), 0.5, 0),
+            "closing it while it moves": lambda t: (ease(t, 1, 0.2), 0.4 + 0.3 * t, 0.5, 0),
+            "seen from the side": lambda t: (ease(t, 1, 0.2), 0.7, 0.5, 85),
+            "turning around": lambda t: (0, 0.7, 0.5, 180 * ease(t, 1, 0.3)),
+        }
+        for what, motion in cases.items():
+            for fps in (30, 15):
+                self.assertEqual(self.times(motion, fps), 0, (what, fps))
+
+
 class Clicks(unittest.TestCase):
     RATE = 48000
 
@@ -308,6 +356,33 @@ class Illusions(unittest.TestCase):
         while not effect.finished:
             picture = effect.step(room, np.zeros_like(mask) if effect.clock < 0.5 else None, 1 / FPS)
         self.assertLessEqual(np.abs(picture.astype(int) - room).max(), 1)
+
+
+class Bifrosts(unittest.TestCase):
+    def test_leaves_exactly_the_empty_room_and_you_are_gone_by_the_flash(self):
+        room, frame, mask = scene()
+        effect, times, seen = Bifrost(room, mask, 1, 2.4, seed=1), [], {}
+        shoulder = np.s_[600:700, 400:460]  # beside the beam, where nothing hides you
+        while not effect.finished:
+            start = time.perf_counter()
+            picture = effect.step(frame, mask if effect.clock < effect.seconds else None, 1 / FPS)
+            times.append(1000 * (time.perf_counter() - start))
+            self.assertEqual((picture.shape, picture.dtype), (room.shape, np.uint8))
+            self.assertLess(effect.clock, 4)
+            seen[round(effect.clock, 1)] = picture[shoulder].astype(int)
+        print(f"\n  bifrost: {np.median(times):.1f} ms typical, {max(times):.1f} ms worst")
+        self.assertLess(np.abs(seen[0.6] - frame[shoulder]).mean(), 60)  # still there
+        self.assertLess(np.abs(seen[2.0] - room[shoulder]).mean(), 12)  # gone
+        np.testing.assert_array_equal(effect.step(frame, None, 1 / FPS), room)
+
+    def test_anyone_anywhere(self):
+        room, frame, mask = scene()
+        for shift in (-520, 520, None):  # at either edge of the picture, or nobody at all
+            who = np.zeros_like(mask) if shift is None else np.roll(mask, shift, axis=1)
+            effect = Bifrost(room, who, 1, 1.0, seed=2)
+            while not effect.finished:
+                picture = effect.step(frame, who if effect.clock < 1.0 else None, 1 / FPS)
+            np.testing.assert_array_equal(picture, room)
 
 
 class Backgrounds(unittest.TestCase):
@@ -530,6 +605,7 @@ class Leaving(unittest.TestCase):
         import app
         _, self.frame, self.mask = scene()
         self.presses, self.now, self.snap_at, self.flipping = [], 100.0, None, False
+        self.catching = False
         eyes, webcam = mock.Mock(), mock.Mock(error=None)
         eyes.person.side_effect = lambda frame: self.mask
         eyes.hands.side_effect = lambda frame: self.hands()
@@ -549,7 +625,7 @@ class Leaving(unittest.TestCase):
         self.addCleanup(patch.stop)
         self.webcam, self.leaves = webcam, 1  # how many presses it takes Discord to react
         config = dict(leave_hotkey="ctrl+shift+alt+l", camera="", microphone=False,
-                      pause_seconds=0.5, dust_seconds=1.0, illusion_seconds=1.0, empty_seconds=0.8,
+                      pause_seconds=0.5, dust_seconds=1.0, illusion_seconds=1.0, bifrost_seconds=1.0, empty_seconds=0.8,
                       sound=False, voice_dust=True)
         self.args = argparse.Namespace(practice=False, no_disconnect=False, no_mic=True, trace=None,
                                        background=False, seconds=None)
@@ -563,6 +639,9 @@ class Leaving(unittest.TestCase):
     def hands(self):
         if self.snap_at is None or self.now < self.snap_at:
             return {}
+        if self.catching:  # held up for 0.7 s, then closed in 0.2 s
+            closed = np.clip((self.now - self.snap_at - 0.7) / 0.2, 0, 1)
+            return {"Right": (open_hand(0, curl=0.95 * closed), 0.8, 0.5)}
         if self.flipping:  # held up for 0.7 s, then turned around in 0.3 s
             turned = np.clip((self.now - self.snap_at - 0.7) / 0.3, 0, 1)
             return {"Right": (open_hand(180 * turned), 0.8, 0.5)}
@@ -668,6 +747,23 @@ class Leaving(unittest.TestCase):
         self.run_for(6)
         self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
 
+    def test_thor_leaves_with_a_catch_and_nothing_else(self):
+        self.app.pick("thor")
+        self.app.watcher.video_on = True
+        for self.flipping, self.catching in ((False, False), (True, False)):
+            self.run_for(1)
+            self.snap()
+            self.run_for(3)
+            self.assertEqual((self.app.state, self.presses), ("live", []))
+        self.snap_at, self.flipping = None, False
+        self.run_for(2)
+        self.catching = True
+        self.snap()
+        self.run_for(1.4)
+        self.assertEqual((self.app.state, type(self.app.effect)), ("leaving", Bifrost))
+        self.run_for(6)
+        self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
+
     def test_a_flip_does_nothing_for_thanos(self):
         self.app.watcher.video_on = self.flipping = True
         self.run_for(1)
@@ -677,7 +773,7 @@ class Leaving(unittest.TestCase):
 
     def test_the_choice_of_character_is_remembered(self):
         import app
-        self.app.all_sounds = {"thanos": {1: "snap"}, "loki": {1: "vanish"}}
+        self.app.all_sounds = {"thanos": {1: "snap"}, "loki": {1: "vanish"}, "thor": {1: "beam"}}
         self.app.pick("loki")
         self.assertEqual(self.app.sounds, {1: "vanish"})
         self.assertEqual(app.MSeeYou(self.app.config, self.args, None).character.name, "Loki")
@@ -801,7 +897,7 @@ class Menu(unittest.TestCase):
             app.choose(name)
             for app.state in ("idle", "live", "leaving"):
                 for app.watcher.video_on in (True, False):
-                    for app.room.saved in (True, False):
+                    for app.room.saved, app.enabled in ((True, True), (False, True), (False, False)):
                         for window.capturing in (True, False):
                             window.refresh(self.now)
                             window.root.update_idletasks()
@@ -811,6 +907,7 @@ class Menu(unittest.TestCase):
         window.capturing = False
         for text in ("Discord video is on. Hold up an open hand, then turn it around to leave",
                      "Still in the call? Discord's Disconnect keybind must be Ctrl + Shift + Alt + L",
+                     "Discord video is on. Hold up an open hand, then make a fist to leave",
                      "No webcam matching 'c920'. Found: " + 4 * "'A camera with a long name', "):
             app.say(text)
             window.refresh(app.message_until - 1)
@@ -846,24 +943,62 @@ class Menu(unittest.TestCase):
             self.key(0x20)
             self.assertEqual((self.app.state, self.presses), ("live", []))
 
-    def test_closing_hides_it_only_when_it_runs_with_discord(self):
-        for automatic, discord, hides in ((True, True, True), (True, False, False), (False, True, False)):
-            self.app.automatic, self.discord, self.app.done = automatic, discord, False
-            self.app.with_discord, self.window.visible = False, True
-            self.app.practice_until = float("inf")
-            self.window.turn_to(self.window.settings)
-            self.key(0x1B)  # Esc goes back first
-            self.assertTrue(self.window.visible)
-            self.key(0x1B)
-            self.assertEqual((not self.window.visible, not self.app.done, self.app.with_discord),
-                             (hides, hides, hides))
-        self.app.automatic = self.discord = True
-        self.app.close()
+    def test_hide_keeps_it_running_and_the_red_x_quits(self):
+        self.window.visible, self.app.practice_until = True, float("inf")
+        self.window.turn_to(self.window.settings)
+        self.key(0x1B)  # Esc goes back first
+        self.assertTrue(self.window.visible)
+        self.key(0x1B)
+        self.assertEqual((self.window.visible, self.app.done), (False, False))
         self.assertEqual(self.app.practice_until, 0)  # the webcam doesn't stay on unseen
         winbits.stay_off.assert_not_called()
-        self.app.quit()
+        self.window.root.tk.call(self.window.root.protocol("WM_DELETE_WINDOW"))
         self.assertTrue(self.app.done)
-        winbits.stay_off.assert_called_once()
+        winbits.stay_off.assert_called_once()  # or it would be back within seconds
+
+    def test_hidden_it_closes_with_discord_but_not_before_it(self):
+        import app
+        self.app.output, self.args.seconds = mock.Mock(), 1
+        for looks, ends in (([False] * 9, "time"), ([True, False], "Discord")):
+            answers, clock = iter(looks), [100.0]
+            self.app.seen_discord, self.app.done, self.app.with_discord = False, False, True
+            self.app.watcher = mock.Mock(video_on=False)
+
+            def later():
+                clock[0] += 0.5
+                return clock[0]
+            self.args.seconds = 20
+            with mock.patch.object(app, "Window"), mock.patch.object(app.time, "perf_counter", later), \
+                    mock.patch.object(app.time, "sleep"), \
+                    mock.patch.object(winbits, "discord_running", lambda: next(answers)):
+                self.app.run(mock.Mock(asked_to_show=lambda: False))
+            self.assertEqual("time" if clock[0] > 119 else "Discord", ends)
+
+    def test_turned_off_the_webcam_works_and_gestures_do_nothing(self):
+        import app
+        self.app.config["microphone"], self.args.no_mic = True, False
+        self.app.mic, self.app.room.saved = mock.Mock(heard=[], stream=None), True
+        self.app.toggle_enabled()
+        self.app.watcher.video_on = True
+        self.assertIs(self.run_for(1), self.frame)
+        self.app.mic.start.assert_not_called()
+        self.snap_at = self.now + 0.3
+        self.assertIs(self.run_for(4), self.frame)
+        self.assertEqual((self.app.state, self.presses), ("live", []))
+        self.window.refresh(self.now)
+        self.assertTrue(self.window.enable.winfo_manager())
+        self.assertIn("off", self.window.status["text"])
+        self.assertFalse(app.MSeeYou(self.app.config, self.args, None).enabled)  # remembered
+        self.app.room.saved = False  # even then, this matters more
+        self.assertIn("off", self.app.status(self.now))
+        self.app.room.saved = True
+        self.window.enable.invoke()
+        self.app.mic.start.assert_called_once()
+        self.app.config["microphone"] = False
+        self.snap_at = self.now + 0.3
+        self.run_for(1)
+        self.assertEqual(self.app.state, "leaving")
+        self.assertTrue(app.MSeeYou(self.app.config, self.args, None).enabled)
 
     def test_choosing_the_key_that_shows_it(self):
         import app

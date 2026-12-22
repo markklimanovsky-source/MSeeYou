@@ -12,6 +12,7 @@ microphone = true
 pause_seconds = 1.2   # Thanos: the wait between the snap and the first dust
 dust_seconds = 3.2    # Thanos: how long you take to crumble
 illusion_seconds = 1.7   # Loki: how long the light takes to pass through you
+bifrost_seconds = 2.4    # Thor: from the beam's arrival until it's gone
 empty_seconds = 0.8   # how long the empty room is shown before leaving
 
 sound = true          # play the character's sounds. The call hears them too, through VB-CABLE

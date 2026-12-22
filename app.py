@@ -32,7 +32,7 @@ import sound
 import winbits
 from characters import CHARACTERS
 from effect import Room
-from flip import look_at
+from hands import look_at
 from snap import ClickDetector, measure
 from voice import VoiceDust, put_back
 from window import Window
@@ -193,6 +193,9 @@ class MSeeYou:
         self.trying = False
         self.done = False
         self.with_discord = args.background  # close when Discord does
+        self.seen_discord = False
+        self.off_file = DATA / "disabled.txt"  # exists while gestures are turned off
+        self.enabled = not self.off_file.exists()
         self.show_key_file = DATA / "show_key.txt"
         self.show_key = self.show_key_file.read_text().strip() if self.show_key_file.exists() \
             else SHOW_KEY
@@ -223,7 +226,7 @@ class MSeeYou:
     def wake(self, now):
         self.webcam = Webcam(self.config["camera"])
         self.webcam.start()
-        listen = self.config["microphone"] and not self.args.no_mic
+        listen = self.enabled and self.config["microphone"] and not self.args.no_mic
         if self.sounds or listen:
             sound.refresh()  # you may have plugged in headphones since
         if listen:
@@ -296,6 +299,8 @@ class MSeeYou:
             return frame
         if self.frame_number % 5 == 0:
             self.learn_room(frame)
+        if not self.enabled:
+            return frame
         hands = self.eyes.hands(frame)
         heard = self.mic.heard
         hand = self.character.look(when, hands, heard, self.mic.stream is not None)
@@ -403,6 +408,8 @@ class MSeeYou:
             return self.message
         if self.state in ("leaving", "gone"):
             return self.character.farewell
+        if not self.enabled:
+            return "Gestures are off. Discord just gets your webcam"
         if not self.room.saved:
             return "Save your empty background first, or you'll leave a smudge behind"
         if self.state == "idle":
@@ -417,6 +424,19 @@ class MSeeYou:
             self.choose(name)
             self.choice_file.write_text(name)
             log.info("Character: %s", self.character.name)
+
+    def toggle_enabled(self):
+        """Turn gestures off or on. The webcam keeps working, because Discord gets it from here."""
+        self.enabled = not self.enabled
+        if self.enabled:
+            self.off_file.unlink(missing_ok=True)
+            if self.state != "idle" and self.config["microphone"] and not self.args.no_mic:
+                self.mic.start()
+        else:
+            self.off_file.touch()
+            self.mic.stop()
+        self.character.reset()
+        log.info("Gestures are %s", "on" if self.enabled else "off")
 
     def practice(self, now):
         self.practice_until = 0 if now < self.practice_until else float("inf")
@@ -485,17 +505,15 @@ class MSeeYou:
         self.say(f"{winbits.spell(keys)} now shows MSeeYou" if keys else "No key shows MSeeYou now")
         return True
 
-    def close(self):
-        """Closing the window only hides it if MSeeYou runs along with Discord."""
-        if self.automatic and winbits.discord_running():
-            self.with_discord = True
-            self.practice_until = 0  # or the webcam would stay on
-            self.window.hide()
-        else:
-            self.done = True
+    def hide(self):
+        """Keep running without a window, until Discord is closed."""
+        self.with_discord = True
+        self.practice_until = 0  # or the webcam would stay on
+        self.window.hide()
+        log.info("Hidden")
 
     def quit(self):
-        log.info("Turned off%s", " until Discord is restarted" if self.automatic else "")
+        log.info("Quit%s", ", until Discord is restarted" if self.automatic else "")
         winbits.stay_off()
         self.done = True
 
@@ -532,6 +550,7 @@ class MSeeYou:
                 self.output.send(blank if picture is None else picture)
                 if instance.asked_to_show():
                     self.window.open()
+                    self.with_discord = self.args.background
                 self.window.show(picture, now)
                 if self.state != "idle":
                     slow.append(time.perf_counter() - now)
@@ -539,7 +558,9 @@ class MSeeYou:
                     time.sleep(0.15)
                 if self.with_discord and now > look:
                     look = now + 3
-                    if not winbits.discord_running():
+                    if winbits.discord_running():
+                        self.seen_discord = True
+                    elif self.seen_discord or self.args.background:
                         log.info("Discord was closed")
                         break
                 self.output.sleep_until_next_frame()
