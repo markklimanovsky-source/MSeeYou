@@ -10,6 +10,7 @@ Make a character's gesture, disappear the way they would, and leave the call:
 | **Loki** | Hold up an open hand, then turn it around | Green light passes through you. You were only an illusion |
 | **Thor** | Hold up an open hand, then make a fist, as if you catch your hammer | The Bifrost slams down and takes you |
 | **Cyclops** | Hold two fingers beside your eye | A red beam bursts out of your eyes, then swings up into the camera and blinds it |
+| **Ant-Man** | Make a fist with your thumb up, then press the thumb down, like the button on his glove | You shrink out of the picture and leave a trail of outlines behind |
 
 One character is active at a time. Choose it in MSeeYou's window.
 
@@ -99,7 +100,7 @@ that time. To have a call without them, pick your normal webcam in Discord.
 
 | In the window | What it does |
 |---|---|
-| Thanos, Loki, Thor, Cyclops | Switch character. Your choice is remembered |
+| Change character | Shows all characters. Your choice is remembered |
 | Practice | Uses the webcam without Discord, so you can play with it. If Discord video is on, the gesture still leaves the call |
 | Try the effect | Plays it without the gesture. Never leaves the call, but the call can see and hear it |
 | Stop, or Space | Stops the effect and brings you back. If you were leaving, you stay in the call |
@@ -156,6 +157,12 @@ front, because Windows doesn't let MSeeYou press keys there.
 - Your eyes and those fingers must be in the picture. The beam leans to where you look.
 - Resting your head on your whole hand, a fist or both hands doesn't count.
 
+**Ant-Man**
+
+- Make a fist with your thumb sticking out, and keep it still for half a second.
+- Then press the thumb down against the side of your index finger, and keep it there for a moment.
+- A normal thumbs up doesn't count. Move your hand away before you close it.
+
 **Thanos**
 
 - Keep your hand in view and snap so that it can be heard. The click has to match the movement.
@@ -167,9 +174,10 @@ front, because Windows doesn't let MSeeYou press keys there.
 - The character's sound starts the moment your gesture is recognised. Thanos' dust follows after
   `pause_seconds`.
 - To use your own sound, save it in `C:\Users\<you>\.mseeyou` as `snap.mp3` for Thanos, `loki.mp3`
-  for Loki, `thor.mp3` for Thor or `cyclops.mp3` for Cyclops. WAV and M4A work too. The first 6 seconds are used. Then quit MSeeYou and
+  for Loki, `thor.mp3` for Thor, `cyclops.mp3` for Cyclops or `antman.mp3` for Ant-Man. WAV and M4A work too. The first 6 seconds are used. Then quit MSeeYou and
   open it again.
 - Thor's and Cyclops' beams start when their sound gets loud, and end when it stops being loud.
+- Ant-Man starts to shrink when his sound gets loud, and is gone about half a second later.
 - Your voice breaks up and dies away in the call. Windows has one level per microphone, so this
   turns it down for every program for a few seconds, then puts it back. If MSeeYou is cut off in
   the middle, the level is put back the next time it starts.

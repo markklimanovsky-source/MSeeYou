@@ -756,3 +756,130 @@ class OpticBlast(Vanishing):
             self._add_sparks(at[:, 0], at[:, 1], speed[:, 0], speed[:, 1], rng.uniform(0.3, 0.9, n),
                              np.float32([30, 60, 255]) + hot * np.float32([90, 150, 0]),
                              rng.uniform(0.4, 1.0, n))
+
+
+class Shrink(Vanishing):
+    """You shrink within a moment, down out of the picture. See-through copies of the sizes you just
+    had stay behind and fade, like in stop motion. In the film they're likened to onion skins."""
+
+    TRAIL = 8  # copies
+    FADE = 0.45  # seconds each of them lasts
+    SMALLEST = 0.10  # your size when you're out of the picture
+    THIN, EDGE = 0.34, 0.60  # how solid a copy is, and its outline
+    LIGHT = np.float32([255, 244, 232])  # of the outline
+
+    def __init__(self, room, person, side, starts=0.1, ends=0.55, seed=None, rest=0.0):
+        """You start to shrink at `starts` seconds, and are out of the picture at `ends`."""
+        super().__init__(room, person, side, ends, seed)
+        self.starts, self.rest, self.person = starts, rest, person
+        self.behind = self.still = None  # the picture without you, and you
+        self.trail = []  # (when it was left behind, its place, its colours, how solid it is)
+
+    @property
+    def finished(self):
+        return self.clock >= self.seconds + max(self.FADE, self.rest)
+
+    def step(self, frame, person, dt):
+        """The next picture. `person` is only needed until you start to shrink."""
+        self.clock += dt
+        if self.clock < self.starts:
+            self.person = self.person if person is None else person
+            return frame
+        if self.behind is None:
+            self._cut_out(frame, self.person if person is None else person)
+            self.needs_person = False
+        if self.clock >= self.seconds + self.FADE:
+            return self.room.copy()
+        done = (self.clock - self.starts) / (self.seconds - self.starts)
+        settle = float(smoothstep(done))
+        picture = cv2.addWeighted(self.behind, 1 - settle, self.room, settle, 0)
+        if self.still is not None:
+            while len(self.trail) < self.TRAIL and self._when(len(self.trail)) <= min(done, 1):
+                self._leave_copy(len(self.trail))
+            self._draw_trail(picture)
+            if done < 1:
+                self._draw(picture, self.SMALLEST ** (done ** 1.25))
+        return picture
+
+    def _when(self, number):
+        """How far you are when you leave this copy behind. Each is smaller by the same factor."""
+        return (number / self.TRAIL) ** (1 / 1.25)
+
+    def _cut_out(self, frame, person):
+        hole = grow(person, 22)
+        self.behind = cv2.blendLinear(frame, self.room, 1 - hole, hole)
+        solid = smoothstep((person - 0.45) / 0.45)
+        x, y, w, h = cv2.boundingRect((solid > 0.02).astype(np.uint8))
+        if w < 8 or h < 8:
+            return
+        box = np.s_[y:y + h, x:x + w]
+        solid = solid[box]
+        # The wall shines through your edge, so the colours there come from further inside
+        inside = (person[box] > 0.97).astype(np.float32)
+        small = cv2.resize(cv2.merge([inside] * 3) * frame[box], None, fx=0.25, fy=0.25,
+                           interpolation=cv2.INTER_AREA)
+        weight = cv2.resize(inside, small.shape[1::-1], interpolation=cv2.INTER_AREA)
+        near = cv2.GaussianBlur(small, (0, 0), 2) / (cv2.GaussianBlur(weight, (0, 0), 2)[..., None] + 1e-3)
+        near = cv2.resize(np.clip(near, 0, 255).astype(np.uint8), (w, h))
+        you = cv2.blendLinear(frame[box], near, inside, 1 - inside)
+        self.still = cv2.multiply(you, cv2.merge([solid] * 3), dtype=cv2.CV_8U), solid
+        self.box = x, y, w, h
+        # Everything shrinks towards here. It's below the picture, so where that cuts you off never shows
+        columns = solid.sum(axis=0)
+        self.towards = x + float((columns * np.arange(w)).sum() / columns.sum()), \
+            self.height + 0.12 * (self.height - y)
+
+    def _place(self, size, part=1):
+        """Where you are at this size, and which part of you is in the picture, at 1/`part` of it."""
+        x, y, w, h = self.box
+        left, top = (round((to + size * (at - to)) / part) for at, to in zip((x, y), self.towards))
+        w, h = max(1, round(w * size / part)), max(1, round(h * size / part))
+        x0, y0 = max(0, left), max(0, top)
+        x1, y1 = min(self.width // part, left + w), min(self.height // part, top + h)
+        if x1 <= x0 or y1 <= y0:
+            return None
+        return (w, h), np.s_[y0:y1, x0:x1], np.s_[y0 - top:y1 - top, x0 - left:x1 - left]
+
+    def _draw(self, picture, size):
+        where = self._place(size)
+        if where:
+            to, box, part = where
+            you, solid = (cv2.resize(i, to, interpolation=cv2.INTER_AREA)[part] for i in self.still)
+            around = cv2.convertScaleAbs(cv2.merge([solid] * 3), alpha=-255, beta=255)
+            picture[box] = cv2.add(cv2.multiply(picture[box], around, scale=1 / 255), you)
+
+    def _leave_copy(self, number):
+        where = self._place(self.SMALLEST ** (number / self.TRAIL), 2)
+        if where is None:
+            self.trail.append(None)
+            return
+        to, box, part = where
+        you, solid = (cv2.resize(i, to, interpolation=cv2.INTER_AREA) for i in self.still)
+        around = cv2.copyMakeBorder(solid, 2, 0, 2, 2, cv2.BORDER_CONSTANT, value=0)
+        inner = cv2.erode(around, np.ones((5, 5), np.uint8))[2:, 2:-2]
+        edge = self.EDGE * cv2.GaussianBlur(np.clip(solid - inner, 0, 1), (3, 3), 0)
+        colours = self.THIN * (1 - edge[..., None]) * you + edge[..., None] * self.LIGHT
+        when = self.starts + self._when(number) * (self.seconds - self.starts)
+        solid = cv2.merge([edge + self.THIN * (1 - edge) * solid] * 3)
+        self.trail.append((when, box, colours[part].astype(np.float32), solid[part].copy()))
+
+    def _draw_trail(self, picture):
+        """The largest is at the back, and fades first. The others are all inside its place."""
+        if not any(self.trail):
+            return
+        rows, columns = next(filter(None, self.trail))[1]
+        top, left = rows.start, columns.start
+        layer = np.zeros((rows.stop - top, columns.stop - left, 3), np.float32)
+        clear = np.ones_like(layer)
+        for when, box, colours, solid in filter(None, self.trail):
+            strength = 1 - float(smoothstep((self.clock - when) / self.FADE))
+            if strength > 0:
+                part = np.s_[box[0].start - top:box[0].stop - top, box[1].start - left:box[1].stop - left]
+                keep = cv2.addWeighted(solid, -strength, solid, 0, 1)
+                layer[part] = cv2.scaleAdd(colours, strength, cv2.multiply(layer[part], keep))
+                clear[part] = cv2.multiply(clear[part], keep)
+        place = np.s_[2 * top:2 * rows.stop, 2 * left:2 * columns.stop]
+        size = 2 * layer.shape[1], 2 * layer.shape[0]
+        layer, clear = (cv2.resize(cv2.convertScaleAbs(i, alpha=a), size)
+                        for i, a in ((layer, 1), (clear, 255)))
+        picture[place] = cv2.add(cv2.multiply(picture[place], clear, scale=1 / 255), layer)

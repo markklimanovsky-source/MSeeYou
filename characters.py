@@ -8,8 +8,8 @@ from pathlib import Path
 import numpy as np
 
 import sound
-from effect import Bifrost, Dust, Illusion, OpticBlast
-from hands import CatchDetector, FlipDetector, TempleDetector
+from effect import Bifrost, Dust, Illusion, OpticBlast, Shrink
+from hands import ButtonDetector, CatchDetector, FlipDetector, TempleDetector
 from snap import SnapConfirmer, SnapDetector, measure
 
 SOUNDS = Path(__file__).resolve().parent / "sounds"
@@ -139,14 +139,43 @@ class Cyclops:
         over = min(wait + len(blast) / sound.RATE, self.ends + 1.6)
         self.rest = max(0.0, over - self.ends - OpticBlast.AFTER)
         blast = np.concatenate([np.zeros((round(wait * sound.RATE), 2), np.float32), blast])
-        whole, blast = len(blast), blast[:round(over * sound.RATE)] * min(0.8, 0.25 / level.max())
-        if len(blast) < whole:
-            fade = min(len(blast), round(1.2 * sound.RATE))
-            blast[-fade:] *= np.linspace(1, 0, fade, dtype=np.float32)[:, None]
+        blast = sound.cut(blast, over, 1.2) * min(0.8, 0.25 / level.max())
         return {1: blast, -1: blast}
 
     def effect(self, room, person, side, face):
         return OpticBlast(room, person, side, self.fires, self.ends, rest=self.rest, face=face)
 
 
-CHARACTERS = {"thanos": Thanos, "loki": Loki, "thor": Thor, "cyclops": Cyclops}
+class AntMan:
+    name = "Ant-Man"
+    gesture = "Make a fist with your thumb up, then press it down"
+    farewell = "Does anyone have any orange slices?"
+    uses_face = False
+
+    def __init__(self, config):
+        self.pause, self.starts, self.seconds, self.rest = 0.0, 0.1, 0.55, 0.0
+        self.detector = ButtonDetector()
+
+    def reset(self):
+        self.detector.reset()
+
+    def look(self, when, hands, heard, listening, face):
+        return self.detector.update(when, hands)
+
+    def sounds(self, yours):
+        shrink = sound.yours(yours, "antman")
+        shrink = sound.load(SOUNDS / "loki.mp3") if shrink is None else shrink
+        level = sound.levels(shrink)
+        loud = np.nonzero(level > 0.5 * level.max())[0] * sound.STEP
+        self.starts = max(0.05, float(loud[0]))  # you shrink while it's loud, but always quickly
+        self.seconds = self.starts + float(np.clip(loud[-1] + sound.STEP - loud[0], 0.4, 0.6))
+        over = min(len(shrink) / sound.RATE, self.seconds + 1.6)
+        self.rest = over - self.seconds
+        shrink = sound.cut(shrink, over, 0.8) * min(0.8, 0.25 / level.max())
+        return {1: shrink, -1: shrink}
+
+    def effect(self, room, person, side, face):
+        return Shrink(room, person, side, self.starts, self.seconds, rest=self.rest)
+
+
+CHARACTERS = {"thanos": Thanos, "loki": Loki, "thor": Thor, "cyclops": Cyclops, "antman": AntMan}

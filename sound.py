@@ -89,6 +89,17 @@ def load(path, longest=6.0):
     return samples.astype(np.float32)
 
 
+def cut(samples, seconds, fade):
+    """The first `seconds` of it. If that cuts something off, it fades out over the last `fade`."""
+    size, fade = round(seconds * RATE), round(fade * RATE)
+    if len(samples) <= size:
+        return samples
+    samples = samples[:size].copy()
+    fade = min(size, fade)
+    samples[-fade:] *= np.linspace(1, 0, fade, dtype=np.float32)[:, None]
+    return samples
+
+
 def levels(samples):
     """How loud it is in each STEP."""
     size = int(RATE * STEP)

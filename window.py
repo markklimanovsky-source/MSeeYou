@@ -1,4 +1,4 @@
-"""MSeeYou's window: the picture, the everyday buttons, and a page of settings."""
+"""MSeeYou's window: the picture, the everyday buttons, and pages for the characters and settings."""
 import ctypes
 import logging
 import time
@@ -25,6 +25,8 @@ class Window:
     Nothing here may wait for you, such as a menu or a message box: Discord's picture would freeze.
     """
 
+    ACROSS = 3  # characters in a row
+
     def __init__(self, app, icon=None):
         try:
             ctypes.windll.shcore.SetProcessDpiAwareness(1)  # sharp text on high-resolution screens
@@ -47,10 +49,12 @@ class Window:
         self.scale = min(1.5, max(1.0, self.root.winfo_fpixels("1i") / 96))
         self.size = self.px(640), self.px(360)
         self.switches = {on: self._switch_picture(on) for on in (False, True)}
-        self.main, self.settings = (tk.Frame(self.root, bg=BACK) for _ in range(2))
-        for page in (self.main, self.settings):
+        self.main, self.picker, self.settings = self.pages = [
+            tk.Frame(self.root, bg=BACK) for _ in range(3)]
+        for page in self.pages:
             page.grid(row=0, column=0, sticky="nsew")
         self._build_main()
+        self._build_picker()
         self._build_settings()
         self.turn_to(self.main)
         self.root.update_idletasks()
@@ -96,22 +100,13 @@ class Window:
         self.save = self._button(page, "Save background", lambda: self.app.save_background(now()),
                                  PURPLE, BACK)
         self.enable = self._button(page, "Turn gestures back on", self.app.toggle_enabled, PURPLE, BACK)
-        self.cards = tk.Frame(page, bg=BACK)
-        self.cards.pack(fill="x", padx=gap, pady=(gap, 0))
-        self.card = {}
-        for i, (name, character) in enumerate(self.app.characters.items()):
-            card = tk.Frame(self.cards, bg=PANEL, cursor="hand2", highlightthickness=self.px(2))
-            card.grid(row=0, column=i, sticky="nsew", padx=(
-                gap // 2 if i else 0, gap // 2 if i < len(self.app.characters) - 1 else 0))
-            self.cards.columnconfigure(i, weight=1, uniform="cards")
-            title = tk.Label(card, text=character.name, bg=PANEL, fg=TEXT, font=self.font(15, "bold"))
-            about = tk.Label(card, text=character.gesture, bg=PANEL, fg=DIM, font=self.font(12),
-                             justify="left", wraplength=self.size[0] // len(self.app.characters) - 4 * gap)
-            title.pack(anchor="w", padx=gap, pady=(self.px(6), 0))
-            about.pack(anchor="w", padx=gap, pady=(0, self.px(7)))
-            for part in (card, title, about):
-                part.bind("<Button-1>", lambda event, name=name: self.app.pick(name))
-            self.card[name] = card
+        self.chosen = tk.Frame(page, bg=PANEL, cursor="hand2")
+        self.chosen.pack(fill="x", padx=gap, pady=(gap, 0))
+        self.change = self._button(self.chosen, "Change character", lambda: self.turn_to(self.picker))
+        self.change.pack(side="right", padx=gap)
+        self.chosen_name, self.chosen_gesture = self._title_and_text(self.chosen)
+        for part in (self.chosen, self.chosen_name, self.chosen_gesture):
+            part.bind("<Button-1>", lambda event: self.turn_to(self.picker))
 
         self.foot = tk.Frame(page, bg=BACK)
         self.foot.pack(side="bottom", fill="x", padx=gap, pady=gap)
@@ -131,13 +126,44 @@ class Window:
             button.bind("<Leave>", lambda event: self._point_at(None), add=True)
         self.stop = self._button(self.foot, "", lambda: self.app.stop(now()), RED, BACK)
 
-    def _build_settings(self):
-        page, gap = self.settings, self.px(12)
+    def _title_and_text(self, box, title="", text="", wrap=0):
+        gap = self.px(12)
+        title = tk.Label(box, text=title, bg=PANEL, fg=TEXT, font=self.font(15, "bold"))
+        text = tk.Label(box, text=text, bg=PANEL, fg=DIM, font=self.font(12), justify="left",
+                        wraplength=wrap)
+        title.pack(anchor="w", padx=gap, pady=(self.px(6), 0))
+        text.pack(anchor="w", padx=gap, pady=(0, self.px(7)))
+        return title, text
+
+    def _head(self, page, title):
+        gap = self.px(12)
         head = tk.Frame(page, bg=BACK)
         head.pack(fill="x", padx=gap, pady=gap)
         self._button(head, "Back", lambda: self.turn_to(self.main)).pack(side="left")
-        tk.Label(head, text="Settings", bg=BACK, fg=TEXT, font=self.font(18, "bold")
+        tk.Label(head, text=title, bg=BACK, fg=TEXT, font=self.font(18, "bold")
                  ).pack(side="left", padx=gap)
+
+    def _build_picker(self):
+        self._head(self.picker, "Characters")
+        gap = self.px(12)
+        cards = tk.Frame(self.picker, bg=BACK)
+        cards.pack(fill="x", padx=gap // 2)
+        for column in range(self.ACROSS):
+            cards.columnconfigure(column, weight=1, uniform="cards")
+        self.card = {}
+        for i, (name, character) in enumerate(self.app.characters.items()):
+            card = tk.Frame(cards, bg=PANEL, cursor="hand2", highlightthickness=self.px(2))
+            card.grid(row=i // self.ACROSS, column=i % self.ACROSS, sticky="nsew",
+                      padx=gap // 2, pady=(0, gap))
+            parts = self._title_and_text(card, character.name, character.gesture,
+                                         self.size[0] // self.ACROSS - 4 * gap)
+            for part in (card, *parts):
+                part.bind("<Button-1>", lambda event, name=name: self.pick(name))
+            self.card[name] = card
+
+    def _build_settings(self):
+        page, gap = self.settings, self.px(12)
+        self._head(page, "Settings")
 
         def row(title, about):
             line = tk.Frame(page, bg=PANEL)
@@ -183,6 +209,10 @@ class Window:
         self.page = page
         page.tkraise()
 
+    def pick(self, name):
+        self.app.pick(name)
+        self.turn_to(self.main)
+
     def _point_at(self, button):
         self.under_mouse = button
 
@@ -207,7 +237,7 @@ class Window:
         elif event.keycode == SPACE:
             self.app.stop(time.perf_counter())
         elif event.keycode == ESC:
-            if self.page is self.settings:
+            if self.page is not self.main:
                 self.turn_to(self.main)
             else:
                 self.app.hide()
@@ -291,9 +321,11 @@ class Window:
         busy = app.state in ("leaving", "gone")
         self._set(self.status, text=not busy and self._explained() or app.status(now))
         self._set(self.note, text=app.message if now < app.message_until else "")
-        above = dict(before=self.cards, fill="x", padx=gap, pady=(gap, 0))
+        above = dict(before=self.chosen, fill="x", padx=gap, pady=(gap, 0))
         self._place(self.save, app.enabled and not app.room.saved, **above)
         self._place(self.enable, not app.enabled, **above)
+        self._set(self.chosen_name, text=app.character.name)
+        self._set(self.chosen_gesture, text=app.character.gesture)
         for name, card in self.card.items():
             edge = PURPLE if name == app.choice else PANEL
             self._set(card, highlightbackground=edge, highlightcolor=edge)

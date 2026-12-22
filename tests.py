@@ -18,8 +18,8 @@ import numpy as np
 import sound
 import voice
 import winbits
-from effect import Bifrost, Dust, Illusion, OpticBlast, Room
-from hands import FINGERS, CatchDetector, FlipDetector, TempleDetector, straightness
+from effect import Bifrost, Dust, Illusion, OpticBlast, Room, Shrink
+from hands import FINGERS, ButtonDetector, CatchDetector, FlipDetector, TempleDetector, straightness
 from snap import ClickDetector, SnapConfirmer, SnapDetector, measure
 
 FPS = 30
@@ -231,6 +231,69 @@ class Catches(unittest.TestCase):
             "closing it while it moves": lambda t: (ease(t, 1, 0.2), 0.4 + 0.3 * t, 0.5, 0),
             "seen from the side": lambda t: (ease(t, 1, 0.2), 0.7, 0.5, 85),
             "turning around": lambda t: (0, 0.7, 0.5, 180 * ease(t, 1, 0.3)),
+        }
+        for what, motion in cases.items():
+            for fps in (30, 15):
+                self.assertEqual(self.times(motion, fps), 0, (what, fps))
+
+
+def thumb_fist(pressed, turned=0, tilt=0, curl=0.95):
+    """A fist with its thumb out (0), or down on the index finger (1)."""
+    points, flat = open_hand(0, curl=curl), open_hand(0)
+    side = points[6] + (-0.014, 0.004, 0.0)  # where the thumb lies against the index finger
+    for joint, share in ((2, 0.2), (3, 0.6), (4, 1.0)):
+        points[joint] += pressed * share * (side - flat[4])
+    a, b = np.radians(turned), np.radians(tilt)
+    turn = np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]])
+    lean = np.array([[np.cos(b), -np.sin(b), 0], [np.sin(b), np.cos(b), 0], [0, 0, 1]])
+    return points @ turn.T @ lean.T
+
+
+class Buttons(unittest.TestCase):
+    """`motion` gives (how far the thumb is pressed, x, y) at each moment, or None if it isn't seen."""
+
+    def times(self, motion, fps=FPS, seconds=3.0, detector=ButtonDetector, **shape):
+        rng, detector, count = np.random.default_rng(8), detector(), 0
+        for i in range(int(seconds * fps)):
+            now, hands = motion(i / fps), {}
+            if now is not None:
+                points = now[0] if np.ndim(now[0]) else thumb_fist(now[0], **shape)
+                points = points + rng.normal(0, 0.003, (21, 3))
+                hands = {"Right": (points, now[1] + rng.normal(0, 0.002), now[2])}
+            count += bool(detector.update(i / fps, hands))
+        return count
+
+    def test_pressing_the_button_counts_once(self):
+        for seconds in (0.07, 0.2, 0.35):
+            for shape in ({}, {"tilt": 80}, {"tilt": -80}, {"turned": 180}, {"turned": 50}, {"curl": 0.65}):
+                for fps in (30, 15):
+                    def motion(t):
+                        return ease(t, 1, seconds), 0.7, 0.5
+                    self.assertEqual(self.times(motion, fps, **shape), 1, (seconds, shape, fps))
+        for other in (CatchDetector, FlipDetector):
+            self.assertEqual(self.times(motion, detector=other), 0)
+
+    def test_a_missed_frame_is_no_problem(self):
+        def motion(t):
+            return None if 0.7 < t < 0.76 or 1.05 < t < 1.2 else (ease(t, 1, 0.2), 0.7, 0.5)
+        self.assertEqual(self.times(motion), 1)
+
+    def test_other_movements_do_nothing(self):
+        cases = {
+            "a thumbs up": lambda t: (0, 0.7, 0.5),
+            "just a fist": lambda t: (1, 0.7, 0.5),
+            "raising a fist": lambda t: (1, 0.7, 0.9 - 0.4 * ease(t, 0.8, 0.4)),
+            "sticking the thumb up": lambda t: (1 - ease(t, 1, 0.2), 0.7, 0.5),
+            "a thumbs up that's put away": lambda t: (ease(t, 1, 0.2), 0.7, 0.5 + 0.4 * ease(t, 1, 0.4)),
+            "a thumbs up that goes out of view": lambda t: (0, 0.7, 0.5) if t < 1.2 else None,
+            "a quick thumbs up": lambda t: (1 - ease(t, 1, .1) + ease(t, 1.3, .1), 0.7, 0.5),
+            "wiggling your thumb": lambda t: (0.5 - 0.5 * np.cos(t * 2 * np.pi / 0.4), 0.7, 0.5),
+            "moving about": lambda t: (ease(t, 1, 0.2), 0.3 + 0.2 * t, 0.5),
+            "an open hand": lambda t: (open_hand(0), 0.7, 0.5),
+            "an open hand that makes a fist": lambda t: (
+                open_hand(0) + ease(t, 1, 0.2) * (thumb_fist(1) - open_hand(0)), 0.7, 0.5),
+            "a thumbs up that opens": lambda t: (
+                thumb_fist(0) + ease(t, 1, 0.2) * (open_hand(0) - thumb_fist(0)), 0.7, 0.5),
         }
         for what, motion in cases.items():
             for fps in (30, 15):
@@ -562,6 +625,58 @@ class OpticBlasts(unittest.TestCase):
                     if 0.4 < effect.clock < 0.5:
                         self.assertGreater(picture.min(), 215)  # nobody's seen when it ends
                 np.testing.assert_array_equal(picture, room)
+
+
+class Shrinks(unittest.TestCase):
+    def test_you_shrink_out_of_the_picture_and_leave_a_trail(self):
+        room, frame, mask = scene()
+        for fps in (30, 15, 10):
+            effect, times, seen = Shrink(room, mask, 1, 0.1, 0.55, rest=0.6), [], {}
+            while not effect.finished:
+                self.assertLess(effect.clock, 3)
+                start = time.perf_counter()
+                picture = effect.step(frame, mask if effect.needs_person else None, 1 / fps)
+                times.append(1000 * (time.perf_counter() - start))
+                self.assertEqual((picture.shape, picture.dtype), (room.shape, np.uint8))
+                seen[effect.clock] = np.abs(picture.astype(np.int16) - room).max(axis=2)
+                if effect.clock < 0.1 - 1e-6:
+                    self.assertIs(picture, frame)
+            np.testing.assert_array_equal(picture, room)
+            self.assertEqual(len(effect.trail), Shrink.TRAIL)  # also when it's slow
+            whole = np.abs(frame.astype(np.int16) - room).max(axis=2)
+            if fps == 30:
+                print(f"\n  shrink: {np.median(times):.1f} ms typical, {max(times):.1f} ms worst")
+                for clock, now in seen.items():
+                    if 0.15 < clock < 0.5:  # what the picture's edge cut off is never seen
+                        self.assertGreater(now[-1, 560:720].min(), 15, clock)
+                    if 0.25 < clock < 0.4:  # he's smaller, but a thin copy is still where he was
+                        head = now[170:200, 620:660].mean()
+                        self.assertTrue(4 < head < 0.6 * whole[170:200, 620:660].mean(), (clock, head))
+                after = [now.sum() for clock, now in seen.items() if clock > 0.55]
+                self.assertEqual(after, sorted(after, reverse=True))
+            self.assertLess(max(now.max() for clock, now in seen.items() if clock > 1.0), 1)
+
+    def test_he_has_no_halo_of_the_wall(self):
+        room, frame, _ = scene()
+        room[:], wall = (40, 40, 40), (250, 250, 250)  # a wall that's far brighter than the empty room
+        _, person, mask = scene()
+        frame = np.where(mask[..., None] > 0.5, person // 3, np.uint8(wall))
+        effect = Shrink(room, mask, 1, 0.0, 0.5)
+        effect.THIN = effect.EDGE = 0  # without the copies
+        for _ in range(8):
+            picture = effect.step(frame, mask, 1 / FPS)
+        x, y, w, h = effect.box
+        settled = cv2.addWeighted(effect.behind, 0, room, 1, 0)
+        effect.behind = settled
+        effect._draw(settled, 0.3)
+        self.assertLess(settled.max(), 110)
+
+    def test_nobody_there(self):
+        room, frame, mask = scene()
+        effect = Shrink(room, np.zeros_like(mask), 1)
+        while not effect.finished:
+            picture = effect.step(frame, np.zeros_like(mask), 1 / FPS)
+        np.testing.assert_array_equal(picture, room)
 
 
 class Backgrounds(unittest.TestCase):
@@ -963,6 +1078,33 @@ class Leaving(unittest.TestCase):
         self.run_for(7)
         self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
 
+    def test_antman_leaves_with_the_button_on_his_glove(self):
+        eyes, pressed = self.app.eyes, [None]
+        eyes.hands.side_effect = lambda frame: {} if pressed[0] is None else {
+            "Right": (thumb_fist(pressed[0]), 0.7, 0.5)}
+        self.app.watcher.video_on = True
+        for name, state in (("thor", "live"), ("antman", "leaving")):
+            self.app.pick(name)
+            for pressed[0] in (None, 0, 1):
+                self.assertEqual(self.app.state, "idle" if name == "thor" and pressed[0] is None else "live")
+                self.run_for(0.5 if pressed[0] else 0.7)
+            self.assertEqual((self.app.state, self.presses), (state, []))
+        self.assertIsInstance(self.app.effect, Shrink)
+        self.run_for(5)
+        self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
+
+    def test_the_shrinking_follows_its_sound(self):
+        from characters import AntMan
+        part = lambda s, level: np.full((int(s * sound.RATE), 2), level, np.float32)
+        for parts, starts, ends in (((part(2, .5),), 0.05, 0.65), ((part(.3, .03), part(.5, .5), part(3, .03)), .3, .8),
+                                    ((part(.2, .5),), .05, .45)):
+            ant = AntMan({})
+            with mock.patch.object(sound, "yours", lambda *_: np.concatenate(parts)):
+                samples = ant.sounds(Path("nowhere"))[1]
+            self.assertAlmostEqual(ant.starts, starts, delta=0.06)
+            self.assertAlmostEqual(ant.seconds, ends, delta=0.06)
+            self.assertLessEqual(len(samples) / sound.RATE, ant.seconds + 1.61)
+
     def test_the_beams_follow_their_sound(self):
         from characters import Cyclops
         rate, quiet = sound.RATE, lambda s: np.full((int(s * sound.RATE), 2), 0.03, np.float32)
@@ -988,9 +1130,9 @@ class Leaving(unittest.TestCase):
 
     def test_the_choice_of_character_is_remembered(self):
         import app
-        self.app.all_sounds = {"thanos": {1: "snap"}, "loki": {1: "vanish"}, "thor": {1: "beam"}, "cyclops": {1: "zap"}}
+        self.app.all_sounds = {name: {1: name} for name in self.app.characters}
         self.app.pick("loki")
-        self.assertEqual(self.app.sounds, {1: "vanish"})
+        self.assertEqual(self.app.sounds, {1: "loki"})
         self.assertEqual(app.MSeeYou(self.app.config, self.args, None).character.name, "Loki")
         self.app.pick("thanos")
         self.assertEqual(app.MSeeYou(self.app.config, self.args, None).character.name, "Thanos")
@@ -1129,7 +1271,7 @@ class Menu(unittest.TestCase):
                         for window.capturing in (True, False):
                             window.refresh(self.now)
                             window.root.update_idletasks()
-                            for page in (window.main, window.settings):
+                            for page in window.pages:
                                 self.assertLessEqual(page.winfo_reqwidth(), window.size[0])
                             self.assertLess(window.root.winfo_reqheight(), 680 * window.scale)
         window.capturing = False
@@ -1164,9 +1306,24 @@ class Menu(unittest.TestCase):
         self.assertIs(window.page, window.main)
         self.assertIsNotNone(app.capture_at)
 
+    def test_choosing_a_character(self):
+        window, app = self.window, self.app
+        for name in list(app.characters)[::-1]:
+            window.change.invoke()
+            self.assertIs(window.page, window.picker)
+            self.key(0x1B)  # Esc goes back
+            self.assertIs(window.page, window.main)
+            window.change.invoke()
+            window.pick(name)
+            window.refresh(self.now)
+            self.assertIs(window.page, window.main)
+            self.assertEqual((app.choice, window.chosen_name["text"]), (name, app.characters[name].name))
+            self.assertEqual(window.chosen_gesture["text"], app.characters[name].gesture)
+        self.assertLess(window.ACROSS, 4)  # or their boxes get cramped
+
     def test_stop_replaces_the_buttons_and_space_works_on_every_page(self):
         self.app.watcher.video_on = True
-        for page in (self.window.main, self.window.settings):
+        for page in self.window.pages:
             self.run_for(1)
             self.app.begin(self.now, self.frame, None)
             self.window.turn_to(page)

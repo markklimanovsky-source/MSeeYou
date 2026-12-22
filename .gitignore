@@ -9,6 +9,7 @@ dist/
 /loki.*
 /thor.*
 /cyclops.*
+/antman.*
 # Personal recordings
 test-recording.csv
 trace-*.csv

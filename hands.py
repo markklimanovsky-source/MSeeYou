@@ -1,5 +1,5 @@
 """Recognising a hand that's held up open and still, and what it quickly does next: turn around, or
-close into a fist. And two fingers held beside an eye.
+close into a fist. A thumb that presses down on a fist. And two fingers held beside an eye.
 
 There's no click to back these up, so they're strict: a wave moves the hand and keeps the same side
 to the camera, and hands that move while you talk are rarely open, still and square to it first.
@@ -20,16 +20,28 @@ CLOSE = 0.31        # seconds from the last look at it open to the first at it c
 GRIP = 0.30         # seconds that the fist must last, or waving with your fingers would count
 GRAB = 0.09         # how far the wrist may move meanwhile
 BENT = 0.88         # measured beside a head: loosely bent fingers are up to 0.85, straight ones from 0.95
+FIST = 0.75         # fingers less straight than this make a fist, also a loose one
+OUT = 0.42          # how far the thumb is from the index finger, in palm lengths, when it sticks out
+PRESSED = 0.30      # ...and when it's pressed down on that finger
 NEAR = 0.12         # a hand this close to where one just was is the same hand
 LOST = 0.30         # seconds a hand may go unseen, because it blurs as it turns
 
-Look = namedtuple("Look", "t x y side straight up")
+Look = namedtuple("Look", "t x y side straight up thumb")
 
 
 def straightness(points, finger):
     knuckle, *_, tip = finger
     length = sum(np.linalg.norm(points[b] - points[a]) for a, b in zip(finger, finger[1:]))
     return np.linalg.norm(points[tip] - points[knuckle]) / (length + 1e-9)
+
+
+def thumb_away(points):
+    """How far the tip of the thumb is from the first two parts of the index finger, in palm lengths."""
+    tip, near = points[4], []
+    for a, b in ((points[5], points[6]), (points[6], points[7])):
+        along = np.dot(tip - a, b - a) / (np.dot(b - a, b - a) + 1e-9)
+        near.append(np.linalg.norm(tip - a - np.clip(along, 0, 1) * (b - a)))
+    return min(near) / (np.linalg.norm(points[9] - points[0]) + 1e-9)
 
 
 def look_at(t, points, x, y, flat=None):
@@ -39,7 +51,7 @@ def look_at(t, points, x, y, flat=None):
     side = float(across[2] / (np.linalg.norm(across) + 1e-9))
     straight = np.mean([straightness(points, finger) for finger in FINGERS])
     up = points[12][1] < points[0][1]  # fingers above the wrist
-    return Look(t, x, y * 9 / 16, side, float(straight), bool(up))
+    return Look(t, x, y * 9 / 16, side, float(straight), bool(up), float(thumb_away(points)))
 
 
 class HeldHand:
@@ -121,6 +133,27 @@ class CatchDetector(HeldHand):
         return held is not None and closed.t - path[held].t <= CLOSE \
             and apart(closed, path[held]) < GRAB \
             and self._held(path[held:], 1 if path[held].side > 0 else -1)
+
+
+class ButtonDetector(HeldHand):
+    """A fist with the thumb out presses the thumb down on the index finger, as on Ant-Man's glove.
+    The hand stays where it is, or putting it away after a thumbs up would count."""
+
+    HOLD, PRESS, GRIP = 0.40, 0.31, 0.25  # seconds the thumb is out, moves, and stays down
+
+    def _done(self, path):
+        now = path[0]
+        def here(look):
+            return look.straight < FIST and apart(look, now) < STILL
+        first = next((i for i, look in enumerate(path) if not here(look) or look.thumb > PRESSED), len(path))
+        if first == 0 or now.t - path[first - 1].t < self.GRIP:
+            return False
+        out = next((i for i in range(first, len(path)) if path[i].thumb > OUT), None)
+        if out is None or path[first - 1].t - path[out].t > self.PRESS:
+            return False
+        before = [look for look in path[out:] if path[out].t - look.t <= self.HOLD + 0.1]
+        good = sum(here(look) and look.thumb > OUT for look in before)
+        return before[0].t - before[-1].t >= self.HOLD and good >= 0.8 * len(before)
 
 
 def beside_eye(hand, face):

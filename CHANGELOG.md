@@ -6,6 +6,9 @@ project had a repository.
 ## Unreleased
 
 - New character: **Cyclops**. Hold two fingers beside your eye, and a red beam bursts out of your eyes.
+- New character: **Ant-Man**. Make a fist with your thumb up and press the thumb down, and you shrink out
+  of the picture.
+- The characters have their own page. The main page shows the one you chose.
 - Thor's beam shoots up in a quarter of a second, right when its sound stops being loud.
 
 ## 0.3.0
