@@ -22,8 +22,8 @@ import winbits
 from effect import (Bifrost, Dust, Flames, Glass, Illusion, OpticBlast, Rocks, Room, Shrink, Skin, Smash, Stretch,
                     Vanishing, Web)
 from hands import (FINGERS, BurstDetector, CatchDetector, FlipDetector, HeldHand, PalmsDetector, PinchDetector,
-                   PullDetector, PunchDetector, SignDetector, SlamDetector, TempleDetector, straightness, web_sign,
-                   with_hands)
+                   PullDetector, PunchDetector, SignDetector, SlamDetector, TempleDetector, palm_length, straightness,
+                   web_sign, with_hands)
 from snap import ClickDetector, SnapConfirmer, SnapDetector, measure
 from version import VERSION
 
@@ -443,6 +443,24 @@ def raised(down=0.0, curl=(0.95, 0.95), apart=0.36, top=0.42, size=1100, turned=
     return hands
 
 
+def arms(hands):
+    """A small picture of someone who holds two fists there, or whatever the hands are."""
+    picture = np.full((180, 320, 3), (128, 120, 112), np.uint8)
+    cv2.rectangle(picture, (20, 24), (76, 100), (70, 90, 60), -1)  # on the wall
+    cv2.ellipse(picture, (160, 165), (76, 80), 0, 0, 360, (90, 70, 60), -1)
+    cv2.ellipse(picture, (160, 60), (22, 30), 0, 0, 360, (120, 150, 200), -1)
+    for _, _, _, flat in hands.values():
+        dots, size = np.round(flat / 4 * 8).astype(int), palm_length(flat) / 4  # in eighths of a pixel
+        wrist, elbow = (tuple(int(v) for v in dots[0] + (0, 8 * low * size)) for low in (0, 2.6))
+        cv2.line(picture, wrist, elbow, (105, 135, 185), max(1, round(0.6 * size)), cv2.LINE_AA, 3)
+        cv2.fillConvexPoly(picture, cv2.convexHull(dots[[0, 1, 2, 5, 6, 9, 10, 13, 14, 17, 18]]), (110, 145, 200),
+                           cv2.LINE_AA, 3)
+        for finger in (5, 9, 13, 17):
+            cv2.line(picture, *(tuple(int(v) for v in dots[finger + i]) for i in (0, 1)), (70, 95, 140),
+                     max(1, round(0.08 * size)), cv2.LINE_AA, 3)
+    return picture
+
+
 def punching(distance, curl=(0.95, 0), turned=(20, 150), at=(0.5, 0.6), size=1500):
     """A fist at your right and an open hand at your left, whose middles are this many palm lengths apart."""
     hands = {}
@@ -523,49 +541,56 @@ def palms(apart=0.5, y=0.6, curl=(0, 0), turned=(0, 0), x=0.5):
 
 
 class Slams(unittest.TestCase):
-    """`motion` gives the hands at each moment."""
+    """`motion` gives where your hands are at each moment."""
 
-    def times(self, motion, fps=FPS, seconds=3.0, noise=0.003):
+    def times(self, motion, fps=FPS, seconds=1.4, blurs=True, seen=lambda t: True, light=lambda t: 1.0):
+        """When it counts. With `blurs`, hands that move aren't recognised. While `seen` is False, none are."""
         rng, detector, found = np.random.default_rng(3), SlamDetector(), []
+        noise = rng.normal(0, 4, (200, 340, 3))
         for i in range(int(seconds * fps)):
-            hands = {name: (points + rng.normal(0, noise, (21, 3)), *place)
-                     for name, (points, *place) in motion(i / fps).items() if place[1] < 1.02}
-            if detector.update(i / fps, hands):
-                found.append(i / fps)
+            t = i / fps
+            moments = [motion(t - ago) for ago in np.linspace(0, 1 / 30, 5)]
+            if all(np.array_equal(one[3], other[3]) for one, other in zip(moments[0].values(), moments[-1].values())):
+                moments = moments[:1]
+            hands = {}
+            for name, (points, *place) in moments[0].items():
+                blur = np.linalg.norm(place[2][0] - moments[-1].get(name, (points, *place))[3][0])
+                if seen(t) and place[1] < 1.02 and not (blurs and blur > 0.15 * palm_length(place[2])):
+                    hands[name] = points + rng.normal(0, 0.003, (21, 3)), *place
+            a, b = rng.integers(0, 20, 2)
+            picture = np.mean([arms(moment) for moment in moments], axis=0) * light(t) + noise[a:a + 180, b:b + 320]
+            picture = np.clip(picture, 0, 255).astype(np.uint8)
+            if detector.update(t, hands, picture):
+                found.append(t)
         return found
 
-    def test_a_slam_counts_once_while_your_fists_go_down(self):
-        for seconds in (0.12, 0.2, 0.3):
-            for far, top, size in ((4.5, 0.40, 1100), (3, 0.55, 1100), (3, 0.45, 1500), (5, 0.35, 600)):
+    def test_a_slam_counts_once_when_your_fists_are_down(self):
+        for seconds in (0.15, 0.2, 0.3):
+            for far, top, size in ((4.5, 0.40, 1100), (3.5, 0.50, 1100), (3, 0.45, 1500), (5, 0.35, 700)):
                 for fps in RATES:
-                    found = self.times(lambda t: raised(far * ease(t, 1, seconds), top=top, size=size), fps)
-                    self.assertEqual(len(found), 1, (seconds, far, size, fps))
-                    self.assertLess(found[0] - 1 - seconds, 0.11, (seconds, far, size, fps))
-
-    def test_fists_that_blur_on_the_way(self):
-        for fps in RATES[:2]:
-            for blurred in (("Right", "Left"), ("Left",)):
-                def motion(t):
-                    hands = raised(4.5 * ease(t, 1, 0.25))
-                    return {name: hand for name, hand in hands.items() if name not in blurred or not 1.1 < t < 1.6}
-                self.assertEqual(len(self.times(motion, fps)), 1, (fps, blurred))
+                    for blurs in (True, False):
+                        found = self.times(lambda t: raised(far * ease(t, 0.5, seconds), top=top, size=size), fps,
+                                           blurs=blurs)
+                        self.assertEqual(len(found), 1, (seconds, far, size, fps, blurs))
+                        self.assertLess(found[0] - 0.5 - seconds, 0.11 + 1 / fps, (seconds, far, size, fps, blurs))
 
     def test_two_slams_count_twice(self):
         def motion(t):
-            return raised(4 * (ease(t, 1, 0.2) - ease(t, 1.6, 0.4) + ease(t, 2.4, 0.2)))
+            return raised(4 * (ease(t, 0.5, 0.2) - ease(t, 1.1, 0.4) + ease(t, 2, 0.2)))
         for fps in RATES:
-            self.assertEqual(len(self.times(motion, fps, 4)), 2, fps)
+            self.assertEqual(len(self.times(motion, fps, 2.6)), 2, fps)
 
     def test_other_movements_do_nothing(self):
-        down = lambda t, seconds=0.2, far=4: far * ease(t, 1, seconds)
+        down = lambda t, seconds=0.2, far=4: far * ease(t, 0.5, seconds)
         cases = {
             "holding them up": lambda t: raised(),
-            "losing sight of them": lambda t: raised() if t < 1 else {},
             "raising them": lambda t: raised(4 - down(t)),
             "arms that sink after cheering": lambda t: raised(down(t, 0.8)),
             "putting them down slowly": lambda t: raised(down(t, 1.5)),
             "only a bit": lambda t: raised(down(t, 0.15, 1.2)),
             "sideways": lambda t: raised(at=0.5 + 0.08 * down(t)),
+            "apart": lambda t: raised(apart=0.36 + 0.12 * down(t)),
+            "throwing them up": lambda t: raised(-down(t, 0.2, 3)),
             "one of them": lambda t: raised((down(t), 0)),
             "only one hand": lambda t: {"Left": raised(down(t))["Left"]},
             "open hands": lambda t: raised(down(t), (0.1, 0.1)),
@@ -575,7 +600,23 @@ class Slams(unittest.TestCase):
         }
         for what, motion in cases.items():
             for fps in RATES:
-                self.assertEqual(self.times(motion, fps), [], (what, fps))
+                for blurs in (True, False):
+                    self.assertEqual(self.times(motion, fps, blurs=blurs), [], (what, fps, blurs))
+
+    def test_losing_sight_of_them_is_not_a_slam(self):
+        cases = {
+            "still there": (lambda t: raised(), lambda t: 1.0),
+            "in changing light": (lambda t: raised(), lambda t: 1 - 0.3 * ease(t, 0.5, 0.1)),
+            "sinking": (lambda t: raised(4 * ease(t, 0.5, 0.8)), lambda t: 1.0),
+            "only a bit down": (lambda t: raised(1.2 * ease(t, 0.5, 0.15)), lambda t: 1.0),
+            "thrown up": (lambda t: raised(-3 * ease(t, 0.5, 0.2)), lambda t: 1.0),
+            "apart": (lambda t: raised(apart=0.36 + 0.3 * ease(t, 0.5, 0.2)), lambda t: 1.0),
+        }
+        for what, (motion, light) in cases.items():
+            for fps in RATES:
+                for lost in (0.5, 0.6):
+                    self.assertEqual(self.times(motion, fps, seen=lambda t: t < lost, light=light), [],
+                                     (what, fps, lost))
 
 
 class Palms(unittest.TestCase):

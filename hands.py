@@ -1,6 +1,7 @@
 """Recognising a hand that's held up open and still, and what it quickly does next: turn around, or
 close into a fist. A fist that bursts open. A thumb and index finger that pinch. Two fingers held beside
-an eye. And with both hands: something invisible that's pulled apart, or two open palms.
+an eye. And with both hands: something invisible that's pulled apart, two open palms, a fist that's punched
+into a palm, or two fists that are slammed down.
 
 There's no click to back these up, so they're strict: a wave moves the hand and keeps the same side
 to the camera, and hands that move while you talk are rarely open, still and square to it first.
@@ -506,28 +507,37 @@ class SignDetector:
 
 
 class SlamDetector:
-    """Both fists are held up, and then slammed down together. On the way they can blur so much that they aren't
-    seen any more, so then it's enough that they started."""
+    """Both fists are held up, and then slammed down together. Mostly they blur too much on the way to be
+    recognised. Then the pictures tell: where the fists and forearms were it's empty now, the top first, and
+    above and beside them nothing has changed."""
 
     FIST = 0.76  # how straight the fingers are at most
     HIGH = 0.62  # how far down the picture they may be held up, from 0 to 1
     HOLD, STILL = 0.15, 0.9  # seconds that they're held up first, and how far they may drift meanwhile
-    SLAM = 0.40  # seconds that they take to get down
-    START, DOWN = 0.5, 2.0  # how far they've gone down before they may be lost, and to count without that
-    FAST = 9.0  # palm lengths a second
+    LATE = 0.7  # seconds after they were last seen held up
+    DOWN = 2.0  # how far they must go
+    FOLLOWED = 14.0  # palm lengths a second at least, if they're recognised all the way: slams measured 16 to 80,
+    # and arms that just sink up to 12
+    EMPTIED = 11.5, 10.6  # ...and from the pictures, until the wrist's and the forearm's place are empty: from
+    # 11.1 to 37, and up to 11 and 10.2
+    SIDEWAYS = 60.0  # then it all empties at once
+    SMALL = 160, 90  # pixels of the pictures to compare
+    EMPTY = 6.0  # how much a place must change, from 0 to 255
+    ALIKE = 0.75  # how alike a fist looks that only moved a bit: from 0.8. After a slam, others are up to 0.7
 
     def __init__(self):
         self.reset()
 
     def reset(self):
-        self.past = deque()  # (time, the look at the hand on the left or None, and at the one on the right)
+        self.past = deque()  # (time, look at the hand on the left or None, at the one on the right, small picture)
 
-    def update(self, t, hands):
+    def update(self, t, hands, frame):
         """Returns the name of one of the hands, or None."""
         while self.past and t - self.past[0][0] > 1.2:
             self.past.popleft()
-        looks = {name: look_at(t, *hand) for name, hand in hands.items()}
-        self.past.append((t, *self._sides(list(looks.values()))))
+        looks = [look_at(t, *hand) for hand in hands.values()]
+        small = cv2.resize(frame, self.SMALL, interpolation=cv2.INTER_AREA).astype(np.float32)
+        self.past.append((t, *self._sides(looks), small))
         if not self._slammed(t):
             return None
         self.reset()
@@ -547,22 +557,20 @@ class SlamDetector:
         held = self._held(t)
         if held is None:
             return False
-        since, tops = held
-        seen = [[past[side] for past in self.past if past[side] and past[0] >= since] for side in (1, 2)]
-        return all(self._down(t, looks, top) for looks, top in zip(seen, tops))
+        past = [entry for entry in self.past if entry[0] >= held[0]]
+        return all(self._down(past, side, held[1]) for side in (1, 2))
 
     def _held(self, t):
-        """Since when both fists were held up the last time, and where each was highest. Or None."""
+        """From when to when both fists were held up the last time. Or None."""
         for end in range(len(self.past) - 2, -1, -1):
             when = self.past[end][0]
-            if t - when > self.SLAM + LOST:
+            if t - when > self.LATE:
                 return None
-            window = [past for past in self.past if when - self.HOLD - LOST / 2 < past[0] <= when]
-            both = [(left, right) for _, left, right in window if left and right]
-            if len(both) < 2 or both[-1][0].t < when or when - both[0][0].t < self.HOLD:
-                continue
-            if all(self._up(looks) for looks in zip(*both)):
-                return both[0][0].t, [min(looks, key=lambda look: look.y) for looks in zip(*both)]
+            both = [entry[1:3] for entry in self.past
+                    if when - self.HOLD - LOST / 2 < entry[0] <= when and entry[1] and entry[2]]
+            if both and both[-1][0].t == when and when - both[0][0].t >= self.HOLD \
+                    and all(self._up(looks) for looks in zip(*both)):
+                return both[0][0].t, when
         return None
 
     def _up(self, looks):
@@ -571,13 +579,77 @@ class SlamDetector:
             and max(look.y for look in looks) < self.HIGH * 9 / 16 \
             and max(apart(look, looks[-1]) for look in looks) < self.STILL
 
-    def _down(self, t, looks, top):
-        """Whether a hand went down from there quickly enough, or was lost on the way."""
-        last = looks[-1]
-        gone = [(look.y - top.y) / top.size for look in looks]
-        if gone[-1] < self.START or gone[-1] < self.DOWN and t - last.t < 0.06:
+    def _down(self, past, side, when):
+        """Whether a hand that was held up until then went down quickly enough."""
+        looks = [entry[side] for entry in past if entry[side]]
+        if past[-1][side]:  # it's recognised now
+            top = min((look for look in looks if look.t <= when), key=lambda look: look.y)
+            gone = [(look.y - top.y) / top.size for look in looks]
+            if gone[-1] < self.DOWN:
+                return False
+            left = max(i for i, far in enumerate(gone) if far <= 0.3)
+            there = next(i for i, far in enumerate(gone) if i > left and far >= self.DOWN)
+            if gone[there] - gone[left] >= self.FOLLOWED * (looks[there].t - looks[left].t):
+                return True
+        return self._emptied(past, side, looks, when)
+
+    def _emptied(self, past, side, looks, when):
+        """The same from the pictures alone."""
+        times, pictures = np.array([entry[0] for entry in past]), np.stack([entry[3] for entry in past])
+        held = [min(looks, key=lambda look: abs(look.t - time)) for time in times[times <= when]]
+        spots = [self._spots(look, 1 if side == 2 else -1) for look in held]
+        changes = [np.abs(pictures[i] - pictures[i - 1])[spots[i][0]] for i in range(1, len(held))]
+        moved = [change.mean() if min(change.shape[:2]) > 2 else np.inf for change in changes]
+        if not moved or min(moved) == np.inf:  # it's at the edge of the picture
             return False
-        left = max(i for i, far in enumerate(gone) if far <= 0.3)
-        there = next(i for i, far in enumerate(gone) if i > left and far >= min(self.DOWN, gone[-1]))
-        took = looks[there].t - looks[left].t
-        return took <= self.SLAM and gone[there] - gone[left] >= self.FAST * took
+        still = 1 + int(np.argmin(moved))  # when they were held most still
+        fist, *arm, above, beside = spots[still]
+        before = (pictures[still] + pictures[still - 1]) / 2
+        light = np.median((pictures - before)[:, ::4, ::4], axis=(1, 2), keepdims=True)  # it may change too
+        pictures = pictures - light
+
+        def differs(spot, picture):
+            return np.abs(pictures[:, spot[0], spot[1]] - picture[spot]).mean(axis=(1, 2, 3))
+
+        least = max(self.EMPTY, 2 * min(moved))
+        change = differs(fist, before)[-1]
+        if change < least or any(before[spot].size and differs(spot, before)[still:].max() > change / 2
+                                 for spot in (above, beside)):
+            return False
+        reach = round(1.5 * held[still].size * self.SMALL[0])
+        near = tuple(slice(max(0, part.start - reach), part.stop + reach) for part in fist)
+        if cv2.matchTemplate(pictures[-1][near], before[fist], cv2.TM_CCOEFF_NORMED).max() > self.ALIKE:
+            return False
+        empty = 1 - differs(fist, pictures[-1]) / change
+        start = self._passes(times, empty, 0.3)
+        if start is None or empty[-2] < 0.85:  # it's still moving
+            return False
+        for far, fast, spot in zip((1.4, 2.4), self.EMPTIED, arm):  # how far the fist goes until this is empty
+            change = differs(spot, before)[-1] if before[spot].size else 0
+            if change < least:
+                return False
+            empty = 1 - differs(spot, pictures[-1]) / change
+            end = self._passes(times, empty, 0.7)
+            if end is not None and empty[-2] >= 0.85 and fast <= far / max(end - start, 1e-6) <= self.SIDEWAYS:
+                return True
+        return False
+
+    def _spots(self, look, outwards):
+        """Where the fist, the wrist, the forearm, and what's above and beside the fist are in the small pictures."""
+        x, y, size = (self.SMALL[0] * value for value in (look.x, look.y, look.size))
+        spots = []
+        for near, top, far, bottom in ((-0.6, -1.1, 0.6, 0), (-0.7, 0, 0.7, 1), (-0.7, 1, 0.7, 2),
+                                       (-0.6, -2.8, 0.6, -1.8), (1.2, -1.6, 2.2, -0.2)):  # palms from the wrist
+            rows = np.clip([y + top * size, y + bottom * size], 0, self.SMALL[1]).round().astype(int)
+            columns = np.clip(sorted([x + outwards * near * size, x + outwards * far * size]), 0, self.SMALL[0])
+            spots.append((slice(*rows), slice(*columns.round().astype(int))))
+        return spots
+
+    @staticmethod
+    def _passes(times, values, level):
+        """When these values rise through this level for the last time. Or None."""
+        below = np.flatnonzero(values < level)
+        if not len(below) or below[-1] == len(values) - 1:
+            return None
+        i = below[-1]
+        return times[i] + (level - values[i]) / (values[i + 1] - values[i]) * (times[i + 1] - times[i])

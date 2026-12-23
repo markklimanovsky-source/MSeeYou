@@ -353,8 +353,11 @@ class MSeeYou:
         if not self.enabled:
             return frame
         heard = self.mic.heard
-        face = self.eyes.face(frame) if hands and self.character.uses_face else None
-        hand = self.character.look(when, hands, heard, self.must_hear, face)
+        if getattr(self.character, "uses_frame", False):
+            more = frame
+        else:
+            more = self.eyes.face(frame) if hands and self.character.uses_face else None
+        hand = self.character.look(when, hands, heard, self.must_hear, more)
         if self.trace:
             self.write_trace(when, hands, heard, "GO" if hand else "")
         if hand:

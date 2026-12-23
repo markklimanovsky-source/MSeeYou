@@ -213,7 +213,7 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
 **Hulk**
 
 - Raise both fists beside your head, and hold them there for a moment. Both must be in the picture.
-- Then slam them down together, as if onto a table.
+- Then slam them down together, fast, as if onto a table. They may leave the picture.
 - One fist, open hands, or letting your arms sink doesn't count.
 - Your own face teaches it your skin's colour. So it works best when your face is in the picture, and with
   some light on it.

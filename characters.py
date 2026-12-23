@@ -1,7 +1,8 @@
 """The characters: each has a gesture, sounds, and a way to disappear. One is active at a time.
 
 To add one, write a class like these and put it in CHARACTERS. With `uses_face`, `look` is also told
-where your face is. With `hears`, the gesture has to be heard too.
+where your face is, and with `uses_frame` it gets the picture instead. With `hears`, the gesture has to be
+heard too.
 """
 from pathlib import Path
 
@@ -360,7 +361,7 @@ class Hulk:
     name = "Hulk"
     gesture = "Raise both fists, then slam them down"
     farewell = "Hulk smash!"
-    uses_face = False
+    uses_face, uses_frame = False, True
 
     def __init__(self, config):
         self.pause, self.breaks, self.rest = 0.0, 1.5, 0.0
@@ -370,8 +371,8 @@ class Hulk:
     def reset(self):
         self.detector.reset()
 
-    def look(self, when, hands, heard, listening, face):
-        return self.detector.update(when, hands)
+    def look(self, when, hands, heard, listening, frame):
+        return self.detector.update(when, hands, frame)
 
     def sounds(self, yours):
         """It starts with the slam. The camera breaks when it's loudest after that."""
