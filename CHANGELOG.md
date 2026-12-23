@@ -5,6 +5,8 @@ project had a repository.
 
 ## Unreleased
 
+## 0.6.0
+
 - New character: **Hulk**. Raise both fists and slam them down. Your skin turns green, the camera shakes and
   cracks, and then you smash it: the picture falls down in pieces, and nobody's behind them.
 - New character: **Black Panther**. Cross your arms on your chest with both fists up. Purple light rushes into
