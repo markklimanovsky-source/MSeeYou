@@ -1281,43 +1281,6 @@ class Webs(unittest.TestCase):
             self.assertGreater(len(after), 1)
             print(f"\n  web: {np.median(times):.1f} ms typical, {max(times):.1f} ms worst")
 
-    def test_you_can_see_it_fly_from_your_wrist_and_open_up(self):
-        room, frame, mask = scene()
-        flat = signing()["Right"][3]
-        palm = np.linalg.norm(flat[9] - flat[0])
-        for wall, wrist, fps in ((None, (900, 560), FPS), (235, (420, 500), FPS), (None, (640, 600), 15),
-                                 (235, (900, 560), 15)):
-            picture = frame if wall is None else np.full_like(frame, wall)
-            effect, flight = Web(room, mask, 1, 0.2, seed=3), []
-            effect.fingers = [np.float32(flat - flat[0] + wrist)]
-            while effect.clock - effect.shoots < effect.FLIES:
-                shown = effect.step(picture, mask.copy() if effect.needs_person else None, 1 / fps)
-                late = effect.clock - effect.shoots
-                if 0.02 < late < effect.FLIES:
-                    changed = cv2.absdiff(shown, picture).max(axis=2) > 40
-                    y, x = np.nonzero(changed)
-                    far = np.hypot(x - wrist[0], y - wrist[1])
-                    flight.append((late, far.min(), far.max(), changed.mean()))
-            late, near, far, share = np.transpose(flight)
-            self.assertGreaterEqual(len(late), 0.5 * fps)  # it takes long enough to see it
-            self.assertLess(near.max(), 0.3 * palm)  # it never comes off your wrist
-            self.assertGreater(np.diff(far).min(), -20)  # it only goes away from there
-            self.assertGreater(far[late < effect.REACHES][-1], 250)
-            self.assertLess(share[late < effect.OPENS].max(), 0.06)  # until it opens up, it doesn't hide you
-            self.assertGreater(np.mean(cv2.absdiff(shown, room).max(axis=2) > 12), 0.9, wall)  # it covers the picture
-
-    def test_it_is_shot_from_where_your_hand_is_by_then(self):
-        room, frame, mask = scene()
-        flat = np.float32(signing()["Right"][3])
-        effect, moved = Web(room, mask, 1, 0.2, seed=3), 0
-        effect.fingers = [flat, flat - (500, 0)]
-        while effect.needs_person:
-            moved += 15
-            effect.follow([] if moved == 45 else [flat - (500, 0), flat + (moved, 0)])  # in any order
-            effect.step(frame, mask.copy(), 1 / FPS)
-        self.assertGreater(moved, 60)
-        np.testing.assert_allclose(effect.wrist, flat[0] + (moved, 0), atol=1)
-
     def test_a_raised_arm_that_is_missing_in_your_outline_goes_too(self):
         room, frame, mask = scene()
         flat = signing()["Right"][3]
@@ -1699,7 +1662,6 @@ class Leaving(unittest.TestCase):
         eyes.you.side_effect = lambda frame, hands=None: self.mask
         eyes.hands.side_effect = lambda frame: self.hands()
         eyes.face.side_effect = lambda frame: None
-        eyes.lately = []
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         for name, value in {"Eyes": lambda: eyes, "Webcam": lambda wanted: webcam,
@@ -1908,7 +1870,6 @@ class Leaving(unittest.TestCase):
     def test_spiderman_leaves_with_the_web_sign(self):
         eyes, shown = self.app.eyes, [False]
         eyes.hands.side_effect = lambda frame: signing() if shown[0] else {}
-        eyes.lately = [(0.0, signing(x=0.72)["Right"])]  # the hand moves on a bit before the web is shot
         self.app.watcher.video_on = True
         for name, state in (("thor", "live"), ("torch", "live"), ("spiderman", "leaving")):
             self.app.pick(name)
@@ -1916,8 +1877,6 @@ class Leaving(unittest.TestCase):
                 self.run_for(0.7)
             self.assertEqual((self.app.state, self.presses), (state, []))
         self.assertIsInstance(self.app.effect, Web)
-        self.run_for(0.4)
-        np.testing.assert_allclose(self.app.effect.wrist, signing(x=0.72)["Right"][3][0], atol=1)
         self.run_for(5)
         self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
 

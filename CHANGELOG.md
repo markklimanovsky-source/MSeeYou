@@ -5,11 +5,6 @@ project had a repository.
 
 ## Unreleased
 
-## 0.5.1
-
-- Spider-Man's web used to be over in a blink. Now you can see it shoot out of your wrist on a strand, fly to
-  the middle and open up over the whole picture.
-
 ## 0.5.0
 
 - New character: **Spider-Man**. Make his web sign, and a web shoots at the camera and sticks to it. When it

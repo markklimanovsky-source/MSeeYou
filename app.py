@@ -441,7 +441,6 @@ class MSeeYou:
             if self.effect.needs_person:
                 if fresh:  # the webcam is often slower than this
                     self.you = self.eyes.you(frame)
-                    self.effect.follow([hand[3] for _, hand in self.eyes.lately if len(hand) > 3])
                 person = self.you
             if self.effect.needs_face:
                 self.effect.aim(self.eyes.face(frame))
