@@ -2997,10 +2997,10 @@ class Shockwave(Vanishing):
 
 
 class Shield:
-    """A round metal shield: a red, a silver and a blue ring around a steel middle with a blue star."""
+    """A round metal shield: a red, a silver and another red ring around a steel middle with a blue star."""
 
     RED, SILVER, BLUE, STEEL = (42, 32, 178), (206, 208, 204), (146, 66, 24), (172, 174, 170)
-    RINGS = (0.955, RED), (0.775, SILVER), (0.640, BLUE), (0.365, STEEL)  # how far each reaches
+    RINGS = (0.955, RED), (0.758, SILVER), (0.562, RED), (0.365, STEEL)  # how far each reaches: equally wide
     LAMP = np.float32([-0.42, -0.62, -0.66]) / np.linalg.norm([0.42, 0.62, 0.66])  # from the shield to the light
     GLINT = (LAMP - np.float32([0, 0, 1])) / np.linalg.norm(LAMP - np.float32([0, 0, 1]))  # halfway to the camera
     DOME = 0.45  # how much it's curved
@@ -3046,7 +3046,7 @@ class Shield:
 
     def _finish(self):
         for turn in np.arange(18) * np.pi / 9:
-            at = 0.7075 * np.cos(turn), 0.7075 * np.sin(turn)
+            at = 0.660 * np.cos(turn), 0.660 * np.sin(turn)  # the middle of the silver ring
             for far, tone in ((0.0225, 84), (0.0185, 164), (0.0120, 212), (0.0060, 246)):
                 self._circle(far, (tone, tone + 2, tone), at=at)
         turns, far = np.arange(10) * np.pi / 5 - np.pi / 2, np.where(np.arange(10) % 2, 0.112, 0.293)

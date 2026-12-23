@@ -2126,13 +2126,15 @@ class Bounces(unittest.TestCase):
         def colour(far, turn=0.5):
             x, y = (int(700 + 696 * far * way) for way in (np.cos(turn), np.sin(turn)))
             return np.median(whole[y - 6:y + 7, x - 6:x + 7].reshape(-1, 4), axis=0)
-        blue, green, red, there = np.array([colour(far) for far in (0.86, 0.75, 0.5, 0.33, 0.05)]).T
+        blue, green, red, there = np.array([colour(far) for far in (0.86, 0.72, 0.46, 0.33, 0.05)]).T
         self.assertTrue((there == 255).all())
-        self.assertGreater(red[0], 3 * blue[0])  # red outside, then silver, then blue...
+        self.assertGreater(red[0], 3 * blue[0])  # red outside, then silver, then red...
         self.assertLess(np.ptp([red[1], green[1], blue[1]]), 25)
-        self.assertGreater(blue[2], 3 * red[2])
+        self.assertGreater(red[2], 3 * blue[2])
         self.assertLess(np.ptp([red[3], green[3], blue[3]]), 25)
         self.assertGreater(blue[4], 3 * red[4])  # ...and a blue star on steel in the middle
+        edges = [far for far, _ in Shield.RINGS]
+        np.testing.assert_allclose(np.diff(edges), np.diff(edges).mean(), atol=0.002)  # all equally wide
         self.assertGreater(colour(0.25, -np.pi / 2)[0], 3 * colour(0.25, -np.pi / 2)[2])  # one point is up
         self.assertLess(np.ptp(colour(0.25, np.pi / 2)[:3]), 25)
         self.assertEqual(whole[0, 0, 3], 0)
