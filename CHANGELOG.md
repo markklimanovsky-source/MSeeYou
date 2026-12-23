@@ -10,8 +10,7 @@ project had a repository.
 - New character: **Black Panther**. Cross your arms on your chest with both fists up. Purple light rushes into
   them, faster and faster, and then a shock wave bursts out and carries you off.
 - New character: **Vision**. Hold a fingertip to your forehead. An Infinity Stone lights up there and shines
-  from behind your finger.
-  From it you turn see-through, and then you sink through the floor.
+  from behind your finger. From it you turn see-through, and then you sink through the floor.
 - **The Thing** misses fewer punches. When your fist moves too fast to be recognised, MSeeYou now sees in the
   pictures that it has landed in your palm.
 - The window shows which version you have.
