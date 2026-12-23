@@ -5,6 +5,8 @@ project had a repository.
 
 ## Unreleased
 
+## 0.4.0
+
 - New character: **Cyclops**. Hold two fingers beside your eye, and a red beam bursts out of your eyes.
 - New character: **Ant-Man**. Hold your thumb and index finger apart, then pinch, and you shrink out of the
   picture.
