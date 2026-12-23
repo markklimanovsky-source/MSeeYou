@@ -156,9 +156,9 @@ class Flips(unittest.TestCase):
         return count
 
     def test_a_flip_counts_once(self):
-        for seconds in (0.2, 0.35, 0.5):
+        for seconds, rates in ((0.2, RATES), (0.35, RATES), (0.5, RATES[:2])):  # with few pictures, a bit quicker
             for first, last in ((0, 180), (180, 0), (15, 170), (0, -165)):
-                for fps in RATES:
+                for fps in rates:
                     def motion(t):
                         return first + (last - first) * ease(t, 1.0, seconds), 0.7, 0.5
                     self.assertEqual(self.times(motion, fps), 1, (seconds, first, last, fps))
@@ -484,7 +484,7 @@ class Punches(unittest.TestCase):
                 3.5 - 0.8 * ease(t, 1, 0.5), fist, both if t < 1.4 else ("Left",)),
         }
         for what, motion in cases.items():
-            for fps in RATES:
+            for fps in (*RATES, 24, 20, 12, 8, 7):
                 self.assertEqual(self.times(motion, fps), [], (what, fps))
 
 

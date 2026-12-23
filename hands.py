@@ -29,7 +29,6 @@ GAP = 0.40          # between the tips of thumb and index finger: apart, measure
 PINCHED = 0.20      # ...and pinched together, measured 0.06 to 0.14
 NEAR = 1.2          # a hand this close to where one just was is the same hand
 LOST = 0.30         # seconds a hand may go unseen, because it blurs as it turns
-RATE = 15           # pictures a second. With fewer, a movement seems to take longer than it does
 WIDTH = 1280        # pixels, of the whole picture
 
 Look = namedtuple("Look", "t x y size side straight up index others gap")
@@ -112,7 +111,6 @@ class HeldHand:
 
     def reset(self):
         self.past = deque()  # (time, hands seen then)
-        self.late = 0.0  # how many seconds longer a quick movement can seem to take
 
     def update(self, t, hands):
         """`hands` maps a hand's name to (landmarks, wrist x, wrist y, ...). Returns a name or None."""
@@ -120,9 +118,6 @@ class HeldHand:
         self.past.append((t, list(looks.values())))
         while t - self.past[0][0] > HOLD + CLOSE + GRIP + 2 * LOST:
             self.past.popleft()
-        steps = np.diff([when for when, _ in self.past])
-        # Up to two pictures' worth, but with very few it's better to miss a gesture than to imagine one
-        self.late = float(np.clip(2 * (np.median(steps) - 1 / RATE), 0, 0.06)) if len(steps) else 0.0
         for name, look in looks.items():
             if self._done(self._follow(look)):
                 self.reset()
@@ -169,7 +164,7 @@ class FlipDetector(HeldHand):
         if len(path) < 3 or not all(shows(look, way, TURNED) for look in path[:2]):
             return False
         held = next((i for i, look in enumerate(path) if look.side * -way > SQUARE), None)
-        return held is not None and now.t - path[held].t <= TURN + self.late and self._held(path[held:], -way)
+        return held is not None and now.t - path[held].t <= TURN and self._held(path[held:], -way)
 
 
 class CatchDetector(HeldHand):
@@ -183,7 +178,7 @@ class CatchDetector(HeldHand):
         closed = path[fist - 1]
         held = next((i for i in range(fist, len(path))
                      if path[i].straight > STRAIGHT and abs(path[i].side) > SQUARE), None)
-        return held is not None and closed.t - path[held].t <= CLOSE + self.late \
+        return held is not None and closed.t - path[held].t <= CLOSE \
             and apart(closed, path[held]) < GRAB \
             and self._held(path[held:], 1 if path[held].side > 0 else -1)
 
@@ -206,7 +201,7 @@ class BurstDetector(HeldHand):
             return False
         opened = path[first - 1]  # it can blur just before, so look for the fist a bit further back too
         return any(self._was_fist(path[i:], opened.t) and apart(path[i], now) < self.THROWN
-                   for i in range(first, len(path)) if opened.t - path[i].t <= self.OPEN + self.late)
+                   for i in range(first, len(path)) if opened.t - path[i].t <= self.OPEN)
 
     def _was_fist(self, path, opened):
         """Whether the newest look at this path is the end of a tight fist held still, that opened quickly."""
@@ -223,7 +218,7 @@ class BurstDetector(HeldHand):
             return False  # you're waving with your fingers, or talking with your hands
         tightest = min(look.straight for look in lately)
         began = next(look for look in lately if look.straight < tightest + 0.1)
-        return tightest < self.TIGHT and opened - began.t <= self.OPEN + self.late
+        return tightest < self.TIGHT and opened - began.t <= self.OPEN
 
 
 class PinchDetector(HeldHand):
@@ -242,7 +237,7 @@ class PinchDetector(HeldHand):
         if first == 0 or now.t - path[first - 1].t < self.GRIP:
             return False
         opened = next((i for i in range(first, len(path)) if path[i].gap > GAP), None)
-        if opened is None or path[first - 1].t - path[opened].t > self.CLOSE + self.late \
+        if opened is None or path[first - 1].t - path[opened].t > self.CLOSE \
                 or apart(path[opened], now) > self.DRIFT:
             return False
         for look in path[opened:]:
@@ -406,9 +401,12 @@ class PunchDetector:
 
     def _stopped(self, t):
         """Whether neither hand goes on past the other."""
-        _, _, now, names = self.seen[-1]
+        last, _, now, names = self.seen[-1]
+        since = t - self.STAY
+        if last == t and len(self.seen) > 1:  # with few pictures, that's not even one ago
+            since = min(since, self.seen[-2][0])
         return all(np.linalg.norm(way - now) < 0.5 for when, _, way, those in self.seen
-                   if t - when <= self.STAY and those == names)
+                   if when >= since and those == names)
 
     def _hit(self, t):
         met = apart = None
