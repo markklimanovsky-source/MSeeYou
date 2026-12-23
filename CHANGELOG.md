@@ -18,13 +18,14 @@ project had a repository.
 - **Thanos** makes fewer mistakes. Something clicked while you talk with your hands? He stays calm now.
 - **Captain America** recognises far more salutes. Until now your hand had to be in one line with your forearm, but
   most people bend it at the knuckles. Holding your head or putting on headphones doesn't count any more.
-- **Captain America**'s shield doesn't bounce around any more. It flies in from the side and past behind you, comes back
-  to the camera, and spins there for a second while it covers everything. It also makes fewer sounds.
+- **Captain America**'s shield doesn't bounce around any more. It flies in from the side and past behind you, comes
+  back, slows down as it spins past the camera, and flies on. It also makes fewer sounds.
 - **Black Panther** makes fewer mistakes. It no longer reacts when you hug yourself or put on headphones.
 - Gestures work in dark rooms. MSeeYou brightens the picture before it looks for your hands and your face. Discord
   still gets it as it is.
 - MSeeYou only says that the camera has been moved when that's true. Until now, other light or a chair that stood
   somewhere else was often enough for it.
+- The page with the characters shows twelve of them in larger boxes, and you scroll down to the others.
 
 ## 0.6.1
 

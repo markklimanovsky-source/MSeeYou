@@ -11,8 +11,9 @@ import winbits
 from version import VERSION
 
 BACK, PANEL, RAISED, TEXT, DIM = "#17121f", "#241c31", "#3b2e52", "#f3effa", "#a79dba"
-PURPLE, GREEN, RED = "#be96f5", "#5fd46b", "#e87878"
+PURPLE, GREEN, RED, KNOB = "#be96f5", "#5fd46b", "#e87878", "#5a4f6e"
 SPACE, ESC, BACKSPACE = 0x20, 0x1B, 0x08
+ROWS = {0x26: -1, 0x28: 1, 0x21: -4, 0x22: 4, 0x24: -1000, 0x23: 1000}  # up, down, page up and down, home, end
 log = logging.getLogger("mseeyou")
 
 
@@ -26,7 +27,7 @@ class Window:
     Nothing here may wait for you, such as a menu or a message box: Discord's picture would freeze.
     """
 
-    ACROSS = 3  # characters in a row
+    ACROSS, DOWN = 3, 4  # characters in a row, and rows that fill the page. You scroll to the others
 
     def __init__(self, app, icon=None):
         try:
@@ -81,7 +82,7 @@ class Window:
         w, h, k = self.px(42), self.px(22), 8  # drawn 8 times larger, for smooth edges
         big = np.full((h * k, w * k, 3), bgr(PANEL), np.uint8)
         r = h * k // 2
-        colour = bgr(GREEN if on else "#5a4f6e")
+        colour = bgr(GREEN if on else KNOB)
         cv2.rectangle(big, (r, 0), (w * k - r, h * k), colour, -1)
         for x in (r, w * k - r):
             cv2.circle(big, (x, r), r, colour, -1)
@@ -130,12 +131,12 @@ class Window:
             button.bind("<Leave>", lambda event: self._point_at(None), add=True)
         self.stop = self._button(self.foot, "", lambda: self.app.stop(now()), RED, BACK)
 
-    def _title_and_text(self, box, title="", text="", wrap=0):
+    def _title_and_text(self, box, title="", text="", wrap=0, size=15):
         gap = self.px(12)
-        title = tk.Label(box, text=title, bg=PANEL, fg=TEXT, font=self.font(15, "bold"))
-        text = tk.Label(box, text=text, bg=PANEL, fg=DIM, font=self.font(12), justify="left",
+        title = tk.Label(box, text=title, bg=PANEL, fg=TEXT, font=self.font(size, "bold"))
+        text = tk.Label(box, text=text, bg=PANEL, fg=DIM, font=self.font(size - 3), justify="left",
                         wraplength=wrap)
-        title.pack(anchor="w", padx=gap, pady=(self.px(6), 0))
+        title.pack(anchor="w", padx=gap, pady=(self.px(size - 9), 0))
         text.pack(anchor="w", padx=gap, pady=(0, self.px(7)))
         return title, text
 
@@ -149,21 +150,43 @@ class Window:
 
     def _build_picker(self):
         self._head(self.picker, "Characters")
-        gap = self.px(12)
-        cards = tk.Frame(self.picker, bg=BACK)
-        cards.pack(fill="x", padx=gap // 2)
-        for column in range(self.ACROSS):
-            cards.columnconfigure(column, weight=1, uniform="cards")
+        gap, between, wide = self.px(12), self.px(9), self.px(8)
+        body = tk.Frame(self.picker, bg=BACK)
+        body.pack(fill="both", expand=True, padx=(gap, self.px(3)))
+        # Windows' own scroll bar would hold everything up while you drag it, also Discord's picture
+        self.bar = tk.Canvas(body, bg=PANEL, bd=0, highlightthickness=0, width=wide, height=1, cursor="hand2")
+        self.bar.pack(side="right", fill="y", pady=(0, between))
+        self.thumb = self.bar.create_rectangle(0, 0, 0, 0, width=0, fill=KNOB)
+        self.view = tk.Canvas(body, bg=BACK, bd=0, highlightthickness=0, height=self.DOWN * self.px(120),
+                              width=self.size[0] - gap - self.px(3) - wide)
+        self.view.pack(side="left", fill="both", expand=True)
+        cards = tk.Frame(self.view, bg=BACK)
+        self.cards = self.view.create_window(0, 0, anchor="nw", window=cards)
         self.card = {}
         for i, (name, character) in enumerate(self.app.characters.items()):
             card = tk.Frame(cards, bg=PANEL, cursor="hand2", highlightthickness=self.px(2))
-            card.grid(row=i // self.ACROSS, column=i % self.ACROSS, sticky="nsew",
-                      padx=gap // 2, pady=(0, gap))
+            card.grid(row=i // self.ACROSS, column=i % self.ACROSS, sticky="nsew", padx=(0, between),
+                      pady=(0, between))
             parts = self._title_and_text(card, character.name, character.gesture,
-                                         self.size[0] // self.ACROSS - 4 * gap)
+                                         self.size[0] // self.ACROSS - 4 * gap, 16)
             for part in (card, *parts):
                 part.bind("<Button-1>", lambda event, name=name: self.pick(name))
             self.card[name] = card
+        self.rows = max(self.DOWN, i // self.ACROSS + 1)
+        for column in range(self.ACROSS):
+            cards.columnconfigure(column, weight=1, uniform="cards")
+        for row in range(self.rows):
+            cards.rowconfigure(row, weight=1, uniform="cards")
+        self.above = self.wanted = 0.0  # rows that you can't see any more, and how many there will be in a moment
+        self.held = None  # where you hold the scroll bar, in rows from its upper end
+        self.view.bind("<Configure>", lambda event: self._fit_cards())
+        self.bar.bind("<Configure>", lambda event: self._move_cards())
+        self.root.bind("<MouseWheel>", self._wheel)
+        self.bar.bind("<Button-1>", self._grab)
+        self.bar.bind("<B1-Motion>", self._drag)
+        for what in ("<ButtonRelease-1>", "<Enter>", "<Leave>"):
+            self.bar.bind(what, self._release if "Release" in what else self._light_up)
+        self._fit_cards()
 
     def _build_settings(self):
         page, gap = self.settings, self.px(12)
@@ -210,8 +233,39 @@ class Window:
 
     def turn_to(self, page):
         self.capture(False)
+        if page is self.picker:  # you can see the one that you have
+            row = [*self.app.characters].index(self.app.choice) // self.ACROSS
+            self.scroll_to(min(max(self.wanted, row + 1 - self.DOWN), row), True)
         self.page = page
         page.tkraise()
+
+    def scroll_to(self, rows, at_once=False):
+        """Have this many rows of characters above the page."""
+        self.wanted = min(max(0.0, rows), self.rows - self.DOWN)
+        if at_once:
+            self.above = self.wanted
+            self._move_cards()
+
+    def _wheel(self, event):
+        if self.page is self.picker:
+            self.scroll_to(self.wanted - event.delta / 120)
+
+    def _grab(self, event):
+        """Take hold of the scroll bar. If you click beside it, it comes to you."""
+        at = event.y * self.rows / self.bar.winfo_height()
+        self.held = at - self.above if 0 <= at - self.above <= self.DOWN else self.DOWN / 2
+        self._drag(event)
+
+    def _drag(self, event):
+        self.scroll_to(event.y * self.rows / self.bar.winfo_height() - self.held, True)
+
+    def _release(self, event):
+        self.held = None
+        self._light_up(event)
+
+    def _light_up(self, event):
+        near = 0 <= event.x < self.bar.winfo_width() and 0 <= event.y < self.bar.winfo_height()
+        self.bar.itemconfigure(self.thumb, fill=PURPLE if near or self.held is not None else KNOB)
 
     def pick(self, name):
         self.app.pick(name)
@@ -245,6 +299,8 @@ class Window:
                 self.turn_to(self.main)
             else:
                 self.app.hide()
+        elif event.keycode in ROWS and self.page is self.picker:
+            self.scroll_to(self.wanted + ROWS[event.keycode])
         return "break"
 
     def capture(self, on):
@@ -296,6 +352,8 @@ class Window:
             self.odd = not self.odd  # the effects need the time more than this small copy does
             if self.page is self.main and (self.odd or self.app.state != "leaving"):
                 self._draw(picture)
+            if self.above != self.wanted:
+                self._glide()
             self.refresh(now)
         self.root.update()
 
@@ -309,6 +367,27 @@ class Window:
             view = cv2.cvtColor(view, cv2.COLOR_BGR2RGB)
         self.drawn = None if picture is None else True
         self.photo.configure(data=b"P6 %d %d 255 " % self.size + view.tobytes(), format="PPM")
+
+    def _fit_cards(self):
+        """Make the boxes so tall that `DOWN` rows of them fill the page."""
+        wide, high = (max(size) for size in ((self.view.winfo_width(), self.view.winfo_reqwidth()),
+                                             (self.view.winfo_height(), self.view.winfo_reqheight())))
+        high = round(high * self.rows / self.DOWN)
+        self.view.itemconfigure(self.cards, width=wide, height=high)
+        self.view.configure(scrollregion=(0, 0, wide, high))
+        self._move_cards()
+
+    def _glide(self):
+        """One step closer to where you've scrolled to."""
+        left = self.wanted - self.above
+        self.above = self.wanted if abs(left) < 0.02 else self.above + 0.4 * left
+        self._move_cards()
+
+    def _move_cards(self):
+        self.view.yview_moveto(self.above / self.rows)
+        high = self.bar.winfo_height() / self.rows
+        self.bar.coords(self.thumb, 0, round(high * self.above), self.bar.winfo_reqwidth(),
+                        round(high * (self.above + self.DOWN)))
 
     def _set(self, part, **options):
         """Change a part only if it's different, because that takes time."""

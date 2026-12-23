@@ -3162,23 +3162,23 @@ class Shield:
 
 
 class Throw(Vanishing):
-    """A shield flies in from the side and past behind you. Then it comes back in front of you, covers the camera and
-    goes on spinning there. When it flies off, nobody's there."""
+    """A shield flies in from the side and past behind you. Then it comes back in front of you. It passes the camera so
+    closely that it slows down and covers everything for a moment, and flies on the same way. Nobody's behind it."""
 
-    # Where it is until it covers the camera: when (in shares of that time), x and y (in shares of the picture), how
-    # large it is in pixels, how far it's tilted and around which direction. It flies through all of it in one curve
+    # Where it is behind you: when (in shares of the time until it hits the camera), x and y (in shares of the
+    # picture), how large it is in pixels, how far it's tilted and around which direction
     PATH = np.float64([(0.02, -0.09, 0.52, 88, 1.16, -0.10), (0.34, 0.50, 0.36, 116, 1.04, -0.32),
-                       (0.62, 1.20, 0.46, 215, 0.86, 0.05), (0.82, 0.80, 0.57, 360, 0.52, 0.45),
-                       (1.00, 0.50, 0.50, 800, 0.00, 0.30)])
+                       (0.62, 1.20, 0.46, 215, 0.86, 0.05)])
     TURNS = 0.62  # there it's outside of the picture: from behind you to in front of you
-    AWAY = 1.12, -0.05, 120, 1.15, -0.6  # where it is at the end
-    COVERS, LEAVES = 1.0, 0.62  # seconds that it covers everything, and that it takes to fly off
-    ENDS = COVERS + LEAVES
+    CLOSE = 0.22  # seconds from when it hits the camera until it's right in front of it
+    SLOW, HURRY = 0.42, 1.7  # shares of the picture that it moves in a second there, and how much faster it gets
+    RISES, LARGE = 0.08, 860  # how steep its way is, and how large it is there, in pixels
+    LEANS = 1.06, 0.35  # radians that it's tilted a second before and after that, and around which direction
+    ENDS = CLOSE + 0.72  # seconds from the hit until it's gone
     SPIN, SHUTTER = 8.0, 0.5 / 30  # radians a second, and seconds that the camera takes for a picture
-    WOBBLE = 0.09  # radians that it's tilted while it spins there
 
     def __init__(self, room, person, side, hits=1.5, seed=None, rest=0.0):
-        """It covers the camera from `hits` seconds on."""
+        """It hits the camera after `hits` seconds."""
         super().__init__(room, person, side, hits + self.ENDS, seed)
         self.hits, self.rest, self.person = hits, rest, person
         self.shield, self.larger = (Shield(self.rng, size, self.SPIN * self.SHUTTER) for size in (400, 1400))
@@ -3187,7 +3187,7 @@ class Throw(Vanishing):
         self.lit = float(np.clip(0.55 + room[::16, ::16].mean() / 230, 0.6, 1.0))
         spots, times, rows = self.PATH[:, 1:].copy(), self.PATH[:, :1], np.nonzero(person.max(axis=1) > 0.5)[0]
         if len(rows):  # it passes behind your head, however high that is
-            spots[:3, 1] += np.clip(rows[0] / self.height + 0.15, 0.22, 0.60) - spots[1, 1]
+            spots[:, 1] += np.clip(rows[0] / self.height + 0.15, 0.22, 0.60) - spots[1, 1]
         self.path = self._near(spots)
         self.bends = np.concatenate([self.path[1:2] - self.path[:1], self.path[2:] - self.path[:-2],
                                      self.path[-1:] - self.path[-2:-1]])
@@ -3208,7 +3208,7 @@ class Throw(Vanishing):
             self.larger.work.pop(0)()
             if not self.larger.work:
                 self.shield = self.larger
-        picture = (frame if self.clock < self.hits else self.room).copy()
+        picture = (frame if self.clock < self.hits + self.CLOSE else self.room).copy()
         if self.clock > self.PATH[0, 0] * self.hits:
             self._fly(picture)
         return picture
@@ -3221,36 +3221,33 @@ class Throw(Vanishing):
 
     def _where(self, t):
         """Where it is at a moment, how large, how tilted and around which direction."""
-        covers = t - self.hits
-        if covers < 0:
-            share, times = max(t / self.hits, self.PATH[0, 0]), self.PATH[:, 0]
+        share, times = max(t / self.hits, self.PATH[0, 0]), self.PATH[:, 0]
+        if share < self.TURNS:
             i = min(int(np.searchsorted(times, share, "right")) - 1, len(times) - 2)
             long = times[i + 1] - times[i]
             u = (share - times[i]) / long
             x, y, near, tilt, way = (
                 (1 + 2 * u) * (1 - u) ** 2 * self.path[i] + u * (1 - u) ** 2 * long * self.bends[i]
                 + u * u * (3 - 2 * u) * self.path[i + 1] + u * u * (u - 1) * long * self.bends[i + 1])
-        else:
-            share = max(0.0, covers - self.COVERS) / self.LEAVES
-            last, away = self.path[-1], self._near([self.AWAY])[0]
-            x, y, near = (1 - share) * last[:3] + share * away[:3]
-            tilt, way = last[3:] + float(smoothstep(share)) * (away[3:] - last[3:])
-            if share == 0:  # it jumps when it hits the camera, and then it wobbles a bit while it spins there
-                jump = np.exp(-covers / 0.09) * np.cos(48 * covers)
-                x, y, near = x + 4 * jump * near, y + 26 * jump * near, near / (1 + 0.03 * abs(jump))
-                tilt = self.WOBBLE * float(smoothstep(covers / 0.2) * smoothstep((self.COVERS - covers) / 0.2))
-                way -= 0.7 * self.SPIN * covers
-        x, y = x / near, y / near
+            x, y = x / near, y / near
+        else:  # in a straight line past the camera. If it hits it early, it has to be faster until then
+            late = max(0.0, t - self.hits)
+            when = (late or (t - self.hits) * max(1.0, 1.5 / self.hits)) - self.CLOSE
+            far = self.SLOW * when + self.HURRY * when ** 3
+            x, y = (0.5 - far) * self.width, (0.5 - self.RISES * far) * self.height
+            near = 1 / self.LARGE + (0.0257 * when ** 4 if when < 0 else 0.0019 * when ** 2)
+            tilt, way = -self.LEANS[0] * when, self.LEANS[1]
+            y += 14 * np.exp(-late / 0.09) * np.sin(48 * late)  # it shakes when it hits the camera
         return (x if self.side > 0 else self.width - x), y, 1 / near, tilt, (way if self.side > 0 else np.pi - way)
 
     def _fly(self, picture):
-        now, leaves = self.clock, self.hits + self.COVERS
-        begin = max(now - self.SHUTTER, max(when for when in (0.0, self.hits, leaves) if when <= now))
+        now = self.clock
+        begin = max(now - self.SHUTTER, max(when for when in (0.0, self.TURNS * self.hits) if when <= now))
         *here, tilt, way = self._where(now)
         far = np.abs(np.subtract(self._where(begin)[:3], here)).sum()
-        many = 1 if self.hits <= now < leaves else 16 if far > 110 else 8
+        many = 16 if far > 110 else 8 if far > 9 else 1
         self.shield.draw(picture, [self._where(t)[:3] for t in np.linspace(begin, now, many + 1)[1:]],
-                         self.side * self.SPIN * (now - self.hits), tilt, way, self.lit,
+                         self.side * self.SPIN * (now - self.hits - self.CLOSE), tilt, way, self.lit,
                          self.person if self.needs_person else None)
 
 

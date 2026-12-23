@@ -19,7 +19,7 @@ Make a character's gesture, disappear the way they would, and leave the call:
 | **Hulk** | Raise both fists, then slam them down | Your skin turns green while the camera shakes and cracks. Then you smash it, the picture falls down in pieces, and nobody's behind them |
 | **Black Panther** | Cross your arms on your chest, with both fists up | Purple light rushes into your arms, faster and faster. Then a shock wave bursts out, carries you off, and leaves an empty room |
 | **Vision** | Hold a fingertip to the middle of your forehead | An Infinity Stone lights up there and shines from behind your finger. From it you turn see-through, and then you sink through the floor |
-| **Captain America** | Salute, with a flat hand at your eyebrow | A shield flies in from the side and past behind you. Then it comes back, covers the camera and spins there. When it flies off, nobody's there |
+| **Captain America** | Salute, with a flat hand at your eyebrow | A shield flies in from the side and past behind you. Then it comes back, slows down as it spins past the camera and flies on. Nobody's there behind it |
 | **Doctor Strange** | Hold up two fingers, as if you wear his sling ring, and draw a circle with two fingers of your other hand | A ring of orange sparks opens where you drew it and grows until it's behind you. You leave through it, to one of ten real places, and it closes |
 | **Doctor Strange**, his other spell | Hold up an open hand, then twist it, as if you turn a doorknob | A green glyph spins with your hand and grows over the whole picture. The Time Stone turns back time to before you came in, slower and slower, like a clock that's about to stop. [You film that once](#turn-back-time) |
 
@@ -123,7 +123,7 @@ that time. To have a call without them, pick your normal webcam in Discord.
 
 | In the window | What it does |
 |---|---|
-| Change character | Shows all characters. Your choice is remembered |
+| Change character | Shows the characters, twelve at a time. Scroll down for the others. Your choice is remembered |
 | Practice | Uses the webcam without Discord, so you can play with it. If Discord video is on, the gesture still leaves the call |
 | Try the effect | Plays it without the gesture. Never leaves the call, but the call can see and hear it |
 | Record yourself coming in | Only for Doctor Strange: [films you for his other spell](#turn-back-time) |
@@ -308,7 +308,7 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
 - Vision is gone when his sound stops being loud, between 2.4 and 4 seconds after the touch. The stone shines
   during the first 0.6 seconds.
 - Captain America's shield hits the camera when his sound is loudest, between 0.8 and 2.5 seconds after the salute. It
-  passes behind you after a third of that time, and spins in front of the camera for one second.
+  passes behind you after a third of that time, and it's gone a second after it hit the camera.
 - Doctor Strange's ring has closed when his sound is loudest, between 1.8 and 5 seconds after you've drawn it.
 - When he turns back time, everything gets slower and slower, and your chair is empty at the last tick of the clock. In
   your own sound, MSeeYou looks for short noises like that. If there are too few, it takes 5.2 seconds.

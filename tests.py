@@ -2421,8 +2421,8 @@ class Throws(unittest.TestCase):
             self.assertGreater(np.diff(middles).min(), 80)
             self.assertLess(np.count_nonzero(new(0.5)), 0.5 * np.count_nonzero(new(0.37)))  # (your head is there)
             self.assertFalse(new(1.0).any())  # ...leaves on the other side...
-            larger = [np.count_nonzero(new(when)) for when in (1.1, 1.2, 1.3, 1.4)]
-            self.assertGreater(np.nonzero(new(1.1))[1].min(), 0.7 * 1280)  # ...and comes back from there
+            larger = [np.count_nonzero(new(when)) for when in (1.17, 1.23, 1.3, 1.37)]
+            self.assertGreater(np.nonzero(new(1.17))[1].min(), 0.7 * 1280)  # ...and comes back from there
             self.assertGreater(np.divide(larger[1:], larger[:-1]).min(), 1.3)
             self.assertTrue(new(1.4)[mask[:, ::side] > 0.95].any())  # now it's in front of you
 
@@ -2440,22 +2440,38 @@ class Throws(unittest.TestCase):
         room, _, mask = scene()
         for hits in (0.8, 1.5, 2.5):
             effect = Throw(room, mask, 1, hits)
-            path = np.array([effect._where(t)[:3] for t in np.linspace(0.03, 0.999, 300) * hits])
+            path = np.array([effect._where(t)[:3] for t in np.linspace(0.03, Throw.TURNS - 0.001, 200) * hits])
             x, y, size = path.T
             steps = np.diff(np.stack([x / size, y / size, 700 / size], axis=1), axis=0)  # as it flies through the room
             turns = np.linalg.norm(np.diff(steps, axis=0), axis=1)
             self.assertLess(turns.max(), 0.2 * np.linalg.norm(steps, axis=1).max())  # no sudden change anywhere
 
+    def test_it_slows_down_at_the_camera_and_flies_on_the_same_way(self):
+        room, _, mask = scene()
+        for side in (1, -1):
+            for hits in (0.8, 1.5, 2.5):
+                effect = Throw(room, mask, side, hits)
+                when = np.arange(hits - 0.2, effect.seconds, 0.01)
+                x, y, size = np.array([effect._where(t)[:3] for t in when]).T
+                speed = -side * np.diff(x) / 1280 / 0.01  # widths of the picture in a second
+                self.assertTrue(0.4 < speed.min() < 0.5)  # it never stops there
+                self.assertAlmostEqual(when[speed.argmin()], hits + Throw.CLOSE, delta=0.03)
+                self.assertGreater(min(speed[0], speed[-1]), 2 * speed.min())
+                self.assertAlmostEqual(size.argmax(), speed.argmin(), delta=4)
+                self.assertLess(np.ptp(y), 0.17 * 720)  # it doesn't go to a corner
+                self.assertLess(x[-1] + size[-1] if side == 1 else 1280 - x[-1] + size[-1], 0)
+
     def test_it_spins_while_it_covers_the_camera(self):
         room, frame, mask = scene()
         for side in (1, -1):
-            at, _ = self.run_through(Throw(room, mask, side, seed=1), frame, mask)
+            effect = Throw(room, mask, side, seed=1)
+            at, _ = self.run_through(effect, frame, mask)
 
-            def star(when):  # how bright it is around the middle, where the star has its points
-                around = cv2.warpPolar(at(when).astype(np.float32).mean(axis=2), (200, 720), (640, 360), 200, 0)
-                around = around[:, 130:175].mean(axis=1)
+            def star(when):  # how bright it is around its middle, where the star has its points
+                middle, bright = effect._where(when - Throw.SHUTTER / 2)[:2], at(when).astype(np.float32).mean(axis=2)
+                around = cv2.warpPolar(bright, (200, 720), middle, 200, 0)[:, 130:175].mean(axis=1)
                 return around - around.mean()
-            for when in np.arange(1.75, 2.35, 0.1):
+            for when in np.arange(47, 57) / FPS:
                 a, b = np.fft.rfft(star(when)), np.fft.rfft(star(when + 1 / FPS))
                 turned = np.degrees(np.angle((b * a.conj())[5])) / 5  # it looks the same five times a turn
                 self.assertAlmostEqual(turned, -side * np.degrees(Throw.SPIN / FPS), delta=3)
@@ -2467,9 +2483,9 @@ class Throws(unittest.TestCase):
             effect = Throw(here, mask, 1, seed=1)
             effect.lit = 1.0
             seen.append(self.run_through(effect, webcam, mask)[0])
-        for late in np.arange(0.01, Throw.COVERS, 0.06):
+        for late in Throw.CLOSE + np.arange(-0.15, 0.16, 0.03):
             np.testing.assert_array_equal(seen[0](1.5 + late), seen[1](1.5 + late))  # nothing else is left to see
-        for late in Throw.COVERS + np.float64([0.1, 0.2, 0.35, 0.5]):
+        for late in Throw.CLOSE + np.float64([0.05, 0.2, 0.35, 0.5]):
             np.testing.assert_array_equal(seen[0](1.5 + late), seen[2](1.5 + late))  # and you're not behind it
         self.assertGreater(np.abs(seen[0](1.2) - seen[2](1.2)).mean(), 1)
 
@@ -4418,6 +4434,65 @@ class Menu(unittest.TestCase):
             self.assertEqual((app.choice, window.chosen_name["text"]), (name, app.characters[name].name))
             self.assertEqual(window.chosen_gesture["text"], app.characters[name].gesture)
         self.assertLess(window.ACROSS, 4)  # or their boxes get cramped
+
+    def test_twelve_characters_at_once_and_you_scroll_to_the_others(self):
+        import window as windows
+        self.assertEqual(windows.Window.ACROSS * windows.Window.DOWN, 12)
+        once = self.app.characters
+        for characters in (once, {name + more: one for more in ("", "2") for name, one in once.items()}):
+            with mock.patch.object(self.app, "characters", characters):
+                window = windows.Window(self.app)
+                self.addCleanup(window.destroy)
+                window.refresh(self.now)
+                window.root.update_idletasks()
+                box = window.view.winfo_reqheight() / window.DOWN - window.px(9)
+                self.assertGreater(box, 100 * window.scale)  # however many there are
+                self.assertLess(max(card.winfo_reqheight() for card in window.card.values()), box)
+                self.assertLess(window.picker.winfo_reqheight(), window.main.winfo_reqheight())
+                last = int(np.ceil(len(characters) / window.ACROSS)) - window.DOWN
+                window.bar.winfo_height = lambda: 100 * window.rows  # it's never shown here
+                window._move_cards()
+
+                def seen():
+                    """The rows that you see, by the scroll bar, once it has stopped."""
+                    steps = 0
+                    while window.above != window.wanted:
+                        window._glide()
+                        steps += 1
+                    self.assertLess(steps, 16)  # half a second
+                    self.assertAlmostEqual(window.view.yview()[0], window.above / window.rows, delta=0.01)
+                    _, top, _, end = window.bar.coords(window.thumb)
+                    self.assertAlmostEqual(end - top, 100 * window.DOWN)
+                    return top / 100
+                wheel = lambda turns: window._wheel(mock.Mock(delta=-120 * turns))
+                wheel(1)  # nothing happens on other pages
+                self.assertEqual(seen(), 0)
+                window.turn_to(window.picker)
+                for turns, row in ((1, 1), (-1, 0), (-1, 0), (0.5, 0.5), (50, last), (-0.25, last - 0.25), (-50, 0)):
+                    wheel(turns)
+                    self.assertAlmostEqual(seen(), row)
+                for code, row in ((0x28, 1), (0x26, 0), (0x23, last), (0x28, last), (0x24, 0), (0x22, min(4, last)),
+                                  (0x21, 0)):
+                    window._key(mock.Mock(keycode=code))
+                    self.assertEqual(seen(), row)
+                at = lambda row: mock.Mock(x=1, y=100 * row)
+                window._grab(at(1.5))  # it stays under the mouse
+                self.assertEqual(seen(), 0)
+                window._drag(at(2.25))
+                self.assertEqual(seen(), 0.75)
+                window._drag(at(99))
+                self.assertEqual(seen(), last)
+                window._drag(at(-99))
+                window._release(at(-99))
+                self.assertEqual(window.bar.itemcget(window.thumb, "fill"), windows.KNOB)
+                window._grab(at(window.rows - 0.1))  # beside it
+                self.assertEqual((seen(), window.bar.itemcget(window.thumb, "fill")), (last, windows.KNOB))
+                window._light_up(at(1))
+                self.assertEqual(window.bar.itemcget(window.thumb, "fill"), windows.PURPLE)
+                for name in characters:  # you always see the one that you have
+                    with mock.patch.object(self.app, "choice", name):
+                        window.turn_to(window.picker)
+                        self.assertTrue(0 <= [*characters].index(name) // window.ACROSS - seen() < window.DOWN)
 
     def test_stop_replaces_the_buttons_and_space_works_on_every_page(self):
         self.app.watcher.video_on = True
