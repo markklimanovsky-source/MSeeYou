@@ -5,8 +5,10 @@ project had a repository.
 
 ## Unreleased
 
-- **Doctor Strange** sounds more like magic: real wind chimes, thousands of small glass chimes and singing bowls,
-  instead of sparks and swishes.
+## 0.6.1
+
+- **Doctor Strange** has a new sound. The portal opens with a deep swell, hums while it's open, and rushes shut. It
+  stays open a bit longer for that.
 - **Vision** is as loud as the others now. He was much louder.
 
 ## 0.6.0

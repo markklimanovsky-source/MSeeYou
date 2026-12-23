@@ -311,7 +311,8 @@ log are kept in `C:\Users\<you>\.mseeyou`.
 - `snap.py`, `hands.py`: recognise a snap by sight and sound, and all other gestures
 - `effect.py`: the background, and the ways to disappear
 - `sound.py`, `voice.py`: the sounds, and your voice breaking up
-- `sounds`: sounds from other people, with [credits](sounds/CREDITS.md)
+- `sounds`: sounds from other people, with [credits](sounds/CREDITS.md). Part of Doctor Strange's was made with
+  [elevenlabs.io](https://elevenlabs.io)
 - `pictures`: photos of the places behind Doctor Strange's ring, with [credits](pictures/CREDITS.md)
 - `window.py`: the window
 - `winbits.py`: camera list, hotkeys, Start menu, and noticing when Discord is showing your video

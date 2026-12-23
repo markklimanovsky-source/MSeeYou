@@ -533,14 +533,14 @@ class DoctorStrange:
 
     def sounds(self, yours):
         """The ring has closed when it's loudest. It can be heard from the side where you draw it."""
-        chimes = sound.yours(yours, "strange")
-        chimes = sound.load(SOUNDS / "strange.wav") if chimes is None else chimes
-        self.shuts = loudest(chimes, 1.8, 3.0, self.shuts)
+        portal = sound.yours(yours, "strange")
+        portal = sound.load(SOUNDS / "strange.wav") if portal is None else portal
+        self.shuts = loudest(portal, 1.8, 3.0, self.shuts)
         self.seconds = self.shuts + Portal.FALL
-        over = min(len(chimes) / sound.RATE, self.seconds + 1.0)
+        over = min(len(portal) / sound.RATE, self.seconds + 1.0)
         self.rest = max(0.0, over - self.seconds)
-        chimes = sound.cut(chimes, over, 0.4) * min(0.8 / np.abs(chimes).max(), 0.25 / sound.levels(chimes).max())
-        return {1: chimes, -1: chimes[:, ::-1]}
+        portal = sound.cut(portal, over, 0.4) * min(0.8 / np.abs(portal).max(), 0.25 / sound.levels(portal).max())
+        return {1: portal, -1: portal[:, ::-1]}
 
     def effect(self, room, person, side, face):
         """It leads somewhere else each time. Every place comes up once before one comes up again."""
