@@ -503,3 +503,81 @@ class SignDetector:
             self.reset()
             return name
         return None
+
+
+class SlamDetector:
+    """Both fists are held up, and then slammed down together. On the way they can blur so much that they aren't
+    seen any more, so then it's enough that they started."""
+
+    FIST = 0.76  # how straight the fingers are at most
+    HIGH = 0.62  # how far down the picture they may be held up, from 0 to 1
+    HOLD, STILL = 0.15, 0.9  # seconds that they're held up first, and how far they may drift meanwhile
+    SLAM = 0.40  # seconds that they take to get down
+    START, DOWN = 0.5, 2.0  # how far they've gone down before they may be lost, and to count without that
+    FAST = 9.0  # palm lengths a second
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.past = deque()  # (time, the look at the hand on the left or None, and at the one on the right)
+
+    def update(self, t, hands):
+        """Returns the name of one of the hands, or None."""
+        while self.past and t - self.past[0][0] > 1.2:
+            self.past.popleft()
+        looks = {name: look_at(t, *hand) for name, hand in hands.items()}
+        self.past.append((t, *self._sides(list(looks.values()))))
+        if not self._slammed(t):
+            return None
+        self.reset()
+        return next(iter(hands), "Right")
+
+    def _sides(self, looks):
+        """The left and the right one. If only one is seen, it's the side where it was last."""
+        if len(looks) == 2:
+            return sorted(looks, key=lambda look: look.x)
+        if len(looks) != 1:
+            return None, None
+        last = [next((past[side] for past in reversed(self.past) if past[side]), None) for side in (1, 2)]
+        far = [apart(looks[0], look) if look else np.inf for look in last]
+        return (looks[0], None) if far[0] < far[1] else (None, looks[0])
+
+    def _slammed(self, t):
+        held = self._held(t)
+        if held is None:
+            return False
+        since, tops = held
+        seen = [[past[side] for past in self.past if past[side] and past[0] >= since] for side in (1, 2)]
+        return all(self._down(t, looks, top) for looks, top in zip(seen, tops))
+
+    def _held(self, t):
+        """Since when both fists were held up the last time, and where each was highest. Or None."""
+        for end in range(len(self.past) - 2, -1, -1):
+            when = self.past[end][0]
+            if t - when > self.SLAM + LOST:
+                return None
+            window = [past for past in self.past if when - self.HOLD - LOST / 2 < past[0] <= when]
+            both = [(left, right) for _, left, right in window if left and right]
+            if len(both) < 2 or both[-1][0].t < when or when - both[0][0].t < self.HOLD:
+                continue
+            if all(self._up(looks) for looks in zip(*both)):
+                return both[0][0].t, [min(looks, key=lambda look: look.y) for looks in zip(*both)]
+        return None
+
+    def _up(self, looks):
+        """Whether these looks at one hand show a fist that's held up."""
+        return np.mean([look.straight < self.FIST and look.up for look in looks]) >= 0.6 \
+            and max(look.y for look in looks) < self.HIGH * 9 / 16 \
+            and max(apart(look, looks[-1]) for look in looks) < self.STILL
+
+    def _down(self, t, looks, top):
+        """Whether a hand went down from there quickly enough, or was lost on the way."""
+        last = looks[-1]
+        gone = [(look.y - top.y) / top.size for look in looks]
+        if gone[-1] < self.START or gone[-1] < self.DOWN and t - last.t < 0.06:
+            return False
+        left = max(i for i, far in enumerate(gone) if far <= 0.3)
+        there = next(i for i, far in enumerate(gone) if i > left and far >= min(self.DOWN, gone[-1]))
+        took = looks[there].t - looks[left].t
+        return took <= self.SLAM and gone[there] - gone[left] >= self.FAST * took

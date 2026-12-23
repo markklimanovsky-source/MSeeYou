@@ -34,6 +34,7 @@ from characters import CHARACTERS
 from effect import Room
 from hands import look_at, with_hands
 from snap import ClickDetector, measure
+from version import VERSION
 from voice import VoiceDust, put_back
 from window import Window
 
@@ -653,9 +654,13 @@ class MSeeYou:
 
 
 def start_watcher():
-    """Start the small program that waits for Discord, unless it's running already."""
-    if not winbits.is_open("MSeeYouBackground"):
-        subprocess.Popen(winbits.command("--watch"), env=winbits.fresh())
+    """Start the small program that waits for Discord, unless it's running already. Another version's would keep
+    starting that version, so this one takes its place."""
+    if winbits.is_open(f"MSeeYouBackground {VERSION}" if winbits.PACKED else "MSeeYouBackground"):
+        return
+    if winbits.PACKED:
+        winbits.end_helpers()
+    subprocess.Popen(winbits.command("--watch"), env=winbits.fresh())
 
 
 def load_config(standard, yours):
@@ -675,7 +680,11 @@ def main():
     parser.add_argument("--trace", nargs="?", const=str(DATA / time.strftime("trace-%H%M%S.csv")), help="write hand measurements to this CSV, for tuning")
     args = parser.parse_args()
 
-    instance = winbits.Instance("MSeeYou")
+    newcomer = winbits.Instance(f"MSeeYou {VERSION}").first  # before the other one, in case you double-click twice
+    instance, news = winbits.Instance("MSeeYou"), ""
+    if not instance.first and newcomer and winbits.PACKED and not args.background:
+        instance = winbits.take_over(instance)
+        news = f"This is version {VERSION} now. The other one is closed, and you can delete its file"
     if not instance.first:
         if not args.background:
             instance.ask_to_show()
@@ -709,7 +718,7 @@ def main():
         config = load_config(HERE / "config.toml", YOURS / "config.toml")
         winbits.parse_hotkey(config["leave_hotkey"])
         winbits.fix_vcam_formats(WIDTH, HEIGHT, FPS)
-        log.info("Started %s", " ".join(sys.argv[1:]))
+        log.info("Started %s", " ".join([VERSION, *sys.argv[1:]]))
         if winbits.VCAM_NAME not in winbits.list_cameras():
             raise RuntimeError("MSeeYou needs OBS Studio's virtual camera. Install OBS Studio from "
                                "obsproject.com, then start MSeeYou again.")
@@ -722,6 +731,8 @@ def main():
                                f"Details: {problem}") from problem
         with output:
             app = MSeeYou(config, args, output)
+            if news:
+                app.say(news, 15)
             app.run(instance)
     except Exception as problem:
         log.exception("Stopped by an error")

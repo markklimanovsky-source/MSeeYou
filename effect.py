@@ -1,4 +1,6 @@
 """The visuals: remembering the empty room, and the ways a person can disappear into it."""
+from functools import partial
+
 import cv2
 import numpy as np
 
@@ -2022,3 +2024,420 @@ class Web(Vanishing):
             light, net = (cv2.blur(layer, (1, blur)) for layer in (light, net))
         cv2.multiply(picture, cv2.bitwise_not(net), picture, scale=1 / 255)
         cv2.add(picture, light, picture)
+
+
+class Skin:
+    """Finds skin by its colour. What that looks like in this light is learned from someone's own face, and what
+    isn't skin from their hair and clothes.
+
+    It's all for a picture of half the size. Places on a face are counted from the middle between the eyes, in
+    times the distance between them."""
+
+    FACE = ((-0.62, 0.70), (0.62, 0.70), (-0.42, 0.95), (0.42, 0.95), (0, 0.42), (0, -0.55), (-0.35, -0.5),
+            (0.35, -0.5))
+    HAIR = ((0, -1.3), (0, -1.65), (-0.5, -1.2), (0.5, -1.2), (-0.55, -1.5), (0.55, -1.5), (-1.0, -0.8), (1.0, -0.8))
+    CLOTHES = (0, 3.5), (-1.2, 3.7), (1.2, 3.7), (0, 4.6), (-1.7, 4.6), (1.7, 4.6)
+    TYPICAL = (0.30, -0.24), (0.42, -0.36)  # for when there's no face to be found
+    LEVELS = 40  # of blue, green and red in the tables. They're closer together for dark colours
+    # How much hair and clothes count against it, and how unlike your face it may be: anywhere, on your head and in
+    # your face. Hair can have the same colour as skin somewhere else, but not in the same place
+    WHERE = (0.8, 1.6, 2.3), (5.0, 1.0, 2.5), (0.7, 0.7, 3.4)
+    PERSON = (255 * smoothstep((np.arange(256) / 255 - 0.10) / 0.35)).astype(np.uint8)
+    CLEAR = (255 * smoothstep((np.arange(256) / 255 - 0.28) / 0.34)).astype(np.uint8)  # so nothing's half green
+
+    def __init__(self):
+        fine = np.log((np.arange(256) + 12) / 12) / np.log(267 / 12) * (self.LEVELS - 0.01)
+        level = fine.astype(np.uint16)
+        self.places = np.stack([level * self.LEVELS ** 2, level * self.LEVELS, level], -1)[None]
+        tones = np.interp(np.arange(self.LEVELS) + 0.5, fine, np.arange(256)).astype(np.float32)
+        self.colours = np.stack(np.meshgrid(tones, tones, tones, indexing="ij"), -1).reshape(-1, 3)
+        self.tables = self.tone = None
+        self.sure = False  # whether it has seen the face
+
+    @staticmethod
+    def _tint(colours):
+        """The colours without how bright they are, and how bright they are."""
+        blue, green, red = np.moveaxis(np.float32(colours), -1, 0)
+        return np.stack([np.log((red + 6) / (green + 6)), np.log((blue + 6) / (green + 6))], -1), \
+            0.114 * blue + 0.587 * green + 0.299 * red
+
+    @staticmethod
+    def _measure(face):
+        """The middle between the eyes, which ways are across and down, and how far apart the eyes are."""
+        across = face[1] - face[0]
+        wide = float(max(2.0, np.linalg.norm(across), 0.42 * np.linalg.norm(face[4] - face[5])))
+        across = across / np.linalg.norm(across) if np.any(across) else np.float32([1, 0])
+        return face[:2].mean(axis=0), np.float32([across, (-across[1], across[0])]), wide
+
+    def _samples(self, frame, person, face, places, size):
+        """The usual colour around each of these places that's on the person."""
+        middle, axes, wide = self._measure(face)
+        reach, found = max(2, round(size * wide)), []
+        for x, y in (np.float32(places) * wide @ axes + middle).round().astype(int):
+            box = np.s_[max(0, y - reach):max(0, y + reach + 1), max(0, x - reach):max(0, x + reach + 1)]
+            if person[box].size >= 9 and person[box].mean() > 0.8 * 255:
+                found.append(np.median(frame[box].reshape(-1, 3), axis=0))
+        return np.float32(found).reshape(-1, 3)
+
+    def learn(self, frame, person, face):
+        """`person` is where they are, from 0 to 255. Without a `face` it makes do with the usual colours."""
+        skin = hair = clothes = np.zeros((0, 3), np.float32)
+        if face is not None:
+            skin, hair, clothes = (self._samples(frame, person, face, places, size) for places, size in (
+                (self.FACE, 0.13), (self.HAIR, 0.22), (self.CLOTHES, 0.22)))
+        if len(skin) >= 3:  # leave out the ones that hit glasses, a beard or hair
+            tint, light = self._tint(skin)
+            off = np.linalg.norm(tint - np.median(tint, axis=0), axis=1)
+            off += 0.25 * np.abs(np.log((light + 6) / (np.median(light) + 6)))
+            skin = skin[off < max(0.16, 1.5 * np.median(off))]
+        self.sure = len(skin) >= 2
+        if self.sure:
+            self.tone, like, spread = np.median(skin, axis=0), self._tint(skin)[0], 0.095
+        else:
+            room_light = float(np.clip(frame[::8, ::8].mean() / 110, 0.3, 1.2))
+            self.tone, like, spread = np.float32([105, 135, 180]) * room_light, np.float32(self.TYPICAL), 0.13
+        light = float(self._tint(self.tone)[1])
+        tint, bright = self._tint(self.colours)
+        noise = 0.12 / (bright + 4)  # dark colours are less exact
+
+        def unlike_skin(tint, bright, noise):
+            near = np.min([((tint - one) ** 2).sum(axis=-1) for one in like], axis=0) / (spread ** 2 + noise)
+            ratio = np.log((bright + 3) / (light + 3))
+            return near + (np.maximum(0, np.maximum(-0.95 - ratio, ratio - 0.75)) / 0.22) ** 2
+
+        def close_to(tones):
+            away = np.full(len(bright), 99, np.float32)
+            for tone, much in zip(*self._tint(tones)):
+                if unlike_skin(tone, much, 0) > 1.7 or much < 0.55 * light:  # or it's a bald head or a bare shoulder
+                    near = ((tint - tone) ** 2).sum(axis=-1) / (0.0072 + noise)
+                    away = np.minimum(away, near + (np.log((bright + 6) / (float(much) + 6)) / 0.5) ** 2)
+            return np.exp(-0.5 * away)
+        like, hair, clothes = np.exp(-0.5 * unlike_skin(tint, bright, noise)), close_to(hair), close_to(clothes)
+        self.tables = [(255 * like / (like + a * hair + b * clothes + np.exp(-0.5 * limit ** 2) + 1e-9)).astype(
+            np.uint8) for a, b, limit in self.WHERE]
+
+    def find(self, frame, person, face):
+        """How much of each pixel is skin, from 0 to 255."""
+        at = cv2.transform(cv2.LUT(frame, self.places), np.ones((1, 3), np.float32))
+        skin = self.tables[0].take(at)
+        if face is not None:
+            middle, axes, wide = self._measure(face)
+            angle = float(np.degrees(np.arctan2(axes[0, 1], axes[0, 0])))
+
+            def oval(picture, x, y, across, down, tone):
+                at = middle + wide * (np.float32([x, y]) @ axes)
+                cv2.ellipse(picture, tuple(int(8 * v) for v in at), (int(8 * across * wide), int(8 * down * wide)),
+                            angle, 0, 360, tone, -1, cv2.LINE_AA, 3)
+            head, near = np.zeros((2, *skin.shape), np.uint8)
+            oval(head, 0, -0.10, 1.95, 2.10, 255)
+            oval(near, 0, 0.67, 1.20, 1.40, 255)
+            oval(near, 0, 2.15, 0.85, 0.75, 255)  # your neck, in the shadow of your chin
+            soft = 2 * max(1, round(0.12 * wide)) + 1
+            for table, zone in zip(self.tables[1:], (head, near)):
+                x, y, w, h = cv2.boundingRect(zone)
+                if w and h:
+                    box = np.s_[y:y + h, x:x + w]
+                    share = cv2.blur(zone[box], (soft, soft))
+                    skin[box] = cv2.add(cv2.multiply(table.take(at[box]), share, scale=1 / 255),
+                                        cv2.multiply(skin[box], cv2.bitwise_not(share), scale=1 / 255))
+            for side in (-0.5, 0.5):  # your eyes stay as they are
+                oval(skin, side, 0.02, 0.21, 0.10, 0)
+        skin = cv2.GaussianBlur(cv2.LUT(cv2.medianBlur(skin, 5), self.CLEAR), (5, 5), 0)
+        return cv2.multiply(skin, cv2.LUT(person, self.PERSON), scale=1 / 255)
+
+
+def clip(corners, at, inside):
+    """The part of a shape that's on the `inside` of the line through `at`."""
+    past, kept = (corners - at) @ inside, []
+    for i in range(len(corners)):
+        here, before = past[i], past[i - 1]
+        if (here >= 0) != (before >= 0):
+            kept.append(corners[i - 1] + before / (before - here) * (corners[i] - corners[i - 1]))
+        if here >= 0:
+            kept.append(corners[i])
+    return np.float32(kept).reshape(-1, 2)
+
+
+def eighths(points):
+    """OpenCV can place corners this precisely, with a shift of 3."""
+    return (points * 8).round().astype(np.int32)
+
+
+class Smash(Vanishing):
+    """Your skin turns green while the camera shakes and its glass cracks. Then you smash it: the picture falls
+    down in pieces, and nobody's behind them."""
+
+    needs_face = True
+    GREEN = np.float32([0.42, 1.0, 0.55]) / 0.80  # in BGR, as bright as 1
+    SPREAD = 0.70  # seconds until all of your skin is green
+    LUNGE = 0.13  # seconds before the camera breaks that you come at it
+    FALL = 1.0  # seconds from when it breaks until the last piece is out of the picture
+    WEIGHT = 2600.0  # pixels a second that a falling piece gets faster, each second
+    RAYS, RINGS = 14, (34, 92, 175, 300, 480, 750, 1600)  # of the cracks around each of the two spots you hit
+    WORSE = 0.0, 0.45, 0.78  # when the cracks grow, in shares of the time until it breaks...
+    REACH = (125, 0), (190, 125), (340, 300)  # ...and how far they reach then, around each spot
+    GLINT = np.float32([238, 246, 236])
+
+    def __init__(self, room, person, side, breaks=1.5, seed=None, rest=0.0, face=None):
+        """The camera breaks at `breaks` seconds."""
+        super().__init__(room, person, side, breaks + self.FALL, seed)
+        self.breaks, self.rest, self.person = breaks, rest, person
+        self.face = self.frozen = None
+        self.aim(face)
+        _, x0, x1, y0, y1 = self._extent(person)
+        self.middle = np.float32([np.clip((x0 + x1) / 2, 0.3 * self.width, 0.7 * self.width), 0.45 * self.height])
+        y = np.arange(0, self.height, 2, dtype=np.float32)[:, None]
+        cloud = cv2.resize(ripples(self.rng, 64, 128, 9, 9), (self.width // 2, self.height // 2))
+        turns = 0.72 * np.clip((y1 - y) / max(60, y1 - y0), 0, 1) + 0.28 * cloud
+        self.turns = (255 * turns).astype(np.uint8)  # when each spot of your skin turns green
+        self.shine = float(np.clip(0.35 + room[::8, ::8].mean() / 130, 0.45, 1))  # glass is duller in the dark
+        self.edge = tuple(float(tone) for tone in self.shine * self.GLINT)
+        self.skin, self.again, self.cracks = Skin(), 0.0, []
+        # One at a time, so that no picture takes long
+        self.work = [self._crack, self._learn, *(partial(self._split, reach) for reach in self.REACH)]
+        self.shards, self.lines = [], []
+
+    def aim(self, face):
+        """Follow your face. It has the pixels of the eyes, nose, mouth and ears, or is None."""
+        if face is not None:
+            face = np.float32(face)
+            jump = self.face is None or np.linalg.norm(face[0] - self.face[0]) > np.linalg.norm(face[0] - face[1])
+            self.face = face if jump else self.face + 0.6 * (face - self.face)
+
+    @property
+    def finished(self):
+        return self.clock >= self.seconds + max(0.1, self.rest)
+
+    def step(self, frame, person, dt):
+        """The next picture. `person` is only needed until the camera breaks, and until then you can move."""
+        self.clock += dt
+        if self.clock >= self.seconds:
+            return self.room.copy()
+        if self.frozen is None:
+            self.person = self.person if person is None else person
+            half = self.width // 2, self.height // 2
+            self.small = cv2.resize(frame, half, interpolation=cv2.INTER_AREA)
+            outline = cv2.resize(self.person, half, interpolation=cv2.INTER_NEAREST)
+            self.outline = cv2.convertScaleAbs(outline, alpha=255)
+            if self.work:
+                self.work.pop(0)()
+            elif not self.skin.sure and self.face is not None and self.clock > self.again:
+                self._learn()
+            picture = self._shake(self._turn_green(frame))
+            if self.clock < self.breaks:
+                return self._draw_cracks(picture)
+            if not self.shards:
+                self._crack()
+            self.frozen, self.needs_person, self.needs_face = picture, False, False
+        return self._fall(self.clock - self.breaks)
+
+    # -- until it breaks
+
+    def _learn(self):
+        """Your skin's colour, and what each brightness of it becomes. It keeps its shading, and light on it stays
+        light."""
+        self.again = self.clock + 0.2
+        self.skin.learn(self.small, self.outline, None if self.face is None else self.face / 2)
+        tone = np.maximum(12, self.skin.tone)
+        light = float(tone @ np.float32([0.114, 0.587, 0.299]))
+        green = self.GREEN * (36 * (1 - np.exp(-light / 40)) + 0.53 * light)
+        at = np.arange(256, dtype=np.float32)[:, None] / tone
+        table = green * np.where(at < 1, at ** 1.12, np.minimum(at, 1.15)) + np.maximum(0, at - 1.15) * tone * 0.8
+        self.green = np.clip(table, 0, 255).astype(np.uint8)[None]
+
+    def _turn_green(self, frame):
+        """Your skin, from the bottom to the top."""
+        if self.skin.tables is None:
+            return frame
+        skin = self.skin.find(self.small, self.outline, None if self.face is None else self.face / 2)
+        done, front = 1.12 * self.clock / min(self.SPREAD, 0.6 * self.breaks), None
+        if done < 1.12:
+            shown = cv2.LUT(self.turns, np.clip(255 / 0.12 * (done - self.LEVELS), 0, 255).astype(np.uint8))
+            front = cv2.multiply(skin, cv2.bitwise_not(shown), scale=1 / 255)
+            front = cv2.blur(cv2.multiply(front, shown, scale=1.4 / 255), (9, 9))  # brighter where it's just turning
+            skin = cv2.multiply(skin, shown, scale=1 / 255)
+        x, y, w, h = cv2.boundingRect(skin)
+        if not w or not h:
+            return frame
+        box, size = np.s_[2 * y:2 * (y + h), 2 * x:2 * (x + w)], (2 * w, 2 * h)
+        share = cv2.resize(skin[y:y + h, x:x + w], size, interpolation=cv2.INTER_LINEAR)
+        share = cv2.multiply(share, 1 / 255, dtype=cv2.CV_32F)
+        you = cv2.blendLinear(cv2.LUT(frame[box], self.green), frame[box], share, cv2.subtract(1.0, share))
+        if front is not None:
+            front = cv2.resize(front[y:y + h, x:x + w], size, interpolation=cv2.INTER_LINEAR)
+            you = cv2.add(you, cv2.merge([cv2.convertScaleAbs(front, alpha=much) for much in (0.35, 1.0, 0.45)]))
+        picture = frame.copy()
+        picture[box] = you
+        return picture
+
+    def _shake(self, picture):
+        """The slam makes the camera jump, and then it trembles more and more. Just before the end you come at it."""
+        now = self.clock
+        jolt, tremble = np.exp(-now / 0.10), 1 + 7 * (now / self.breaks) ** 2
+        lunge = float(np.clip((now - self.breaks) / self.LUNGE + 1, 0, 1)) ** 2
+        dx, dy = self.rng.uniform(-tremble, tremble, 2)
+        size = 1.025 + 0.03 * jolt + 0.20 * lunge
+        x, y = self.middle
+        move = np.float32([[size, 0, x * (1 - size) + dx],
+                           [0, size, y * (1 - size) + dy + 26 * jolt * np.cos(now * 55)]])
+        return cv2.warpAffine(picture, move, (self.width, self.height), borderMode=cv2.BORDER_REPLICATE)
+
+    def _draw_cracks(self, picture):
+        """The slam cracks the glass a little, and while it shakes that gets worse."""
+        if self.cracks:
+            stage = sum(self.clock >= share * self.breaks for share in self.WORSE)
+            box, bent, dark, light = self.cracks[min(stage, len(self.cracks)) - 1]
+            part = cv2.remap(picture, *bent, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+            picture[box] = cv2.add(cv2.multiply(part, dark, scale=1 / 255), light)
+        return picture
+
+    def _split(self, reach):
+        """The cracks when they reach this far around each spot: where they are, how each piece bends the light,
+        and how dark and bright it gets."""
+        inside = self.far < np.float32(reach)[self.nearest]
+        dark, light = np.zeros((2, self.height, self.width), np.uint8)
+        for thick, tone in ((1, 180), (2, 235)):
+            shown = [line for spot, starts, wide, line in self.lines if wide == thick and starts < reach[spot]]
+            cv2.polylines(dark, [line + 14 for line in shown], False, 150, thick + 2, cv2.LINE_AA, 3)
+            cv2.polylines(light, shown, False, tone * self.shine, thick, cv2.LINE_AA, 3)
+        for spot, far in zip(self.spots, reach):
+            for way in self.rng.uniform(0, 2 * np.pi, 46 if far else 0):  # it's crushed where you hit it
+                ends = spot + self.rng.uniform(0, self.RINGS[0], (2, 1)) * np.float32([[np.cos(way), np.sin(way)]])
+                cv2.polylines(light, [eighths(ends)], False, 215 * self.shine, 2, cv2.LINE_AA, 3)
+
+        def each(values, otherwise):  # pixel's value, by the piece that it belongs to
+            table = np.full(256, otherwise, np.float32)
+            table[1:len(inside) + 1] = np.where(inside, values, otherwise)
+            return cv2.LUT(self.which[box], table)
+        box = np.s_[:, :]
+        x, y, w, h = cv2.boundingRect(cv2.bitwise_or(cv2.bitwise_or(dark, light), each(255, 0).astype(np.uint8)))
+        box = np.s_[y:y + h, x:x + w]
+        across = each(self.bends[:, 0], 0) + np.arange(x, x + w, dtype=np.float32)
+        down = each(self.bends[:, 1], 0) + np.arange(y, y + h, dtype=np.float32)[:, None]
+        dark = cv2.multiply(each(237 + 18 * self.bends[:, 2], 255).astype(np.uint8), cv2.bitwise_not(dark[box]),
+                            scale=1 / 255)
+        self.cracks.append((box, cv2.convertMaps(across, down, cv2.CV_16SC2), cv2.merge([dark] * 3),
+                            cv2.merge([light[box]] * 3)))
+
+    # -- the glass
+
+    def _crack(self):
+        """Where the glass breaks: rays from the two spots that your fists hit, and rings around them."""
+        rng, size = self.rng, np.float32([self.width, self.height])
+        self.spots = np.float32(self.middle + size * [(-0.21, 0.16), (0.23, 0.07)] + rng.normal(0, 18, (2, 2)))
+        between, apart = self.spots.mean(axis=0), self.spots[1] - self.spots[0]
+        corner, across, down = np.float32([(0, 0), (1, 0), (0, 1)])
+        for spot, way in enumerate((-1, 1)):
+            angles = 2 * np.pi / self.RAYS * (np.arange(self.RAYS) + rng.uniform(-0.27, 0.27, self.RAYS))
+            angles = angles + rng.normal(0, 0.045, (len(self.RINGS), self.RAYS))  # no ray is quite straight
+            far = np.float32(self.RINGS)[:, None] * rng.uniform(0.84, 1.16, angles.shape)
+            nodes = self.spots[spot] + far[..., None] * np.stack([np.cos(angles), np.sin(angles)], -1)
+            longer = rng.uniform(0.65, 1.25, self.RAYS)  # some crack further than others
+            for ring, ray in np.ndindex(len(self.RINGS) - 1, self.RAYS):
+                after = (ray + 1) % self.RAYS
+                shard = nodes[[ring, ring + 1, ring + 1, ring], [ray, ray, after, after]].astype(np.float32)
+                if ring < 4:
+                    self._add_lines(spot, ring, far[ring, ray] / longer[ray], shard)
+                for at, inside in ((corner, across), (corner, down), (size, -across), (size, -down),
+                                   (between, way * apart)):
+                    shard = clip(shard, at, inside)
+                if len(shard) > 2 and cv2.contourArea(shard) > 90:
+                    self.shards.append(shard)
+        self._throw()
+
+    def _add_lines(self, spot, ring, starts, shard):
+        """The cracks beside this piece that you see before it breaks, from when they reach as far as `starts`."""
+        rng, (inner, outer, _, beside) = self.rng, shard
+
+        def add(later, thick, start, end):  # not quite straight
+            t = np.float32([0, 0.3, 0.6, 1])[:, None]
+            aside = rng.normal(0, 0.03, (4, 1)) * [[0], [1], [1], [0]] * (start - end)[::-1] * (1, -1)
+            self.lines.append((spot, starts + later, thick, eighths(start + t * (end - start) + aside)))
+        add(30, 2, inner, outer)
+        if rng.random() < (0.75, 0.55, 0.4, 0.3)[ring]:  # few rings are whole
+            add(45, 1, inner, beside)
+        if rng.random() < 0.45:  # it branches
+            start, turn = inner + rng.uniform(0.2, 0.8) * (outer - inner), rng.choice((-1, 1)) * rng.uniform(0.35, 0.8)
+            turn = np.float32([[np.cos(turn), np.sin(turn)], [-np.sin(turn), np.cos(turn)]])
+            add(60, 2, start, start + rng.uniform(0.35, 0.8) * (outer - inner) @ turn)
+
+    def _throw(self):
+        """Where each piece goes when the camera breaks."""
+        many, rng = len(self.shards), self.rng
+        self.at = np.float32([shard.mean(axis=0) for shard in self.shards])
+        self.corners = [shard - at for shard, at in zip(self.shards, self.at)]
+        self.size = np.float32([np.linalg.norm(corners, axis=1).max() for corners in self.corners])
+        off = self.at[:, None] - self.spots
+        self.nearest = np.linalg.norm(off, axis=2).argmin(axis=1)
+        off = off[np.arange(many), self.nearest]
+        self.far = far = np.linalg.norm(off, axis=1)
+        self.bends = np.float32(rng.uniform(-1, 1, (many, 3)) * (7, 7, 1))  # the light: by how many pixels, and shade
+        hard = 620 * np.exp(-far / 330) + 60
+        self.speed = off / (far[:, None] + 1) * hard[:, None] * rng.uniform(0.6, 1.3, (many, 1))
+        self.speed[:, 1] -= rng.uniform(20, 150, many)
+        self.nearer = rng.uniform(0.0, 0.9, many) * (0.5 + np.exp(-far / 300))  # how quickly it comes at you
+        down = np.maximum(0, self.height + self.size * (1 + self.nearer) - self.at[:, 1])
+        takes = (-self.speed[:, 1] + np.sqrt(self.speed[:, 1] ** 2 + 2 * self.WEIGHT * down)) / self.WEIGHT
+        waits = 0.13 * far / 700 + rng.uniform(0, 0.09, many)
+        self.waits = np.clip(waits, 0, np.maximum(0, self.FALL - 0.02 - takes))
+        self.tips = rng.uniform(0, 2 * np.pi, many)  # the axis that it turns over
+        self.turning = rng.normal(0, 3.2, many) * np.clip(130 / self.size, 0.4, 1.6), rng.normal(0, 1.5, many)
+        self.glints = rng.uniform(-1, 1, many)
+        self.order = np.argsort(self.nearer)
+        self.which = np.zeros((self.height, self.width), np.uint8)  # the number of the piece at each pixel, from 1
+        for number, shard in enumerate(self.shards, 1):
+            cv2.fillConvexPoly(self.which, eighths(shard), number, cv2.LINE_8, 3)
+        way, fast = rng.uniform(0, 2 * np.pi, 150), rng.uniform(80, 900, 150)
+        self.grains = [*self.spots[rng.integers(0, 2, 150)].T, fast * np.cos(way), fast * np.sin(way) - 160,
+                       rng.uniform(2.5, 8, 150), rng.uniform(0, 2 * np.pi, 150), rng.normal(0, 9, 150),
+                       rng.uniform(0.5, 1, 150)]
+
+    def _fall(self, late):
+        """The room, and in front of it the pieces of the last picture."""
+        picture = cv2.convertScaleAbs(self.room, alpha=0.62 + 0.38 * float(smoothstep(late / 0.45)))
+        waiting = self.waits > late
+        still = np.zeros(256, np.uint8)
+        still[1:len(waiting) + 1] = 255 * waiting
+        cv2.copyTo(self.frozen, cv2.LUT(self.which, still), picture)
+        since = late - self.waits
+        size, spin, over = 1 + self.nearer * since, self.turning[1] * since, self.turning[0] * since
+        at = self.at + self.speed * since[:, None]
+        at[:, 1] += 0.5 * self.WEIGHT * since ** 2
+        glint = np.maximum(0, np.cos(2 * over + self.glints)) ** 10 * np.minimum(self.shine, since / 0.1)
+        for i in self.order:
+            if waiting[i]:
+                cv2.polylines(picture, [eighths(self.shards[i])], True, self.edge, 1, cv2.LINE_AA, 3)
+            elif at[i, 1] - self.size[i] * size[i] < self.height:
+                self._draw_shard(picture, i, at[i], np.cos(over[i]), spin[i], size[i], glint[i])
+        self._draw_grains(picture, late)
+        flash = 70 * self.shine * (1 - late / 0.07)
+        return cv2.convertScaleAbs(picture, beta=flash) if flash > 0 else picture
+
+    def _draw_shard(self, picture, i, at, over, spin, size, glint):
+        """A flat piece that turns over, so it looks narrower. Its back is darker."""
+        c, s, thin = np.cos(self.tips[i]), np.sin(self.tips[i]), over if abs(over) > 0.04 else 0.04
+        turn = np.float32([[np.cos(spin), -np.sin(spin)], [np.sin(spin), np.cos(spin)]])
+        shape = size * turn @ (np.eye(2, dtype=np.float32) + (thin - 1) * np.float32([[c * c, c * s], [c * s, s * s]]))
+        corners = self.corners[i] @ shape.T + at
+        low = np.maximum(0, np.floor(corners.min(axis=0)) - 1).astype(int)
+        high = np.minimum((self.width, self.height), np.ceil(corners.max(axis=0)) + 2).astype(int)
+        if np.any(high - low < 2):
+            return
+        move = np.column_stack([shape, at - shape @ self.at[i] - low]).astype(np.float32)
+        wide, tall = (int(n) for n in high - low)
+        tile = cv2.warpAffine(self.frozen, move, (wide, tall), borderMode=cv2.BORDER_REPLICATE)
+        light = (0.80 + 0.25 * abs(over)) * (1 if over > 0 else 0.6)
+        tile = cv2.convertScaleAbs(tile, alpha=float(light), beta=float(80 * glint))
+        mask = np.zeros((tall, wide), np.uint8)
+        cv2.fillConvexPoly(mask, eighths(corners - low), 255, cv2.LINE_8, 3)
+        cv2.copyTo(tile, mask, picture[low[1]:high[1], low[0]:high[0]])
+        cv2.polylines(picture, [eighths(corners)], True, self.edge, 2 if size > 1.25 else 1, cv2.LINE_AA, 3)
+
+    def _draw_grains(self, picture, late):
+        """The splinters from where you hit it."""
+        x, y, vx, vy, size, turned, turning, tone = self.grains
+        x, y, turned = x + vx * late, y + vy * late + 0.5 * self.WEIGHT * late ** 2, turned + turning * late
+        for i in np.nonzero((x > -9) & (x < self.width + 9) & (y > -9) & (y < self.height + 9))[0]:
+            way = turned[i] + np.float32([0, 2.2, 4.0])
+            corners = np.stack([x[i] + size[i] * np.cos(way), y[i] + size[i] * np.sin(way) * np.cos(3 * way[0])], 1)
+            cv2.fillConvexPoly(picture, eighths(corners), tuple(float(c * tone[i]) for c in self.edge), cv2.LINE_AA, 3)

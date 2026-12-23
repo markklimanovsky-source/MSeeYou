@@ -4,6 +4,7 @@ import subprocess
 import time
 
 import winbits
+from version import VERSION
 
 
 def run_app():
@@ -23,5 +24,6 @@ def watch(turned_off, run=run_app, sleep=time.sleep):
 
 
 def main():
+    winbits.Instance(f"MSeeYouBackground {VERSION}")  # so that other versions can tell
     if winbits.Instance("MSeeYouBackground").first:
         watch(winbits.Instance(winbits.OFF).asked_to_show)

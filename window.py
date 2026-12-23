@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 
 import winbits
+from version import VERSION
 
 BACK, PANEL, RAISED, TEXT, DIM = "#17121f", "#241c31", "#3b2e52", "#f3effa", "#a79dba"
 PURPLE, GREEN, RED = "#be96f5", "#5fd46b", "#e87878"
@@ -108,8 +109,10 @@ class Window:
         for part in (self.chosen, self.chosen_name, self.chosen_gesture):
             part.bind("<Button-1>", lambda event: self.turn_to(self.picker))
 
+        tk.Label(page, text=f"Version {VERSION}", bg=BACK, fg=DIM, font=self.font(11)
+                 ).pack(side="bottom", anchor="e", padx=gap, pady=(0, self.px(6)))
         self.foot = tk.Frame(page, bg=BACK)
-        self.foot.pack(side="bottom", fill="x", padx=gap, pady=gap)
+        self.foot.pack(side="bottom", fill="x", padx=gap, pady=(gap, self.px(6)))
         self.everyday = tk.Frame(self.foot, bg=BACK)
         self.practice = self._button(self.everyday, "", lambda: self.app.practice(now()))
         self.practice.pack(side="left")

@@ -24,6 +24,8 @@ jobs:
         run: |
           import os, re
           version = os.environ["GITHUB_REF_NAME"].removeprefix("v")
+          if f'VERSION = "{version}"' not in open("version.py", encoding="utf-8").read():
+              raise SystemExit(f"version.py doesn't say {version}")
           changes = open("CHANGELOG.md", encoding="utf-8").read()
           part = re.search(rf"^## {re.escape(version)}\n(.*?)(?=^## |\Z)", changes, re.M | re.S)
           if not part:

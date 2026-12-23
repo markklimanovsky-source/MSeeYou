@@ -16,6 +16,7 @@ Make a character's gesture, disappear the way they would, and leave the call:
 | **Invisible Woman** | Hold both open palms up to the camera, like her force field | You turn to glass that bends the room behind you. A faint blue outline stays for a moment, then fades |
 | **The Thing** | Punch your fist into your open palm | Orange rock spreads over you from your hands. Then it cracks, and all of it comes crashing down |
 | **Spider-Man** | Make his web sign: index and little finger up, and the two between them folded onto your palm | A web shoots at the camera and sticks to it. When it falls off, nobody's there |
+| **Hulk** | Raise both fists, then slam them down | Your skin turns green while the camera shakes and cracks. Then you smash it, the picture falls down in pieces, and nobody's behind them |
 
 One character is active at a time. Choose it in MSeeYou's window.
 
@@ -129,15 +130,13 @@ front, because Windows doesn't let MSeeYou press keys there.
 
 ## Updating
 
-While the old version is open, a new `MSeeYou.exe` only shows the old one's window. So close the old one
-first:
+Download the new `MSeeYou.exe`, put it where it can stay, and open it. From version 0.6.0 on, it closes the
+version that's open and takes its place, also with Discord and in the Start menu. Your settings and the saved
+background stay. Then you can delete the old file. The window shows which version you have, at the bottom
+right.
 
-1. In its Settings, turn off **Start with Discord** if it's on. Then press **Quit**.
-2. Wait a few seconds and delete the old `MSeeYou.exe`. If Windows says it's in use, close Discord
-   completely and try again.
-3. Open the new `MSeeYou.exe` and turn **Start with Discord** back on.
-
-Your settings and the saved background stay. Going back to an older version works the same way.
+Versions up to 0.5.0 can't do that. To change to one of those, turn off **Start with Discord** in Settings,
+press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** back on.
 
 ## If something doesn't work
 
@@ -211,6 +210,14 @@ Your settings and the saved background stay. Going back to an older version work
   which side of your hand faces the camera.
 - Hold the sign still for almost half a second. To do it again, put your hand down first.
 
+**Hulk**
+
+- Raise both fists beside your head, and hold them there for a moment. Both must be in the picture.
+- Then slam them down together, as if onto a table.
+- One fist, open hands, or letting your arms sink doesn't count.
+- Your own face teaches it your skin's colour. So it works best when your face is in the picture, and with
+  some light on it.
+
 **Thanos**
 
 - Keep your hand in view and snap so that it can be heard. The click has to match the movement.
@@ -227,8 +234,8 @@ Your settings and the saved background stay. Going back to an older version work
 - To use your own sound, save it in `C:\Users\<you>\.mseeyou` as `snap.mp3` for Thanos, `loki.mp3`
   for Loki, `thor.mp3` for Thor, `cyclops.mp3` for Cyclops, `antman.mp3` for Ant-Man, `torch.mp3` for the Human
   Torch, `fantastic.mp3` for Mr. Fantastic, `invisible.mp3` for the Invisible Woman, `thing.mp3` for the
-  Thing or `spiderman.mp3` for Spider-Man. WAV and M4A work too. The first 6 seconds are used. Then quit MSeeYou
-  and open it again.
+  Thing, `spiderman.mp3` for Spider-Man or `hulk.mp3` for the Hulk. WAV and M4A work too. The first 6 seconds
+  are used. Then quit MSeeYou and open it again.
 - Thor's and Cyclops' beams start when their sound gets loud, and end when it stops being loud.
 - Ant-Man starts to shrink when his sound gets loud, and is gone about half a second later.
 - The Human Torch burns for as long as his sound is loud, between 1.7 and 3 seconds.
@@ -236,6 +243,7 @@ Your settings and the saved background stay. Going back to an older version work
 - The Invisible Woman is glass for as long as her sound is loud, between 1 and 2.5 seconds.
 - The Thing breaks when his sound is loudest, between 0.6 and 2 seconds after the punch.
 - Spider-Man's web is shot when his sound gets loud, at most 1.5 seconds after the sign.
+- The Hulk smashes the camera when his sound is loudest, between 0.8 and 2.5 seconds after the slam.
 - Your voice breaks up and dies away in the call. Windows has one level per microphone, so this
   turns it down for every program for a few seconds, then puts it back. If MSeeYou is cut off in
   the middle, the level is put back the next time it starts.
@@ -262,6 +270,7 @@ log are kept in `C:\Users\<you>\.mseeyou`.
 - `sounds`: sounds from other people, with [credits](sounds/CREDITS.md)
 - `window.py`: the window
 - `winbits.py`: camera list, hotkeys, Start menu, and noticing when Discord is showing your video
+- `version.py`: this version's number
 - `tests.py`: checks that need no webcam or Discord
 
 ## Running from the code
@@ -270,8 +279,8 @@ Install [Python 3.11](https://www.python.org/downloads/windows/) (64-bit) and op
 first time, it downloads what it needs. Settings and `snap.mp3` are then read from this folder.
 `build.bat` makes `dist\MSeeYou.exe`. If that copy is open, use `build.bat --distpath dist\new`.
 
-To publish a version, give its changes a heading in `CHANGELOG.md`, such as `## 0.3.0`, and push the tag
-`v0.3.0`. GitHub then builds `MSeeYou.exe` and puts it under Releases.
+To publish a version, put its number in `version.py`, give its changes a heading in `CHANGELOG.md`, such as
+`## 0.6.0`, and push the tag `v0.6.0`. GitHub then builds `MSeeYou.exe` and puts it under Releases.
 
 To start over with a clean setup, delete the `.venv` folder and open `MSeeYou.bat` again.
 

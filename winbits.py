@@ -406,27 +406,27 @@ def vcam_readers():
         k32.CloseHandle(handle)
 
 
-def _discord_processes():
-    """(name, process ID) of everything that belongs to Discord."""
+def _processes(name):
+    """(name, process ID, the ID of what started it) of every program whose name starts like this."""
     snap = k32.CreateToolhelp32Snapshot(2, 0)
     entry, found = _PROCESSENTRY32W(dwSize=ctypes.sizeof(_PROCESSENTRY32W)), []
     more = k32.Process32FirstW(snap, ctypes.byref(entry))
     while more:
-        if entry.exe.lower().startswith("discord"):
-            found.append((entry.exe.lower(), entry.pid))
+        if entry.exe.lower().startswith(name):
+            found.append((entry.exe.lower(), entry.pid, entry.parent))
         more = k32.Process32NextW(snap, ctypes.byref(entry))
     k32.CloseHandle(snap)
     return found
 
 
 def discord_pids():
-    return [pid for _, pid in _discord_processes()]
+    return [pid for _, pid, _ in _processes("discord")]
 
 
 def discord_running():
     """Whether Discord itself is open, also in the tray. Its helper services don't count."""
     return any(name in ("discord.exe", "discordptb.exe", "discordcanary.exe")
-               for name, _ in _discord_processes())
+               for name, *_ in _processes("discord"))
 
 
 class _HANDLEENTRY(ctypes.Structure):
@@ -546,6 +546,73 @@ def is_open(name="MSeeYou"):
     if handle:
         k32.CloseHandle(handle)
     return bool(handle)
+
+
+# ------------------------------------------------- another version that's open
+
+u32.FindWindowW.restype = wt.HWND
+u32.FindWindowW.argtypes = [wt.LPCWSTR, wt.LPCWSTR]
+u32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+k32.TerminateProcess.argtypes = [wt.HANDLE, wt.UINT]
+
+
+def _command_line(pid):
+    """What a program was started with, or "" if Windows doesn't tell."""
+    process = k32.OpenProcess(0x1000, False, pid)
+    if not process:
+        return ""
+    try:
+        answer = (ctypes.c_void_p * 9000)()  # its length in bytes, where the text starts, and the text
+        if ntdll.NtQueryInformationProcess(process, 60, answer, ctypes.sizeof(answer), None) != 0 or not answer[1]:
+            return ""
+        return ctypes.wstring_at(answer[1], ((answer[0] or 0) & 0xFFFF) // 2)
+    finally:
+        k32.CloseHandle(process)
+
+
+def _other_copies(helpers, name="mseeyou"):
+    """The process IDs of other MSeeYou.exe's, and of what started each: only the ones that wait for Discord, or
+    only the apps themselves."""
+    return {pid: parent for _, pid, parent in _processes(name) if pid not in (os.getpid(), os.getppid())
+            and ("--watch" in _command_line(pid)) == helpers}
+
+
+def _end(copies, patience=5.0):
+    """Stop these processes. A packed program is two of them, and the first tidies up when the second ends. So
+    only that one is stopped, unless the first then stays."""
+    handles = {pid: k32.OpenProcess(0x100001, False, pid) for pid in copies}
+    handles = {pid: handle for pid, handle in handles.items() if handle}
+    for pids in filter(None, ([pid for pid in handles if copies[pid] in copies], list(handles))):
+        for pid in pids:
+            k32.TerminateProcess(handles[pid], 0)
+        ends = time.perf_counter() + patience
+        for handle in handles.values():
+            k32.WaitForSingleObject(handle, max(0, round(1000 * (ends - time.perf_counter()))))
+    for handle in handles.values():
+        k32.CloseHandle(handle)
+
+
+def end_helpers():
+    """Stop the small programs of other versions that wait for Discord, because each starts its own version."""
+    _end(_other_copies(helpers=True))
+
+
+def take_over(instance, name="MSeeYou", patience=10.0):
+    """Close the other version that's open, like its red X does, so that this one can run. Returns a new
+    `Instance`."""
+    instance.close()
+    end_helpers()  # first, or it would open the other version again
+    ends, asked = time.perf_counter() + patience, 0.0
+    while is_open(name) and time.perf_counter() < ends:
+        window = u32.FindWindowW("TkTopLevel", name)
+        if window and time.perf_counter() > asked + 2:
+            asked = time.perf_counter()
+            u32.PostMessageW(window, 0x0010, 0, 0)  # WM_CLOSE
+        time.sleep(0.05)
+    if is_open(name):  # it hangs
+        _end(_other_copies(helpers=False))
+    time.sleep(0.3)  # until the virtual camera is free
+    return Instance(name)
 
 
 def stay_off():

@@ -5,6 +5,11 @@ project had a repository.
 
 ## Unreleased
 
+- New character: **Hulk**. Raise both fists and slam them down. Your skin turns green, the camera shakes and
+  cracks, and then you smash it: the picture falls down in pieces, and nobody's behind them.
+- The window shows which version you have.
+- To update, just open the new `MSeeYou.exe`. It closes the version that's open and takes its place.
+
 ## 0.5.0
 
 - New character: **Spider-Man**. Make his web sign, and a web shoots at the camera and sticks to it. When it

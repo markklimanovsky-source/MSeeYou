@@ -3,6 +3,7 @@ import argparse
 import csv
 import ctypes
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -18,11 +19,13 @@ import numpy as np
 import sound
 import voice
 import winbits
-from effect import (Bifrost, Dust, Flames, Glass, Illusion, OpticBlast, Rocks, Room, Shrink, Stretch,
+from effect import (Bifrost, Dust, Flames, Glass, Illusion, OpticBlast, Rocks, Room, Shrink, Skin, Smash, Stretch,
                     Vanishing, Web)
 from hands import (FINGERS, BurstDetector, CatchDetector, FlipDetector, HeldHand, PalmsDetector, PinchDetector,
-                   PullDetector, PunchDetector, SignDetector, TempleDetector, straightness, web_sign, with_hands)
+                   PullDetector, PunchDetector, SignDetector, SlamDetector, TempleDetector, straightness, web_sign,
+                   with_hands)
 from snap import ClickDetector, SnapConfirmer, SnapDetector, measure
+from version import VERSION
 
 FPS = 30
 RATES = 30, 15, 10  # pictures a second that the hands are looked for, also on a slow computer
@@ -429,6 +432,17 @@ class Pulls(unittest.TestCase):
                 self.assertEqual(self.counted(motion, fps), [], (what, fps))
 
 
+def raised(down=0.0, curl=(0.95, 0.95), apart=0.36, top=0.42, size=1100, turned=(20, 160), at=0.5):
+    """Both hands held up beside the head, or this many palm lengths further down."""
+    hands = {}
+    for name, way, turn, bent, low in zip(("Right", "Left"), (-1, 1), turned, curl, np.broadcast_to(down, 2)):
+        points = open_hand(turn, bent)
+        flat = points[:, :2] * size
+        flat = np.float32(flat - flat[0] + ((at + way * apart / 2) * 1280, top * 720 + low * 0.09 * size))
+        hands[name] = points, flat[0, 0] / 1280, flat[0, 1] / 720, flat
+    return hands
+
+
 def punching(distance, curl=(0.95, 0), turned=(20, 150), at=(0.5, 0.6), size=1500):
     """A fist at your right and an open hand at your left, whose middles are this many palm lengths apart."""
     hands = {}
@@ -506,6 +520,62 @@ def palms(apart=0.5, y=0.6, curl=(0, 0), turned=(0, 0), x=0.5):
         points, across = open_hand(start + turn, bent), x + way * apart / 2
         hands[name] = points, across, y, np.float32(points[:, :2] * 1100 + (across * 1280, y * 720))
     return hands
+
+
+class Slams(unittest.TestCase):
+    """`motion` gives the hands at each moment."""
+
+    def times(self, motion, fps=FPS, seconds=3.0, noise=0.003):
+        rng, detector, found = np.random.default_rng(3), SlamDetector(), []
+        for i in range(int(seconds * fps)):
+            hands = {name: (points + rng.normal(0, noise, (21, 3)), *place)
+                     for name, (points, *place) in motion(i / fps).items() if place[1] < 1.02}
+            if detector.update(i / fps, hands):
+                found.append(i / fps)
+        return found
+
+    def test_a_slam_counts_once_while_your_fists_go_down(self):
+        for seconds in (0.12, 0.2, 0.3):
+            for far, top, size in ((4.5, 0.40, 1100), (3, 0.55, 1100), (3, 0.45, 1500), (5, 0.35, 600)):
+                for fps in RATES:
+                    found = self.times(lambda t: raised(far * ease(t, 1, seconds), top=top, size=size), fps)
+                    self.assertEqual(len(found), 1, (seconds, far, size, fps))
+                    self.assertLess(found[0] - 1 - seconds, 0.11, (seconds, far, size, fps))
+
+    def test_fists_that_blur_on_the_way(self):
+        for fps in RATES[:2]:
+            for blurred in (("Right", "Left"), ("Left",)):
+                def motion(t):
+                    hands = raised(4.5 * ease(t, 1, 0.25))
+                    return {name: hand for name, hand in hands.items() if name not in blurred or not 1.1 < t < 1.6}
+                self.assertEqual(len(self.times(motion, fps)), 1, (fps, blurred))
+
+    def test_two_slams_count_twice(self):
+        def motion(t):
+            return raised(4 * (ease(t, 1, 0.2) - ease(t, 1.6, 0.4) + ease(t, 2.4, 0.2)))
+        for fps in RATES:
+            self.assertEqual(len(self.times(motion, fps, 4)), 2, fps)
+
+    def test_other_movements_do_nothing(self):
+        down = lambda t, seconds=0.2, far=4: far * ease(t, 1, seconds)
+        cases = {
+            "holding them up": lambda t: raised(),
+            "losing sight of them": lambda t: raised() if t < 1 else {},
+            "raising them": lambda t: raised(4 - down(t)),
+            "arms that sink after cheering": lambda t: raised(down(t, 0.8)),
+            "putting them down slowly": lambda t: raised(down(t, 1.5)),
+            "only a bit": lambda t: raised(down(t, 0.15, 1.2)),
+            "sideways": lambda t: raised(at=0.5 + 0.08 * down(t)),
+            "one of them": lambda t: raised((down(t), 0)),
+            "only one hand": lambda t: {"Left": raised(down(t))["Left"]},
+            "open hands": lambda t: raised(down(t), (0.1, 0.1)),
+            "one open hand": lambda t: raised(down(t), (0.95, 0.1)),
+            "hands that held a headset": lambda t: raised(down(t, 0.25), (0.42, 0.42)),
+            "putting down what you held in front of you": lambda t: raised(down(t, 0.15, 1.5), top=0.78),
+        }
+        for what, motion in cases.items():
+            for fps in RATES:
+                self.assertEqual(self.times(motion, fps), [], (what, fps))
 
 
 class Palms(unittest.TestCase):
@@ -1315,6 +1385,105 @@ class Webs(unittest.TestCase):
                 np.testing.assert_array_equal(picture, room)
 
 
+def portrait(skin, hair, clothes):
+    """Somebody with these colours in the scene's room, and a fist beside them. Returns the room, the picture, where
+    they are, and where their skin is."""
+    room, parts = scene()[0], np.zeros((720, 1280), np.uint8)
+    cv2.ellipse(parts, (640, 720), (300, 290), 0, 0, 360, 1, -1)
+    cv2.rectangle(parts, (600, 380), (680, 455), 2, -1)
+    cv2.ellipse(parts, (640, 290), (105, 140), 0, 0, 360, 2, -1)
+    cv2.circle(parts, (420, 600), 50, 2, -1)
+    parts[:215][parts[:215] == 2] = 3
+    light = 1.05 - 0.35 * np.linspace(0, 1, 1280)[None, :, None]  # it comes from the left
+    noise = np.random.default_rng(1).normal(0, 3, (720, 1280, 3))
+    person = np.clip(np.float32([(0, 0, 0), clothes, skin, hair])[parts] * light + noise, 0, 255).astype(np.uint8)
+    frame = np.where(parts[..., None] > 0, person, room)
+    return room, frame, cv2.GaussianBlur((parts > 0).astype(np.float32), (9, 9), 0), parts == 2
+
+
+class Smashes(unittest.TestCase):
+    LOOKS = {"pale": ((165, 185, 225), (95, 150, 190), (235, 236, 238)),  # skin, hair and clothes
+             "tanned": ((95, 125, 185), (30, 38, 55), (50, 45, 170)),
+             "brown": ((60, 85, 135), (18, 18, 20), (150, 178, 200)),
+             "dark": ((40, 55, 90), (15, 15, 17), (150, 150, 155)),
+             "in the dark": ((38, 48, 70), (10, 12, 16), (45, 25, 20))}
+
+    def test_your_skin_turns_green_and_then_the_picture_falls_down(self):
+        room, frame, mask, _ = portrait(*self.LOOKS["tanned"])
+        effect, times, seen = Smash(room, mask, 1, 1.5, seed=2, rest=0.2, face=FACE), [], {}
+        before = frame.copy()
+        while not effect.finished:
+            self.assertLess(effect.clock, 4)
+            if effect.needs_face:
+                effect.aim(FACE)
+            start = time.perf_counter()
+            picture = effect.step(frame, mask.copy() if effect.needs_person else None, 1 / FPS)
+            times.append(1000 * (time.perf_counter() - start))
+            self.assertEqual((picture.shape, picture.dtype), (room.shape, np.uint8))
+            self.assertEqual(effect.needs_person, effect.clock < effect.breaks)
+            if effect.clock >= effect.seconds:
+                np.testing.assert_array_equal(picture, room)
+            seen[round(effect.clock, 1)] = picture
+        np.testing.assert_array_equal(frame, before)
+        print(f"\n  smash: {np.median(times):.1f} ms typical, {max(times):.1f} ms worst")
+
+        def colour(now, x, y, size=12):
+            return seen[now][y - size:y + size, x - size:x + size].reshape(-1, 3).mean(axis=0)
+
+        def green(now, x, y):
+            blue, middle, red = colour(now, x, y)
+            return middle > 1.3 * max(blue, red)
+        fist, face, neck, shirt = (420, 600), (600, 330), (640, 440), (760, 640)
+        self.assertTrue(green(0.3, *fist))  # from the bottom...
+        self.assertFalse(green(0.3, 640, 240))  # ...to the top
+        for at in (fist, face, neck, (640, 240)):
+            self.assertTrue(green(1.0, *at), at)
+        for at in (shirt, (640, 185)):  # your clothes and hair stay as they are
+            np.testing.assert_allclose(colour(0.6, *at), before[at[1], at[0]], atol=25)
+
+        def changed(now, rows):
+            return (np.abs(seen[now][rows].astype(int) - room[rows]).max(axis=2) > 30).mean()
+        self.assertGreater(changed(1.6, np.s_[:]), 0.3)
+        self.assertLess(changed(2.2, np.s_[:200]), 0.03)  # the top is gone first, because it all goes down
+        self.assertGreater(changed(2.2, np.s_[500:]), 0.01)
+
+    def test_only_skin_turns_green(self):
+        for look, colours in self.LOOKS.items():
+            _, frame, mask, skin = portrait(*colours)
+            small = cv2.resize(frame, (640, 360), interpolation=cv2.INTER_AREA)
+            outline = cv2.convertScaleAbs(cv2.resize(mask, (640, 360)), alpha=255)
+            skin = cv2.resize(skin.astype(np.uint8), (640, 360), interpolation=cv2.INTER_NEAREST)
+            finder = Skin()
+            finder.learn(small, outline, FACE / 2)
+            self.assertTrue(finder.sure)
+            found, grown = finder.find(small, outline, FACE / 2) / 255, np.ones((9, 9), np.uint8)
+            self.assertGreater(found[cv2.erode(skin, grown) > 0].mean(), 0.9, look)
+            others = cv2.erode((outline > 250).astype(np.uint8), grown) - cv2.dilate(skin, grown).clip(0, 1) == 1
+            self.assertLess(found[others].mean(), 0.05, look)
+            self.assertEqual(found[outline == 0].max(), 0)  # nothing in the room
+            for x, y in (FACE[:2] / 2).astype(int):
+                self.assertLess(found[y, x], 0.35)  # your eyes
+
+    def test_slow_steps_and_anyone_anywhere(self):
+        room, frame, mask, _ = portrait(*self.LOOKS["pale"])
+        corner = np.zeros_like(mask)
+        corner[400:, :200] = 1
+        tiny = np.zeros_like(mask)
+        tiny[300:312, 700:709] = 1
+        faces = (None,), (FACE,), (None, None, FACE), (FACE - (560, 0), None), (FACE + (560, 300),), (FACE * 0 + 50,)
+        for i, who in enumerate((np.zeros_like(mask), np.ones_like(mask), corner, corner[:, ::-1].copy(), tiny, mask)):
+            for j, face in enumerate(faces):
+                effect = Smash(room, who, (-1) ** j, 0.8 + 0.3 * j, seed=i + 7 * j, face=face[0])
+                steps = 0
+                while not effect.finished:
+                    self.assertLess(effect.clock, 5)
+                    if effect.needs_face:
+                        effect.aim(face[min(steps, len(face) - 1)])
+                    picture = effect.step(frame, who if effect.needs_person else None, (0.1, 1 / 12, 0.4)[j % 3])
+                    steps += 1
+                np.testing.assert_array_equal(picture, room)
+
+
 class Webcams(unittest.TestCase):
     def test_other_shapes_are_cut_and_not_stretched(self):
         from app import fill
@@ -1920,6 +2089,24 @@ class Leaving(unittest.TestCase):
                 self.run_for(6)
                 self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
 
+    def test_the_hulk_leaves_with_a_slam(self):
+        eyes, down = self.app.eyes, [None]
+        eyes.hands.side_effect = lambda frame: {} if down[0] is None else raised(
+            np.clip(20 * (self.now - down[0]), 0, 4))
+        self.app.watcher.video_on = True
+        for name, state in (("thing", "live"), ("invisible", "live"), ("hulk", "leaving")):
+            self.app.pick(name)
+            down[0] = None
+            self.run_for(0.5)
+            down[0] = self.now + 0.5  # held up until then
+            self.run_for(0.5)
+            self.assertEqual((self.app.state, self.presses), ("live", []))
+            self.run_for(0.4)
+            self.assertEqual((self.app.state, self.presses), (state, []))
+        self.assertIsInstance(self.app.effect, Smash)
+        self.run_for(6)
+        self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
+
     def test_you_stretch_to_the_side_of_the_hand_that_moves(self):
         eyes, shown = self.app.eyes, [{}]
         eyes.hands.side_effect = lambda frame: shown[0]
@@ -1987,6 +2174,21 @@ class Leaving(unittest.TestCase):
         thing = TheThing({})
         thing.sounds(Path("nowhere"))
         self.assertGreater(thing.breaks - thing.starts, Rocks.SPREAD + 0.2)  # long enough to see him
+
+    def test_the_camera_breaks_when_its_sound_is_loudest(self):
+        from characters import Hulk
+        part = lambda s, level: np.full((int(s * sound.RATE), 2), level, np.float32)
+        for parts, breaks in (((part(.3, .6), part(1, .1), part(.5, .6)), 1.3), ((part(.5, .6), part(1, .01)), 1.5),
+                              ((part(4, .5),), 0.8), ((part(4, .1), part(.5, .6)), 2.5), ((part(.2, .5),), 1.5)):
+            hulk = Hulk({})
+            with mock.patch.object(sound, "yours", lambda *_: np.concatenate(parts)):
+                samples = hulk.sounds(Path("nowhere"))[1]
+            self.assertAlmostEqual(hulk.breaks, breaks, delta=0.06)
+            self.assertAlmostEqual(hulk.seconds, hulk.breaks + Smash.FALL)
+            self.assertLessEqual(len(samples) / sound.RATE, hulk.seconds + 1.01)
+        hulk = Hulk({})
+        hulk.sounds(Path("nowhere"))
+        self.assertAlmostEqual(hulk.breaks, 1.5, delta=0.06)  # you're green for a while
 
     def test_the_web_is_shot_when_its_sound_gets_loud(self):
         from characters import SpiderMan
@@ -2214,6 +2416,16 @@ class Menu(unittest.TestCase):
                 window.refresh(self.now)
                 window.root.update_idletasks()
                 self.assertLess(window.status.winfo_reqheight(), 1.5 * 15 * window.scale + 10)
+
+    def test_shows_its_version(self):
+        texts = [part["text"] for part in self.window.main.winfo_children() if part.winfo_class() == "Label"]
+        self.assertIn(f"Version {VERSION}", texts)
+        changes = (Path(__file__).parent / "CHANGELOG.md").read_text(encoding="utf-8")
+        first, newest = re.findall(r"^## (.+)$", changes, re.M)[:2]
+        self.assertEqual(first, "Unreleased")
+        if VERSION != newest:  # it's still being made
+            self.assertGreater(*([int(n) for n in number.split(".")] for number in (VERSION, newest)))
+            self.assertTrue(changes.split("## Unreleased")[1].split("\n## ")[0].strip())
 
     def test_buttons(self):
         window, app = self.window, self.app
@@ -2526,6 +2738,81 @@ class Background(unittest.TestCase):
         self.assertFalse(first.asked_to_show())
         first.close()
         second.close()
+
+    def test_a_helper_of_another_version_gives_way(self):
+        import app
+        mine = f"MSeeYouBackground {VERSION}"
+        for packed, found, ended, started in ((True, {mine, "MSeeYouBackground"}, 0, 0), (True, set(), 1, 1),
+                                              (True, {"MSeeYouBackground"}, 1, 1), (False, set(), 0, 1),
+                                              (False, {"MSeeYouBackground"}, 0, 0)):
+            with mock.patch.object(winbits, "PACKED", packed), mock.patch.object(app.subprocess, "Popen") as start, \
+                    mock.patch.object(winbits, "is_open", lambda name: name in found), \
+                    mock.patch.object(winbits, "end_helpers") as end:
+                app.start_watcher()
+            self.assertEqual((end.call_count, start.call_count), (ended, started), (packed, found))
+
+    def test_only_a_packed_one_that_you_open_takes_over(self):
+        import app
+        other, same = ["MSeeYou"], ["MSeeYou", f"MSeeYou {VERSION}"]
+        for packed, options, others, takes in ((True, [], other, True), (True, ["--background"], other, False),
+                                               (False, [], other, False), (True, ["--practice"], other, True),
+                                               (True, [], same, False)):
+            copies = []
+
+            def copy(name):
+                copies.append(mock.Mock(first=name not in others))
+                return copies[-1]
+            with mock.patch.object(winbits, "PACKED", packed), mock.patch.object(winbits, "Instance", copy), \
+                    mock.patch.object(winbits, "take_over") as take_over, \
+                    mock.patch.object(app.sys, "argv", ["MSeeYou.exe", *options]), \
+                    mock.patch.object(app.ctypes, "windll"):
+                take_over.return_value.first = False  # so it stops there
+                with self.assertRaises(SystemExit) as end:
+                    app.main()
+            self.assertEqual(end.exception.code, winbits.ALREADY_OPEN)
+            self.assertEqual(take_over.called, takes, (packed, options, others))
+            shown = take_over.return_value if takes else copies[1]
+            self.assertEqual(shown.ask_to_show.called, "--background" not in options)
+
+    def start(self, code, *arguments):
+        """Another program that can use winbits, once it says that it's ready."""
+        code = f"import sys, time; sys.path.insert(0, {str(Path(__file__).parent)!r}); import winbits\n" + code
+        child = subprocess.Popen([sys.executable, "-B", "-c", code, *arguments], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(child.stdout.close)
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        self.assertEqual(child.stdout.readline().strip(), "ready")
+        return child
+
+    def test_takes_the_place_of_another_version(self):
+        """Also of one that hangs. Neither is the real MSeeYou."""
+        code = ("import tkinter; copy = winbits.Instance('MSeeYouTest3'); root = tkinter.Tk(); root.withdraw()\n"
+                "root.title('MSeeYouTest3'); root.protocol('WM_DELETE_WINDOW', root.quit); root.update()\n"
+                "print('ready', flush=True); time.sleep(float(sys.argv[1])); root.mainloop(); sys.exit(7)")
+        for hangs, code_at_end in (("0", 7), ("60", 0)):
+            child = self.start(code, hangs)
+            instance = winbits.Instance("MSeeYouTest3")
+            self.assertFalse(instance.first)
+            with mock.patch.object(winbits, "end_helpers") as end, \
+                    mock.patch.object(winbits, "_other_copies", lambda helpers: {} if helpers else {child.pid: 0}):
+                instance = winbits.take_over(instance, "MSeeYouTest3", 5 if hangs == "0" else 0.5)
+            self.assertTrue(instance.first)
+            instance.close()
+            end.assert_called_once()
+            self.assertEqual(child.wait(5), code_at_end)
+
+    def test_a_packed_copy_may_tidy_up_after_itself(self):
+        waits = ("import subprocess; child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+                 "print('ready', flush=True); print(child.pid, flush=True); child.wait(); sys.exit(7)")
+        parent = self.start(waits)
+        child = int(parent.stdout.readline())
+        self.assertTrue(winbits._command_line(child).endswith('"import time; time.sleep(60)"'))
+        before = time.perf_counter()
+        winbits._end({parent.pid: 1, child: parent.pid})
+        self.assertEqual(parent.wait(0), 7)  # it wasn't stopped, but saw that the other one had ended
+        self.assertLess(time.perf_counter() - before, 4)
+        winbits._end({parent.pid: 1})  # it's gone already
+        self.assertEqual(winbits._command_line(parent.pid) and winbits._other_copies(True, "mseeyoutest"), {} or "")
 
     def test_sign_in_entry(self):
         with mock.patch.object(winbits, "_RUN_NAME", "MSeeYou test"):

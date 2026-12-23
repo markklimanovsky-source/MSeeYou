@@ -8,9 +8,9 @@ from pathlib import Path
 import numpy as np
 
 import sound
-from effect import Bifrost, Dust, Flames, Glass, Illusion, OpticBlast, Rocks, Shrink, Stretch, Web
+from effect import Bifrost, Dust, Flames, Glass, Illusion, OpticBlast, Rocks, Shrink, Smash, Stretch, Web
 from hands import (BurstDetector, CatchDetector, FlipDetector, PalmsDetector, PinchDetector, PullDetector,
-                   PunchDetector, SignDetector, TempleDetector, web_sign)
+                   PunchDetector, SignDetector, SlamDetector, TempleDetector, web_sign)
 from snap import SnapConfirmer, SnapDetector, measure
 
 SOUNDS = Path(__file__).resolve().parent / "sounds"
@@ -356,6 +356,41 @@ class SpiderMan:
         return Web(room, person, side, self.shoots, rest=self.rest)
 
 
+class Hulk:
+    name = "Hulk"
+    gesture = "Raise both fists, then slam them down"
+    farewell = "Hulk smash!"
+    uses_face = False
+
+    def __init__(self, config):
+        self.pause, self.breaks, self.rest = 0.0, 1.5, 0.0
+        self.seconds = self.breaks + Smash.FALL
+        self.detector = SlamDetector()
+
+    def reset(self):
+        self.detector.reset()
+
+    def look(self, when, hands, heard, listening, face):
+        return self.detector.update(when, hands)
+
+    def sounds(self, yours):
+        """It starts with the slam. The camera breaks when it's loudest after that."""
+        roar = sound.yours(yours, "hulk")
+        roar = sound.load(SOUNDS / "hulk.wav") if roar is None else roar
+        level = sound.levels(roar)
+        later = level[round(0.8 / sound.STEP):]
+        if len(later) and later.max() > 0.15 * level.max():
+            self.breaks = min(0.8 + float(np.argmax(later)) * sound.STEP, 2.5)
+        self.seconds = self.breaks + Smash.FALL
+        over = min(len(roar) / sound.RATE, self.seconds + 1.0)
+        self.rest = max(0.0, over - self.seconds)
+        roar = sound.cut(roar, over, 0.5) * min(0.8 / np.abs(roar).max(), 0.25 / level.max())
+        return {1: roar, -1: roar}
+
+    def effect(self, room, person, side, face):
+        return Smash(room, person, side, self.breaks, rest=self.rest, face=face)
+
+
 CHARACTERS = {"thanos": Thanos, "loki": Loki, "thor": Thor, "cyclops": Cyclops, "antman": AntMan,
               "torch": HumanTorch, "fantastic": MrFantastic, "invisible": InvisibleWoman,
-              "thing": TheThing, "spiderman": SpiderMan}
+              "thing": TheThing, "spiderman": SpiderMan, "hulk": Hulk}
