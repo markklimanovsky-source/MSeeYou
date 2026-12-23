@@ -20,6 +20,7 @@ Make a character's gesture, disappear the way they would, and leave the call:
 | **Black Panther** | Cross your arms on your chest, with both fists up | Purple light rushes into your arms, faster and faster. Then a shock wave bursts out, carries you off, and leaves an empty room |
 | **Vision** | Hold a fingertip to the middle of your forehead | An Infinity Stone lights up there and shines from behind your finger. From it you turn see-through, and then you sink through the floor |
 | **Captain America** | Salute, with a flat hand at your eyebrow | A shield flies past behind you and bounces off the edges of the picture. Then it hits the camera, and when it flies off, nobody's there |
+| **Doctor Strange** | Draw circles in the air with your finger | A ring of orange sparks opens where you drew it and grows until it's behind you. You leave through it, to one of ten real places, and it closes |
 
 One character is active at a time. Choose it in MSeeYou's window.
 
@@ -244,6 +245,15 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
 - To do it again, take your hand down first.
 - Resting your head on your hand, or a hand at your headphones or in your hair, doesn't count.
 
+**Doctor Strange**
+
+- Point with your index finger, or with that and your middle finger, and draw one circle after another in the same
+  place until the sparks fly. That's after about one and a half.
+- Make them about as large as your face, and take half a second to two seconds for each. Which hand and which way round
+  doesn't matter.
+- The ring opens right where you draw, so do it beside your head, with your whole hand in the picture.
+- Only one circle, an open hand, waving, or rolling both hands while you talk doesn't count.
+
 **Thanos**
 
 - Keep your hand in view and snap so that it can be heard. The click has to match the movement.
@@ -261,8 +271,8 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
   for Loki, `thor.mp3` for Thor, `cyclops.mp3` for Cyclops, `antman.mp3` for Ant-Man, `torch.mp3` for the Human
   Torch, `fantastic.mp3` for Mr. Fantastic, `invisible.mp3` for the Invisible Woman, `thing.mp3` for the
   Thing, `spiderman.mp3` for Spider-Man, `hulk.mp3` for the Hulk, `panther.mp3` for Black Panther, `vision.mp3` for
-  Vision or `captain.mp3` for Captain America. WAV and M4A work too. The first 6 seconds are used. Then quit
-  MSeeYou and open it again.
+  Vision, `captain.mp3` for Captain America or `strange.mp3` for Doctor Strange. WAV and M4A work too. The first 6
+  seconds are used. Then quit MSeeYou and open it again.
 - Thor's and Cyclops' beams start when their sound gets loud, and end when it stops being loud.
 - Ant-Man starts to shrink when his sound gets loud, and is gone about half a second later.
 - The Human Torch burns for as long as his sound is loud, between 1.7 and 3 seconds.
@@ -277,6 +287,7 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
   during the first 0.6 seconds.
 - Captain America's shield hits the camera when his sound is loudest, between 0.8 and 2.5 seconds after the salute. It
   bounces off an edge after a third, a bit more than half, and almost three quarters of that time.
+- Doctor Strange's ring has closed when his sound is loudest, between 1.8 and 3 seconds after you've drawn it.
 - Your voice breaks up and dies away in the call. Windows has one level per microphone, so this
   turns it down for every program for a few seconds, then puts it back. If MSeeYou is cut off in
   the middle, the level is put back the next time it starts.
@@ -301,6 +312,7 @@ log are kept in `C:\Users\<you>\.mseeyou`.
 - `effect.py`: the background, and the ways to disappear
 - `sound.py`, `voice.py`: the sounds, and your voice breaking up
 - `sounds`: sounds from other people, with [credits](sounds/CREDITS.md)
+- `pictures`: photos of the places behind Doctor Strange's ring, with [credits](pictures/CREDITS.md)
 - `window.py`: the window
 - `winbits.py`: camera list, hotkeys, Start menu, and noticing when Discord is showing your video
 - `version.py`: this version's number

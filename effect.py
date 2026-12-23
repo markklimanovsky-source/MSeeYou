@@ -3264,3 +3264,285 @@ class Ricochet(Vanishing):
         x, y = move - larger / 2 * np.float32([self.width, self.height])
         move = np.float32([[1 + larger, 0, x], [0, 1 + larger, y]])
         return cv2.warpAffine(picture, move, (self.width, self.height), borderMode=cv2.BORDER_REPLICATE)
+
+
+class Portal(Vanishing):
+    """A ring of orange sparks opens where you drew it, and it's a way to another place. It grows until it's behind all
+    of you. Then you're on the other side, you walk away, and it closes."""
+
+    DRAWN, OPENS, BEHIND = 0.28, 0.45, 1.10  # seconds until it's a whole ring, until it grows, and until you're in it
+    CLOSES, FALL = 0.80, 0.75  # seconds that it takes to close, and in which the last sparks fall
+    AWAY = 0.50  # your size when it has closed
+    DIMS = 0.22  # how much darker everything else gets meanwhile
+    SPARKS, SHUTTER = 3000, 0.8 / 30  # a second, and seconds that the camera takes for a picture
+    WEIGHT = 1100.0  # pixels a second that a spark falls faster, each second
+    HEAT = (95, 208, 255), (24, 146, 255), (6, 100, 255), (0, 66, 232), (0, 30, 150)  # as they cool down
+    THREADS = ((0, 58, 225), 8, 3.0), ((0, 92, 255), 5, 4.5), ((12, 122, 255), 3, 6.0), ((112, 214, 255), 2, 2.5)
+    YOU = (255 * smoothstep((Vanishing.LEVELS - 0.15) / 0.60)).astype(np.uint8)
+    GLIDE = 0.26  # how much closer the ground in front of the camera gets
+    SHINES, WRAPS, TINTS = 0.40, 0.28, 0.35  # how much light from there falls on the room, on your edge, and on you
+    BLOWS = 170  # flakes a second that the wind blows out
+
+    def __init__(self, room, person, side, place, far=(0.5, 0.45), air=(240, 238, 232), shuts=2.2, seed=None,
+                 rest=0.0, circle=None):
+        """`place` is a picture of where it goes, `far` is the point in it that's furthest away, in shares of its size,
+        and `air` is the colour of what's in the wind there. It has closed after `shuts` seconds. `circle` is what you
+        drew: its middle and radius in pixels, 1 if it went clockwise or else -1, and at which angle your finger is."""
+        super().__init__(room, person, side, shuts + self.FALL, seed)
+        self.shuts, self.rest, self.person, self.burst = shuts, rest, person, False
+        self.waves = self.rng.uniform(0, 2 * np.pi, (len(self.THREADS), 3))
+        self.far, self.air = (round(far[0] * self.width), round(far[1] * self.height)), air
+        self.flakes = np.zeros((0, 6), np.float32)  # x y, how fast they get closer, age, life, size
+        self.memory = {}
+        self._plan(person, circle)
+        # A photo is sharper than a webcam, and in a dark room it would be too bright
+        lit = float(np.clip(0.60 + room[::16, ::16].mean() / 210, 0.70, 1.0))
+        place = cv2.resize(place, (self.width, self.height), interpolation=cv2.INTER_AREA)
+        self.place = cv2.convertScaleAbs(cv2.GaussianBlur(place, (0, 0), 0.9), alpha=lit)
+        self.shine = cv2.resize(self.place, (self.width // 16, self.height // 16), interpolation=cv2.INTER_AREA)
+        light = self.shine.reshape(-1, 3).mean(axis=0) + 12
+        self.tint = (light / light.mean() - 1) * self.TINTS
+
+    @property
+    def finished(self):
+        return self.clock >= self.seconds + max(0.1, self.rest)
+
+    @property
+    def needs_hands(self):  # the outline of a person often lacks a hand that's held up
+        return self.clock < self.BEHIND
+
+    def behind(self, hands):
+        """Your hands are only needed for your outline."""
+
+    def step(self, frame, person, dt):
+        """The next picture. `person` is only needed until the ring has closed."""
+        self.clock += dt
+        now = self.clock
+        if now >= self.seconds:
+            return self.room.copy()
+        self.person = self.person if person is None else person
+        self.needs_person = now < self.shuts
+        inside = float(smoothstep((now - self.BEHIND + 0.05) / 0.22))  # you're in there, so it's empty around the ring
+        picture = self.room.copy() if inside == 1 else cv2.addWeighted(frame, 1 - inside, self.room, inside, 0)
+        hidden = None
+        if now < self.shuts:
+            solid = cv2.LUT(cv2.convertScaleAbs(self.person, alpha=255), self.YOU)
+            self._look_through(picture, frame, solid)
+            if inside < 1:  # the ring is still behind you
+                hidden = cv2.convertScaleAbs(solid, alpha=inside - 1, beta=255)
+        self._blow(picture, dt)
+        self._spark(dt)
+        return self._shine(picture, hidden)
+
+    # -- the ring
+
+    def _plan(self, person, circle):
+        """Where the ring starts, how large it has to be to have all of you in it, and where it closes."""
+        w, h = self.width, self.height
+        solid, x0, x1, y0, _ = self._extent(person)
+        middle = float(x0 + x1) / 2
+        if circle is None:
+            circle = middle + self.side * 0.27 * w, 0.40 * h, 0.15 * h, self.side, -np.pi / 2
+        x, y, radius, self.turn, self.first = circle
+        self.small = np.array([np.clip(x, 0.08 * w, 0.92 * w), np.clip(y, 0.1 * h, 0.9 * h),
+                               np.clip(radius, 0.10 * h, 0.30 * h)])
+        ys, xs = (axis * 8 for axis in np.nonzero(solid[::8, ::8]))
+        high = 0.45 * y0 + 0.55 * h  # the middle of what can be seen of you
+        far = np.percentile(np.hypot(xs - middle, ys - high), 98) if len(xs) else 0
+        self.large = np.array([middle, high, np.clip(1.08 * far, 0.45 * h, 0.49 * w)])
+        self.last = np.array([middle, h - self.AWAY * 0.72 * (h - y0)])
+        self.cut = [edge.mean() > 0.04 for edge in (solid[:, 4], solid[:, -5], solid[4])]  # left, right and above
+
+    def _size(self, now):
+        """How large you are: you walk away from the camera. But where the picture cuts you off mustn't be seen in the
+        ring, so there you only get smaller as it closes."""
+        walked = float(smoothstep((now - self.BEHIND + 0.05) / (self.shuts - self.BEHIND)))
+        size, (x, y, radius), middle = 1 / (1 + (1 / self.AWAY - 1) * walked), self._ring(now), self.large[0]
+        room = (x - radius) / middle, (self.width - x - radius) / (self.width - middle), (y - radius) / self.height
+        return min(1.0, max([size, *(1 - space for space, cut in zip(room, self.cut) if cut)]))
+
+    def _ring(self, now):
+        """Its middle and its radius."""
+        grown = float(smoothstep((now - self.OPENS) / (self.BEHIND - self.OPENS)))
+        shut = float(np.clip((now - self.shuts + self.CLOSES) / self.CLOSES, 0, 1))
+        x, y, radius = self.small + (self.large - self.small) * grown
+        down = float(smoothstep(shut))
+        x, y = x + (self.last[0] - x) * down, y + (self.last[1] - y) * down
+        return x, y, radius * (1 - shut ** 1.7)
+
+    def _open(self, now):
+        """How far you can see through it, in pixels from its middle."""
+        return self._ring(now)[2] * float(smoothstep((now - 0.6 * self.DRAWN) / (self.OPENS - 0.6 * self.DRAWN)))
+
+    def _new(self, what, height=None, width=None):
+        """A picture to write into. Getting the memory for a new one each time takes longer than filling it."""
+        if what not in self.memory:
+            self.memory[what] = np.empty(3 * self.height * self.width, np.uint8)
+        height, width = height or self.height, width or self.width
+        return self.memory[what][:3 * height * width].reshape(height, width, 3)
+
+    def _part(self, picture, share, into=None):
+        """This share of a picture, from 0 to 255."""
+        share = cv2.cvtColor(share, cv2.COLOR_GRAY2BGR, dst=self._new("share", *share.shape))
+        return cv2.multiply(picture, share, dst=into, scale=1 / 255)
+
+    def _there(self, left, top, right, bottom):
+        """The other place. The camera glides into it, so the ground comes closer, but not what's far away."""
+        view, (x, y) = self._new("view", bottom - top, right - left), self.far
+        above = int(np.clip(y - top, 0, bottom - top))
+        view[:above] = self.place[top:top + above, left:right]
+        if above < bottom - top:
+            near = self.GLIDE * self.clock / self.shuts / (self.height - y)
+            here, there = np.float64([[1, 0, x - left], [0, 1, y - top - above], [0, 0, 1]]), np.eye(3)
+            there[:2, 2] = -x, -y
+            bend = np.float64([[1, 0, 0], [0, 1, 0], [0, -near, 1]])
+            cv2.warpPerspective(self.place, here @ bend @ there, (right - left, bottom - top - above),
+                                dst=view[above:], borderMode=cv2.BORDER_REPLICATE)
+        return view
+
+    def _look_through(self, picture, frame, solid):
+        """The other place in the ring, and you in front of it."""
+        (x, y, whole), radius = self._ring(self.clock), self._open(self.clock)
+        left, right = int(max(0, x - whole)), int(min(self.width, x + whole + 1))
+        top, bottom = int(max(0, y - whole)), int(min(self.height, y + whole + 1))
+        if radius < 2 or right - left < 8 or bottom - top < 8:
+            return
+        view = self._there(left, top, right, bottom)
+        self._in_front(view, left, top, frame, solid)
+        ring = np.zeros(view.shape[:2], np.uint8)
+        cv2.circle(ring, (round(16 * (x - left)), round(16 * (y - top))), round(16 * radius), 255, -1, shift=4)
+        here, soft = picture[top:bottom, left:right], 0.3 * (whole - radius)
+        if soft > 0.8:  # while it opens
+            ring = cv2.GaussianBlur(ring, (0, 0), soft)
+            here[:] = cv2.add(self._part(view, ring), self._part(here, cv2.bitwise_not(ring)))
+        else:
+            cv2.copyTo(view, ring, here)
+
+    def _in_front(self, view, left, top, frame, solid):
+        """Puts you in front of the other place, with its light around your edge. This view of it has its corner at
+        `left` and `top`."""
+        x0, y0, wide, high = cv2.boundingRect(solid)
+        size, part = self._size(self.clock), np.s_[y0:y0 + high, x0:x0 + wide]
+        # You get smaller towards the lower edge of the picture, so that nobody sees where you're cut off
+        across, down = (1 - size) * self.large[0] + size * x0, (1 - size) * (self.height + 2) + size * y0
+        x1, x2 = max(left, int(across)), min(left + view.shape[1], int(np.ceil(across + size * wide)))
+        y1, y2 = max(top, int(down)), min(top + view.shape[0], int(np.ceil(down + size * high)))
+        if min(x2 - x1, y2 - y1) < 8:
+            return
+        solid = solid[part]
+        # Without the wall that shines through your edge, and the colours already have the share that they cover
+        wall = self._part(self.room[part], cv2.bitwise_not(solid), self._new("wall", high, wide))
+        you = cv2.copyTo(cv2.subtract(frame[part], wall, dst=wall), solid)
+        if size < 1:
+            move = np.float32([[size, 0, across - x1], [0, size, down - y1]])
+            you, solid = (cv2.warpAffine(one, move, (x2 - x1, y2 - y1)) for one in (you, solid))
+            tint = 255 * self.LEVELS[:, None] * (1 + self.tint * (1 - size) / (1 - self.AWAY))
+            you = cv2.LUT(you, np.clip(tint, 0, 255).astype(np.uint8)[None])
+        else:
+            you, solid = (one[y1 - y0:y2 - y0, x1 - x0:x2 - x0] for one in (you, solid))
+        here = view[y1 - top:y2 - top, x1 - left:x2 - left]
+        small, there = (cv2.resize(one, ((x2 - x1) // 4, (y2 - y1) // 4)) for one in (solid, here))
+        light = cv2.GaussianBlur(self._part(there, cv2.bitwise_not(small)), (0, 0), 2)
+        light = self._part(light, cv2.convertScaleAbs(small, alpha=self.WRAPS))
+        behind = self._part(here, cv2.bitwise_not(solid))
+        here[:] = cv2.add(cv2.add(behind, you, dst=behind), cv2.resize(light, (x2 - x1, y2 - y1)), dst=behind)
+
+    def _blow(self, picture, dt):
+        """The wind blows flakes out of there. They come towards the camera, so they fly apart."""
+        now, (x, y, _) = self.clock, self._ring(self.clock)
+        f = self.flakes
+        f[:, 3] += dt
+        f[:, :2] += (f[:, :2] - self.far) * (f[:, 2:3] * dt)
+        f[:, 1] += 40 * dt
+        many = self.rng.poisson(self.BLOWS * dt) if now < self.shuts else 0
+        new = np.zeros((many, 6), np.float32)
+        ways, out = self.rng.uniform(0, 2 * np.pi, many), 0.95 * self._open(now) * np.sqrt(self.rng.random(many))
+        new[:, 0], new[:, 1] = x + out * np.cos(ways), y + out * np.sin(ways)
+        new[:, 2], new[:, 4] = self.rng.uniform(0.8, 2.6, many), self.rng.uniform(0.4, 1.0, many)
+        new[:, 5] = self.rng.uniform(0.6, 1.6, many)
+        f = np.concatenate([f, new])
+        self.flakes = f = f[(f[:, 3] < f[:, 4]) & (np.abs(f[:, :2]).max(axis=1) < 3000)]
+        size = f[:, 5] * (1 + f[:, 2] * f[:, 3]) * np.minimum(1, 4 * (1 - f[:, 3] / f[:, 4]))
+        long = (f[:, :2] - self.far) * f[:, 2:3] * self.SHUTTER / 3
+        lines = np.stack([f[:, :2] - np.clip(long, -7, 7), f[:, :2]], axis=1)
+        lines, size = np.round(16 * lines).astype(np.int32), np.clip(np.round(size), 0, 4).astype(int)
+        for thick in range(1, 5):
+            cv2.polylines(picture, list(lines[size == thick]), False, self.air, thick, cv2.LINE_AA, 4)
+
+    # -- the sparks
+
+    def _spark(self, dt):
+        """They fly off the ring the way it turns, and when it has closed they burst out of where it was."""
+        now, (x, y, radius) = self.clock, self._ring(self.clock)
+        if now < self.shuts:
+            many, drawn = self.rng.poisson(self.SPARKS * dt), min(1.0, now / self.DRAWN)
+            ways = self.first + self.turn * 2 * np.pi * drawn * self.rng.random(many) ** (1 if drawn == 1 else 0.4)
+            fast = 120 + self.rng.gamma(2.0, 230, many)
+            out, along = fast * self.rng.normal(0.22, 0.30, many), self.turn * fast
+            moves = np.subtract((x, y), self._ring(now - 0.02)[:2]) / 0.02
+            vx = out * np.cos(ways) - along * np.sin(ways) + 0.4 * moves[0]
+            vy = out * np.sin(ways) + along * np.cos(ways) + 0.4 * moves[1]
+            life = np.minimum(self.rng.gamma(2.2, 0.13, many), self.seconds - now)
+        elif not self.burst:
+            self.burst, many, radius = True, 260, 4.0
+            ways, fast = self.rng.uniform(0, 2 * np.pi, many), self.rng.gamma(2.0, 210, many)
+            vx, vy = fast * np.cos(ways), fast * np.sin(ways) - 160
+            life = self.rng.uniform(0.2, 0.95 * self.FALL, many)
+        else:
+            many = 0
+        if many:
+            self._add_sparks(x + radius * np.cos(ways), y + radius * np.sin(ways), vx, vy, life, (0, 0, 0), 1.0)
+        self._move_sparks(dt, 0, self.WEIGHT)
+
+    def _threads(self, light):
+        """The ring itself: burning threads that waver, with gaps that are never in the same place."""
+        now, (x, y, radius) = self.clock, self._ring(self.clock)
+        drawn = min(1.0, now / self.DRAWN)
+        ways = self.first + self.turn * np.linspace(0, 2 * np.pi * drawn, 129)
+        for (colour, thick, far), (one, two, three) in zip(self.THREADS, self.waves):
+            wave = (np.sin(5 * ways + one - 11 * self.turn * now) + 0.6 * np.sin(11 * ways + two + 17 * now)
+                    + 0.5 * np.sin(24 * ways + three - 31 * self.turn * now))
+            out = radius + far * min(1.0, radius / 80) * wave
+            line = np.round(16 * np.stack([x + out * np.cos(ways), y + out * np.sin(ways)], axis=1)).astype(np.int32)
+            pieces = [line[i:i + 5] for i in range(0, 128, 4)]
+            keep = self.rng.random(len(pieces)) < (1.0 if thick > 5 else 0.8)
+            pieces = [piece for piece, on in zip(pieces, keep) if on]
+            cv2.polylines(light, pieces, False, colour, thick, cv2.LINE_AA, 4)
+
+    def _shine(self, picture, hidden):
+        """Everything that burns, with a glow around it that can also be seen in front of a white wall."""
+        now, light = self.clock, self._new("light")
+        light.fill(0)
+        if now < self.shuts:
+            self._threads(light)
+        s = self.sparks
+        if len(s):
+            lines = np.round(16 * np.stack([s[:, :2] - self.SHUTTER * s[:, 2:4], s[:, :2]], axis=1)).astype(np.int32)
+            cold = np.minimum(len(self.HEAT) * s[:, 4] / s[:, 5], len(self.HEAT) - 1).astype(int)
+            for i, colour in enumerate(self.HEAT):
+                cv2.polylines(light, list(lines[cold == i]), False, colour, 1 if i else 2, cv2.LINE_AA, 4)
+        if hidden is not None:
+            self._part(light, hidden, light)
+        small = light
+        for less in 2, 4:
+            small = cv2.resize(small, (self.width // less, self.height // less), interpolation=cv2.INTER_AREA)
+        far = cv2.resize(small, self.shine.shape[1::-1], interpolation=cv2.INTER_AREA)
+        far = cv2.resize(cv2.GaussianBlur(far, (0, 0), 2.2), small.shape[1::-1])
+        glow = cv2.addWeighted(cv2.GaussianBlur(small, (0, 0), 1.5), 0.8, far, 1.1, 0)
+        if now < self.shuts:
+            glow = cv2.add(glow, self._daylight(small.shape[1::-1], hidden))
+        glow = cv2.resize(glow, (self.width, self.height), dst=self._new("glow"))
+        cv2.max(light, glow, dst=light)  # added, it would turn yellow
+        dims = self.DIMS * float(min(smoothstep(now / 0.3), 1 - smoothstep((now - self.shuts) / (0.9 * self.FALL))))
+        covers = cv2.cvtColor(cv2.extractChannel(light, 2), cv2.COLOR_GRAY2BGR, dst=glow)
+        cv2.addWeighted(picture, 1 - dims, covers, -0.7, 0, dst=picture)
+        return cv2.add(picture, light, dst=picture)
+
+    def _daylight(self, size, hidden):
+        """The light that comes through the ring and falls on the wall around it."""
+        ring, (x, y, _) = np.zeros(self.shine.shape[:2], np.uint8), self._ring(self.clock)
+        cv2.circle(ring, (round(x), round(y)), round(self._open(self.clock)), 255, -1, cv2.LINE_AA, 4)
+        light = cv2.GaussianBlur(self._part(self.shine, ring), (0, 0), 3.5)
+        light = self._part(light, cv2.convertScaleAbs(ring, alpha=-self.SHINES, beta=255 * self.SHINES))
+        light = cv2.resize(light, size)
+        return light if hidden is None else self._part(light, cv2.resize(hidden, size, interpolation=cv2.INTER_AREA))

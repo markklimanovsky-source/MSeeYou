@@ -19,12 +19,12 @@ import numpy as np
 import sound
 import voice
 import winbits
-from effect import (Bifrost, Dust, Flames, Glass, Illusion, OpticBlast, Phasing, Ricochet, Rocks, Room, Shield,
-                    Shockwave, Shrink, Skin, Smash, Stretch, Vanishing, Web)
-from hands import (FINGERS, BurstDetector, CatchDetector, CrossDetector, FlipDetector, ForeheadDetector, HeldHand,
-                   PalmsDetector, PinchDetector, PullDetector, PunchDetector, SaluteDetector, SignDetector,
-                   SlamDetector, TempleDetector, in_front, palm_length, pointing, straightness, web_sign,
-                   with_hands)
+from effect import (Bifrost, Dust, Flames, Glass, Illusion, OpticBlast, Phasing, Portal, Ricochet, Rocks, Room,
+                    Shield, Shockwave, Shrink, Skin, Smash, Stretch, Vanishing, Web)
+from hands import (FINGERS, BurstDetector, CatchDetector, CircleDetector, CrossDetector, FlipDetector,
+                   ForeheadDetector, HeldHand, PalmsDetector, PinchDetector, PullDetector, PunchDetector,
+                   SaluteDetector, SignDetector, SlamDetector, TempleDetector, in_front, palm_length, pointing,
+                   straightness, web_sign, with_hands)
 from snap import ClickDetector, SnapConfirmer, SnapDetector, measure
 from version import VERSION
 
@@ -1030,6 +1030,83 @@ class Salutes(AtHead, unittest.TestCase):
         self.assertEqual(self.times(lambda t: (there()(t), None)), 0)
 
 
+def going_round(speed=1.0, radius=1.5, high=1.0, lean=0.0, start=0.5, first=0.0, most=99):
+    """Where a fingertip is that draws circles, in palm lengths. `speed` is in rounds a second, less than 0 is
+    anticlockwise, `high` makes ovals and `lean` turns them."""
+    def path(t):
+        angle = first + 2 * np.pi * np.clip(speed * max(0, t - start), -most, most)
+        x, y = radius * np.cos(angle), radius * high * np.sin(angle)
+        return x * np.cos(lean) - y * np.sin(lean), x * np.sin(lean) + y * np.cos(lean)
+    return path
+
+
+class Circles(unittest.TestCase):
+    LOOSE, TWO, FLAT = (0.55, 0.65, 0.7, 0.7), (0, 0, 0.95, 0.95), (0, 0, 0, 0)
+
+    def when(self, *paths, fps=FPS, seconds=4.0, bent=(0, 0.95, 0.95, 0.95), size=1100, tilt=0, lost=(9, 9)):
+        """The moments that it counts. There's a hand for each path, side by side."""
+        rng, detector, found = np.random.default_rng(5), CircleDetector(), []
+        flat = fingertip(0, 0, bent, size, tilt)[3]
+        palm = np.linalg.norm(flat[9] - flat[0])
+        for i in range(int(seconds * fps)):
+            t, hands = i / fps, {}
+            for name, path, at in zip(("Right", "Left"), paths, (0, 5) if len(paths) > 1 else (0,)):
+                x, y = palm * np.add(path(t), (at, 0)) + (640, 360) + rng.normal(0, 0.03 * palm, 2)
+                points, *where, flat = fingertip(x, y, bent, size, tilt)
+                hands[name] = (points + rng.normal(0, 0.003, (21, 3)), *where, flat)
+            if detector.update(t, {} if lost[0] < t < lost[1] else hands):
+                found.append(t)
+        return found
+
+    def test_circles_count_after_about_one_and_a_half(self):
+        for how in ({}, dict(speed=-1.0), dict(radius=0.85), dict(radius=2.8), dict(speed=0.6), dict(speed=-1.5),
+                    dict(high=0.6), dict(high=0.65, lean=0.8), dict(first=2.0, speed=1.3)):
+            for fps in RATES:
+                found = self.when(going_round(**how), fps=fps)
+                self.assertTrue(found, (how, fps))
+                rounds = abs(how.get("speed", 1.0)) * (found[0] - 0.5)
+                self.assertTrue(1.2 < rounds < 2.1, (how, fps, rounds))
+
+    def test_all_kinds_of_hands(self):
+        for how in (dict(bent=self.TWO), dict(size=600), dict(size=1500), dict(tilt=30), dict(tilt=-30),
+                    dict(lost=(1.2, 1.4))):
+            for fps in RATES:
+                self.assertTrue(self.when(going_round(), fps=fps, **how), (how, fps))
+        for fps in RATES:  # when a finger points at the camera, nobody can see that it's straight
+            found = self.when(going_round(), fps=fps, bent=self.LOOSE)
+            self.assertGreater(found[0] - 0.5, 1.5)
+
+    def test_it_takes_as_many_rounds_again_the_next_time(self):
+        found = self.when(going_round(start=0), seconds=6.0)
+        self.assertGreater(len(found), 1)
+        self.assertGreater(np.diff(found).min(), 1.2)
+
+    def test_other_movements_do_nothing(self):
+        turn = 2 * np.pi
+        spots = np.cumsum(np.random.default_rng(2).normal(0, 1, (12, 2)), axis=0)
+        cases = {
+            "one circle": going_round(most=1.05),
+            "a small one, as if somebody is crazy": going_round(2.0, 0.38),
+            "very slow": going_round(0.3),
+            "waving": lambda t: (1.3 * np.sin(turn * 1.8 * t), -0.2 * np.cos(turn * 3.6 * t)),
+            "wagging a finger": lambda t: (1.1 * np.sin(turn * 2.2 * t), 0.35 * np.sin(turn * 2.2 * t) ** 2),
+            "a figure of eight": lambda t: (1.6 * np.sin(turn * 0.7 * t), 0.8 * np.sin(turn * 1.4 * t)),
+            "a zigzag": lambda t: (1.2 * np.sin(turn * 1.5 * t), t),
+            "back and forth on an arc": lambda t: going_round(0.35 * np.sin(turn * 0.8 * t), start=t - 1)(t),
+            "a line that's drawn again and again": going_round(1.6, high=0.2),
+            "tapping": lambda t: (0.1 * np.sin(3 * t), 0.6 * abs(np.sin(turn * 1.5 * t))),
+            "pointing at things": lambda t: [np.interp(t, 0.4 * np.arange(12), one) for one in spots.T],
+            "holding still": lambda t: (0, 0),
+        }
+        for what, path in cases.items():
+            for fps in RATES:
+                self.assertEqual(self.when(path, fps=fps), [], (what, fps))
+        for fps in RATES:
+            self.assertEqual(self.when(going_round(), fps=fps, bent=self.FLAT), [], fps)  # an open hand
+            for other in (going_round(), going_round(-1.0), going_round(first=np.pi)):  # rolling both hands
+                self.assertEqual(self.when(going_round(), other, fps=fps), [], fps)
+
+
 class Distances(unittest.TestCase):
     """All of these gestures again, by someone twice as far from the camera, and twice as close to it."""
 
@@ -1052,13 +1129,13 @@ class Distances(unittest.TestCase):
             return lambda self, t, hands, *more: old(self, t, {name: moved(hand) for name, hand in hands.items()},
                                                      *map(seen, more))
         for detector in (HeldHand, PullDetector, PunchDetector, PalmsDetector, TempleDetector,
-                         ForeheadDetector, SaluteDetector, SignDetector, CrossDetector):
+                         ForeheadDetector, SaluteDetector, SignDetector, CrossDetector, CircleDetector):
             patch = mock.patch.object(detector, "update", update(detector.update))
             patch.start()
             self.addCleanup(patch.stop)
         result = unittest.TestResult()
         for case in (Flips, Catches, Bursts, Pinches, Pulls, Punches, Palms, Temples, Foreheads, Salutes,
-                     Signs, Crosses):
+                     Signs, Crosses, Circles):
             unittest.defaultTestLoader.loadTestsFromTestCase(case).run(result)
         self.assertGreater(result.testsRun, 25)
         self.assertEqual([(str(test), why.splitlines()[-1]) for test, why in result.failures + result.errors], [])
@@ -2153,6 +2230,133 @@ class Bounces(unittest.TestCase):
                 self.run_through(effect, frame, who, (0.1, 1 / 12, 0.4, 1 / FPS)[(i + j) % 4])
 
 
+class Portals(unittest.TestCase):
+    PLACE = np.full((720, 1280, 3), (60, 200, 40), np.uint8)  # nothing else in the scene is as green
+
+    def run_through(self, effect, frame, mask, dt=1 / FPS):
+        """Every picture by when it's shown, and how long each took."""
+        shown, times = {}, []
+        with np.errstate(invalid="raise", divide="raise", over="raise"):
+            while not effect.finished:
+                self.assertLess(effect.clock, 6)
+                start = time.perf_counter()
+                picture = effect.step(frame, mask.copy() if effect.needs_person else None, dt)
+                times.append(1000 * (time.perf_counter() - start))
+                self.assertEqual((picture.shape, picture.dtype), (effect.room.shape, np.uint8))
+                if effect.clock < effect.seconds:
+                    self.assertEqual(effect.needs_person, effect.clock < effect.shuts)
+                shown[effect.clock] = picture
+        np.testing.assert_array_equal(picture, effect.room)
+        return (lambda when: shown[min(shown, key=lambda clock: abs(clock - when))].astype(int)), times
+
+    @staticmethod
+    def green(picture):
+        return (picture[..., 1] > 2.2 * picture[..., 2]) & (picture[..., 1] > 2.2 * picture[..., 0])
+
+    def test_a_ring_of_sparks_opens_where_you_drew_it(self):
+        room, frame, mask = scene()
+        before, steps = frame.copy(), np.linspace(0, 2 * np.pi, 90, endpoint=False)
+        for x, y, radius, turn in ((230, 300, 120, 1), (1050, 250, 90, -1)):
+            effect = Portal(room, mask, 1, self.PLACE, seed=1, rest=0.2, circle=(x, y, radius, turn, 0.5))
+            at, times = self.run_through(effect, frame, mask)
+            print(f"\n  portal: {np.median(times):.1f} ms typical, {max(times):.1f} ms worst")
+            np.testing.assert_array_equal(frame, before)
+            self.assertTrue(effect.needs_hands is False)
+
+            def burns(when, ways):  # at how many of these places the ring burns
+                where = np.int32(np.round((x + radius * np.cos(ways), y + radius * np.sin(ways)))).T
+                return np.mean([at(when)[b - 3:b + 4, a - 3:a + 4, 2].max() > 225 for a, b in where])
+            self.assertGreater(burns(0.10, 0.5 + turn * np.linspace(0.05, 1.8, 40)), 0.9)  # starting at your finger...
+            self.assertLess(burns(0.10, 0.5 - turn * np.linspace(1.2, 3.0, 40)), 0.6)  # ...and goes the way you went
+            self.assertGreater(burns(0.33, steps), 0.95)
+            rows, columns = np.mgrid[0:720, 0:1280]
+            for when, (a, b, wide) in ((0.33, (x, y, radius)), (1.0, effect._ring(1.0)), (1.6, effect._ring(1.6))):
+                blue, green, red = at(when)[np.abs(np.hypot(columns - a, rows - b) - wide) < 7].T
+                hot = red > 220
+                self.assertTrue(80 < np.median(green[hot]) < 175, when)  # it's orange, not yellow or red...
+                self.assertLess(np.median(blue[hot]), 100, when)
+                self.assertLess((blue[hot] > 180).mean(), 0.03, when)  # ...or white
+
+    def test_you_leave_through_it_and_it_closes(self):
+        room, frame, mask = scene()
+        at, _ = self.run_through(effect := Portal(room, mask, -1, self.PLACE, seed=1), frame, mask)
+        inside, around = mask > 0.98, mask < 0.02
+        self.assertFalse(self.green(at(0.03)).any())
+        for when in (0.7, 0.9, 1.05):  # it grows behind you
+            there = self.green(at(when))
+            self.assertGreater(there[around].mean(), 0.06)
+            self.assertLess(there[inside].mean(), 0.01)
+            self.assertLess(np.median(np.abs(at(when) - frame)[inside]), 60)
+        y, x = np.mgrid[0:720, 0:1280]
+        for when in (1.8, 1.95, 2.1):  # around it, the room is empty: only darker, or with a glow on it
+            a, b, radius = effect._ring(when)
+            outside = inside & (np.hypot(x - a, y - b) > radius + 40)
+            self.assertGreater(outside.sum(), 5000)
+            self.assertLess(np.median(np.abs(at(when) - 0.78 * room)[outside]), 45, when)
+        sizes = []
+        for when in (1.1, 1.4, 1.6, 1.8):  # you walk away from the camera
+            you = ~self.green(at(when)) & (np.hypot(x - effect._ring(when)[0], y - effect._ring(when)[1])
+                                           < 0.9 * effect._ring(when)[2])
+            sizes.append(np.ptp(np.nonzero(you[:, 560:720].mean(axis=1) > 0.3)[0]))
+        self.assertEqual(sizes, sorted(sizes, reverse=True))
+        self.assertLess(sizes[-1], 0.75 * sizes[0])
+        for when in (2.23, 2.4, 2.6):  # closed: only sparks are left
+            self.assertLess(self.green(at(when)).mean(), 0.001)
+            self.assertTrue((np.abs(at(when) - room).max(axis=2) > 100).any(), when)
+
+    def test_it_fits_everyone(self):
+        room, frame, mask = scene()
+        small = cv2.warpAffine(mask, np.float32([[0.4, 0, 700], [0, 0.4, 432]]), (1280, 720))
+        near = cv2.warpAffine(mask, np.float32([[1.7, 0, -450], [0, 1.7, -300]]), (1280, 720))
+        for who, larger in ((small, 0.6), (mask, 1.0), (near, 1.0)):
+            effect = Portal(room, who, 1, self.PLACE, seed=1)
+            ys, xs = np.nonzero(who > 0.9)
+            x, y, radius = effect._ring(effect.BEHIND)
+            self.assertGreater((np.hypot(xs - x, ys - y) < radius).mean(), 0.9 if who is not near else 0.75)
+            self.assertLessEqual(radius, 0.49 * 1280)
+            for now in np.linspace(effect.BEHIND, effect.shuts, 40):  # where the picture cuts you off stays hidden
+                x, y, radius = effect._ring(now)
+                for cut, room_there, moved in zip(effect.cut, ((x - radius), (1280 - x - radius), (y - radius)), (
+                        effect.large[0], 1280 - effect.large[0], 720)):
+                    if cut:
+                        self.assertLessEqual((1 - effect._size(now)) * moved, max(0, room_there) + 1)
+
+    def test_the_place_is_darker_in_a_dark_room(self):
+        room, frame, mask = scene()
+        light, dark = (Portal(there, mask, 1, self.PLACE).place.mean() for there in (room, room // 6))
+        self.assertLess(dark, 0.85 * light)
+
+    def test_slow_steps_and_anyone_anywhere(self):
+        room, frame, mask = scene()
+        corner, tiny = np.zeros_like(mask), np.zeros_like(mask)
+        corner[400:, :200] = 1
+        tiny[300:312, 700:709] = 1
+        circles = None, (0, 0, 5, 1, 0), (1279, 719, 900, -1, 3), (640, 360, 100, 1, -2)
+        for i, who in enumerate((0 * mask, np.ones_like(mask), corner, corner[:, ::-1].copy(), tiny, mask)):
+            for j, shuts in enumerate((1.8, 2.2, 3.0)):
+                effect = Portal(room, who, (-1) ** j, self.PLACE, (0.3 + 0.2 * j, 0.3 + 0.1 * i), shuts=shuts,
+                                seed=i + 7 * j, circle=circles[(i + j) % 4])
+                self.run_through(effect, frame, who, (0.1, 1 / 12, 0.4, 1 / FPS)[(i + j) % 4])
+
+    def test_every_place_is_there(self):
+        from characters import PICTURES, DoctorStrange
+        credits = (PICTURES / "CREDITS.md").read_text("utf-8")
+        self.assertEqual({path.name for path in PICTURES.iterdir()},
+                         {"CREDITS.md", *(f"{place}.jpg" for place in DoctorStrange.PLACES)})
+        for place in DoctorStrange.PLACES:
+            picture = cv2.imdecode(np.fromfile(PICTURES / f"{place}.jpg", np.uint8), cv2.IMREAD_COLOR)
+            self.assertEqual(picture.shape, (720, 1280, 3), place)
+            self.assertIn(f"`{place}.jpg`", credits)
+        hero, seen = DoctorStrange({}), []
+        room, mask = np.zeros((720, 1280, 3), np.uint8), np.zeros((720, 1280), np.float32)
+        for _ in range(3 * len(hero.PLACES)):
+            hero.effect(room, mask, 1, None)
+            seen.append(hero.place)
+        for first in range(0, len(seen), len(hero.PLACES)):
+            self.assertEqual(set(seen[first:first + len(hero.PLACES)]), set(hero.PLACES))
+        self.assertTrue(all(one != two for one, two in zip(seen, seen[1:])))
+
+
 class Webcams(unittest.TestCase):
     def test_other_shapes_are_cut_and_not_stretched(self):
         from app import fill
@@ -2883,6 +3087,53 @@ class Leaving(unittest.TestCase):
         self.assertIsInstance(self.app.effect, Ricochet)
         self.run_for(6)
         self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
+
+    def test_doctor_strange_leaves_with_circles(self):
+        eyes, starts = self.app.eyes, [None]
+
+        def drawing(frame):
+            if starts[0] is None:
+                return {}
+            angle = 1.0 - 2 * np.pi * (self.now - starts[0])  # anticlockwise in the picture
+            return {"Right": fingertip(280 + 130 * np.cos(angle), 260 + 130 * np.sin(angle), tilt=0)}
+        eyes.hands.side_effect = drawing
+        self.app.watcher.video_on = True
+        for name, state, sure in (("cyclops", "live", 0.5), ("vision", "live", 0.1), ("strange", "leaving", 0.1)):
+            self.app.pick(name)
+            eyes.look_for_hands.assert_called_with(sure)
+            starts[0] = None
+            self.run_for(1)
+            starts[0] = self.now
+            self.run_for(1.1)
+            self.assertEqual((self.app.state, self.presses), ("live", []))
+            self.run_for(0.6)
+            self.assertEqual((self.app.state, self.presses), (state, []))
+        effect = self.app.effect
+        self.assertIsInstance(effect, Portal)
+        np.testing.assert_allclose(effect.small, (280, 260, 130), atol=8)  # it opens where you drew it
+        self.assertEqual((effect.turn, effect.side), (-1, -1))
+        self.assertIsNone(self.app.character.detector.circle)  # it's only for this time
+        self.run_for(6)
+        self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
+
+    def test_the_ring_closes_when_its_sound_is_loudest(self):
+        from characters import DoctorStrange
+        part = lambda s, level: np.full((int(s * sound.RATE), 2), level, np.float32)
+        for parts, shuts in (((part(.3, .6), part(2, .1), part(.5, .6)), 2.3), ((part(.5, .6), part(2, .01)), 2.2),
+                             ((part(4, .5),), 1.8), ((part(4, .1), part(.5, .6)), 3.0), ((part(.2, .5),), 2.2)):
+            hero = DoctorStrange({})
+            with mock.patch.object(sound, "yours", lambda *_: np.concatenate(parts)):
+                samples = hero.sounds(Path("nowhere"))[1]
+            self.assertAlmostEqual(hero.shuts, shuts, delta=0.06)
+            self.assertAlmostEqual(hero.seconds, hero.shuts + Portal.FALL)
+            self.assertLessEqual(len(samples) / sound.RATE, hero.seconds + 1.01)
+        hero = DoctorStrange({})
+        both = hero.sounds(Path("nowhere"))
+        self.assertAlmostEqual(hero.shuts, 2.2, delta=0.06)
+        np.testing.assert_array_equal(both[1], both[-1][:, ::-1])
+        effect = hero.effect(np.zeros((720, 1280, 3), np.uint8), np.zeros((720, 1280), np.float32), 1, None)
+        self.assertAlmostEqual(effect.seconds, hero.seconds)
+        self.assertGreater(sound.levels(both[1])[2:int(hero.shuts / sound.STEP)].min(), 0.004)  # it burns all the time
 
     def test_you_stretch_to_the_side_of_the_hand_that_moves(self):
         eyes, shown = self.app.eyes, [{}]

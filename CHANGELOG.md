@@ -13,6 +13,8 @@ project had a repository.
   from behind your finger. From it you turn see-through, and then you sink through the floor.
 - New character: **Captain America**. Salute, and a round shield flies past behind you, bounces off the edges of
   the picture with a clang and hits the camera. When it flies off, you're gone.
+- New character: **Doctor Strange**. Draw circles in the air with your finger. A ring of orange sparks opens there,
+  and you leave through it to a mountain, a desert or one of eight other real places. Then it closes behind you.
 - **The Thing** misses fewer punches. When your fist moves too fast to be recognised, MSeeYou now sees in the
   pictures that it has landed in your palm.
 - The window shows which version you have.

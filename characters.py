@@ -4,19 +4,22 @@ To add one, write a class like these and put it in CHARACTERS. With `uses_face`,
 where your face is, and with `uses_frame` it gets the picture instead. With `hears`, the gesture has to be
 heard too. `sure` is for hands that are hard to recognise: how sure it has to be that something is one.
 """
+import random
 from pathlib import Path
 
+import cv2
 import numpy as np
 
 import sound
-from effect import (Bifrost, Dust, Flames, Glass, Illusion, OpticBlast, Phasing, Ricochet, Rocks, Shockwave, Shrink,
-                    Smash, Stretch, Web)
-from hands import (BurstDetector, CatchDetector, CrossDetector, FlipDetector, ForeheadDetector, PalmsDetector,
-                   PinchDetector, PullDetector, PunchDetector, SaluteDetector, SignDetector, SlamDetector,
-                   TempleDetector, web_sign)
+from effect import (Bifrost, Dust, Flames, Glass, Illusion, OpticBlast, Phasing, Portal, Ricochet, Rocks, Shockwave,
+                    Shrink, Smash, Stretch, Web)
+from hands import (BurstDetector, CatchDetector, CircleDetector, CrossDetector, FlipDetector, ForeheadDetector,
+                   PalmsDetector, PinchDetector, PullDetector, PunchDetector, SaluteDetector, SignDetector,
+                   SlamDetector, TempleDetector, web_sign)
 from snap import SnapConfirmer, SnapDetector, measure
 
 SOUNDS = Path(__file__).resolve().parent / "sounds"
+PICTURES = SOUNDS.with_name("pictures")
 
 
 def loudest(samples, first, last, otherwise):
@@ -501,7 +504,56 @@ class CaptainAmerica:
         return Ricochet(room, person, side, self.hits, rest=self.rest)
 
 
+class DoctorStrange:
+    name = "Doctor Strange"
+    gesture = "Draw circles in the air with your finger"
+    farewell = "The doctor is out"
+    uses_face = False
+    sure = 0.1  # a finger that points at the camera is hard to recognise
+
+    SNOW, SEEDS, SAND, LEAVES = (240, 238, 232), (205, 232, 236), (150, 188, 214), (45, 135, 225)
+    # Where the ring can lead: which point of that picture is furthest away, and what the wind blows out of it
+    PLACES = {"everest": ((0.60, 0.55), SNOW), "lake": ((0.50, 0.42), SNOW), "road": ((0.50, 0.46), LEAVES),
+              "path": ((0.49, 0.50), SEEDS), "red": ((0.40, 0.33), SAND), "ridge": ((0.60, 0.30), SEEDS),
+              "valley": ((0.40, 0.70), SEEDS), "sunrise": ((0.27, 0.53), SEEDS),
+              "terraces": ((0.50, 0.60), SEEDS), "desert": ((0.50, 0.36), SAND)}
+
+    def __init__(self, config):
+        self.pause, self.shuts, self.rest = 0.0, 2.2, 0.0
+        self.seconds = self.shuts + Portal.FALL
+        self.detector = CircleDetector()
+        self.place, self.next = None, []
+
+    def reset(self):
+        self.detector.reset()
+
+    def look(self, when, hands, heard, listening, face):
+        return self.detector.update(when, hands)
+
+    def sounds(self, yours):
+        """The ring has closed when it's loudest. It can be heard from the side where you draw it."""
+        sparks = sound.yours(yours, "strange")
+        sparks = sound.load(SOUNDS / "strange.wav") if sparks is None else sparks
+        self.shuts = loudest(sparks, 1.8, 3.0, self.shuts)
+        self.seconds = self.shuts + Portal.FALL
+        over = min(len(sparks) / sound.RATE, self.seconds + 1.0)
+        self.rest = max(0.0, over - self.seconds)
+        sparks = sound.cut(sparks, over, 0.4) * min(0.8 / np.abs(sparks).max(), 0.25 / sound.levels(sparks).max())
+        return {1: sparks, -1: sparks[:, ::-1]}
+
+    def effect(self, room, person, side, face):
+        """It leads somewhere else each time. Every place comes up once before one comes up again."""
+        if not self.next:
+            self.next = random.sample(list(self.PLACES), len(self.PLACES))
+            if self.next[-1] == self.place:
+                self.next.reverse()
+        self.place = self.next.pop()
+        picture = cv2.imdecode(np.fromfile(PICTURES / f"{self.place}.jpg", np.uint8), cv2.IMREAD_COLOR)
+        circle, self.detector.circle = self.detector.circle, None
+        return Portal(room, person, side, picture, *self.PLACES[self.place], self.shuts, rest=self.rest, circle=circle)
+
+
 CHARACTERS = {"thanos": Thanos, "loki": Loki, "thor": Thor, "cyclops": Cyclops, "antman": AntMan,
               "torch": HumanTorch, "fantastic": MrFantastic, "invisible": InvisibleWoman,
               "thing": TheThing, "spiderman": SpiderMan, "hulk": Hulk, "panther": BlackPanther, "vision": Vision,
-              "captain": CaptainAmerica}
+              "captain": CaptainAmerica, "strange": DoctorStrange}
