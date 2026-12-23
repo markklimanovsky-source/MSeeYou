@@ -440,7 +440,7 @@ class Vision:
     SINKING = 1.25  # seconds
 
     def __init__(self, config):
-        self.pause, self.seconds, self.rest = 0.0, 2.1, 0.0
+        self.pause, self.seconds, self.rest = 0.0, 2.7, 0.0
         self.detector = ForeheadDetector()
 
     def reset(self):
@@ -455,14 +455,16 @@ class Vision:
         hum = sound.load(SOUNDS / "vision.wav") if hum is None else hum
         level = sound.levels(hum)
         loud = np.nonzero(level > 0.4 * level.max())[0] * sound.STEP
-        self.seconds = float(np.clip(loud[-1] + sound.STEP, 1.8, 3.5))
+        self.seconds = float(np.clip(loud[-1] + sound.STEP, 2.4, 4.0))
         over = min(len(hum) / sound.RATE, self.seconds + 1.0)
         self.rest = max(0.0, over - self.seconds)
         hum = sound.cut(hum, over, 0.6) * min(0.8 / np.abs(hum).max(), 0.25 / level.max())
         return {1: hum, -1: hum}
 
     def effect(self, room, person, side, face):
-        return Phasing(room, person, side, self.seconds - self.SINKING, self.seconds, rest=self.rest, face=face)
+        before, self.detector.face = self.detector.face, None
+        return Phasing(room, person, side, self.seconds - self.SINKING, self.seconds, rest=self.rest, face=face,
+                       before=before)
 
 
 CHARACTERS = {"thanos": Thanos, "loki": Loki, "thor": Thor, "cyclops": Cyclops, "antman": AntMan,

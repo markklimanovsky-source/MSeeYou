@@ -1776,63 +1776,137 @@ class Waves(unittest.TestCase):
 
 
 class Sinking(unittest.TestCase):
-    def test_from_your_forehead_on_you_turn_see_through_and_then_you_sink(self):
+    def run_through(self, effect, frames, person, dt=1 / FPS, face=FACE):
+        """Every picture by when it's shown. `frames` gives the webcam's picture at a time."""
+        seen, times = {}, []
+        with np.errstate(invalid="raise", divide="raise", over="raise"):
+            while not effect.finished:
+                self.assertLess(effect.clock, 6)
+                frame = frames(effect.clock)
+                if effect.clock < effect.seconds and effect.needs_face:
+                    effect.aim(face)
+                who = person.copy() if effect.clock < effect.seconds and effect.needs_person else None
+                start = time.perf_counter()
+                picture = effect.step(frame, who, dt)
+                times.append(1000 * (time.perf_counter() - start))
+                self.assertEqual((picture.shape, picture.dtype), (effect.room.shape, np.uint8))
+                seen[effect.clock] = picture
+        np.testing.assert_array_equal(picture, effect.room)
+        return (lambda when: seen[min(seen, key=lambda clock: abs(clock - when))].astype(int)), times
+
+    def test_you_turn_see_through_and_then_you_sink(self):
         room, frame, mask = scene()
         before, waving = frame.copy(), frame.copy()
         cv2.rectangle(waving, (600, 480), (680, 540), (255, 255, 255), -1)  # you still move
-        effect, seen, times = Phasing(room, mask, 1, 0.85, 2.1, seed=2, rest=0.3, face=FACE), {}, []
-        with np.errstate(invalid="raise", divide="raise", over="raise"):
-            while not effect.finished:
-                self.assertLess(effect.clock, 4)
-                now = waving if effect.clock > 0.9 else frame
-                start = time.perf_counter()
-                picture = effect.step(now, mask.copy() if effect.clock < effect.seconds else None, 1 / FPS)
-                times.append(1000 * (time.perf_counter() - start))
-                self.assertEqual((picture.shape, picture.dtype), (room.shape, np.uint8))
-                seen[effect.clock] = picture
+        effect = Phasing(room, mask, 1, 1.45, 2.7, seed=2, rest=0.3)
+        effect.stone = None  # its light would be in the way here
+        self.assertFalse(effect.needs_person)  # you're still there, and it takes time
+        at, times = self.run_through(effect, lambda when: waving if when > 1.5 else frame, mask)
         print(f"\n  sinking: {np.median(times):.1f} ms typical, {max(times):.1f} ms worst")
         np.testing.assert_array_equal(frame, before)
-        np.testing.assert_array_equal(picture, room)
-
-        def at(when):
-            return seen[min(seen, key=lambda clock: abs(clock - when))].astype(int)
+        np.testing.assert_array_equal(at(0.5), frame)
 
         def off(when, there, x, y, size=20):
             part = np.s_[y - size:y + size, x - size:x + size]
             return np.abs(at(when)[part] - there[part]).mean()
-        self.assertGreater(off(0.15, frame, 640, 210), 12)  # it starts where you touch yourself...
-        self.assertLess(off(0.15, frame, 640, 660), 1)  # ...while you're still solid further away
+        self.assertGreater(off(0.75, frame, 640, 210), 12)  # it starts where you touch yourself...
+        self.assertLess(off(0.75, frame, 640, 660), 1)  # ...while you're still solid further away
         for x, y in ((640, 210), (640, 420), (640, 660)):  # then the room shows through all of you
-            you, share = np.abs(frame.astype(int) - room)[y - 20:y + 20, x - 20:x + 20].mean(), off(0.8, room, x, y)
+            you, share = np.abs(frame.astype(int) - room)[y - 20:y + 20, x - 20:x + 20].mean(), off(1.4, room, x, y)
             self.assertTrue(0.35 * you < share < 0.65 * you, (x, y, share, you))
-        np.testing.assert_array_equal(at(0.8)[:, :250], room[:, :250])  # nothing else changes
+        np.testing.assert_array_equal(at(1.4)[:, :250], room[:, :250])  # nothing else changes
 
         def top(when):  # of you, in the middle of the picture
             rows = np.nonzero(np.abs(at(when)[:, 630:650] - room[:, 630:650]).mean(axis=(1, 2)) > 4)[0]
             return rows[0] if len(rows) else 720
-        tops = [top(when) for when in np.arange(0.8, 2.15, 0.1)]
+        tops = [top(when) for when in np.arange(1.4, 2.75, 0.1)]
         self.assertEqual(tops, sorted(tops))
         self.assertLess(tops[1] - tops[0], 8)  # it starts gently...
         self.assertGreater(min(np.diff(tops)[6:11]), 40)  # ...and gets faster
         self.assertEqual(tops[-1], 720)
-        down = top(1.4) - top(0.8)
-        self.assertGreater(np.abs(at(1.4)[500 + down:530 + down, 610:670] - at(0.8)[500:530, 610:670]).mean(), 25)
+        down = top(2.0) - top(1.4)
+        self.assertGreater(np.abs(at(2.0)[500 + down:530 + down, 610:670] - at(1.4)[500:530, 610:670]).mean(), 25)
+
+    def shape_of(self, picture, without, limit=45):
+        """Where the stone is in a picture, how long and wide it is, and how far it leans, in degrees."""
+        blue = (without - picture)[..., 0]  # it's yellow, so that's what's missing
+        spots = (np.abs(picture - without).max(axis=2) > limit) & (picture[..., 2] > picture[..., 0] + 70)
+        ys, xs = np.nonzero(spots)
+        self.assertGreater(len(xs), 100, blue.max())
+        lengths, ways = np.linalg.eigh(np.cov(np.stack([xs, ys])))
+        way = ways[:, 1] * np.sign(-ways[1, 1])  # up
+        return np.float32([xs.mean(), ys.mean()]), 4 * np.sqrt(lengths[::-1]), np.degrees(np.arctan2(way[0], -way[1]))
+
+    def test_a_yellow_stone_lights_up_first_and_goes_down_with_you(self):
+        room, frame, mask = scene()
+        room[:], frame[mask > 0.5] = (120, 120, 120), (150, 130, 120)
+        frame[mask <= 0.5] = 120
+        made = lambda **more: Phasing(room, mask, 1, 1.45, 2.7, seed=2, face=FACE, **more)
+        effect, plain = made(), made()
+        where, size = effect.stone.copy(), effect.size
+        plain.stone = None
+        at, times = self.run_through(effect, lambda when: frame, mask)
+        without, _ = self.run_through(plain, lambda when: frame, mask)
+        print(f"\n  stone: {np.median(times):.1f} ms typical, {max(times):.1f} ms worst")
+        eyes, mouth = FACE[:2].mean(axis=0), FACE[3]
+        self.assertAlmostEqual(where[0], eyes[0], delta=3)
+        self.assertTrue(0.6 < (eyes[1] - where[1]) / (mouth[1] - eyes[1]) < 0.85)  # on the forehead
+        x, y = where.astype(int)
+        middle = lambda when, big=6: at(when)[y - big:y + big, x - big:x + big].mean(axis=(0, 1))
+        light = [np.abs(at(when) - without(when)).mean() for when in (0.07, 0.17, 0.35, 0.95, 1.2)]
+        self.assertLess(light[0], 0.4 * light[1])  # it appears...
+        self.assertEqual(int(np.argmax(light)), 2)  # ...shines...
+        self.assertGreater(light[2], 3 * light[3])  # ...and only glows from then on
+        self.assertGreater(middle(0.35).min(), 150)
+        blue, green, red = middle(1.2)
+        self.assertTrue(red > 220 and green > 150 and blue < green - 50, (blue, green, red))  # it's yellow
+        spot, (long, wide), lean = self.shape_of(at(1.2), without(1.2))
+        self.assertLess(np.linalg.norm(spot - where), 0.06 * size)
+        self.assertGreater(long, 1.35 * wide)  # it isn't round
+        self.assertLess(abs(lean), 6)
+        low, _, _ = self.shape_of(at(2.1), without(2.1))
+        sunk = (0.65 / 1.25) ** 1.8 * (720 - effect.top)
+        np.testing.assert_allclose(low - spot, (0, sunk), atol=5)  # it's still on your forehead
+
+    def test_the_stone_stays_on_your_forehead(self):
+        room, frame, mask = scene()
+        for turn, slide in ((0, (0, 0)), (-14, (90, -20)), (14, (-120, 30))):
+            effect = Phasing(room, mask, 1, 1.45, 2.7, seed=2, face=FACE)
+            where, size = effect.stone.copy(), effect.size
+            for i in range(35):
+                share = np.clip((i - 5) / 20, 0, 1)
+                move = cv2.getRotationMatrix2D((640, 640), turn * share, 1)
+                move[:, 2] += np.multiply(slide, share)
+                if effect.needs_face:
+                    effect.aim(np.float32(FACE @ move[:, :2].T + move[:, 2]))
+                effect.step(cv2.warpAffine(frame, move, (1280, 720), borderMode=cv2.BORDER_REPLICATE), None, 1 / FPS)
+                goal = move @ (*where, 1)
+                self.assertLess(np.linalg.norm(effect.stone - goal), 0.15 * size, (turn, i))
+            self.assertAlmostEqual(np.degrees(effect.lean), -turn, delta=3)
+
+    def test_a_finger_shifts_where_your_face_is_seen(self):
+        room, frame, mask = scene()
+        where = Phasing(room, mask, 1, face=FACE)
+        worse = FACE + np.float32([(20, -25), (24, 0), (6, 6), (0, 0), (0, 0), (4, 4)])
+        self.assertGreater(np.linalg.norm(Phasing(room, mask, 1, face=worse).stone - where.stone), 0.3 * where.size)
+        both = Phasing(room, mask, 1, face=worse, before=FACE)
+        self.assertLess(np.linalg.norm(both.stone - where.stone), 0.15 * where.size)
+        elsewhere = Phasing(room, mask, 1, face=FACE + 300, before=FACE)  # you've moved since then
+        np.testing.assert_allclose(elsewhere.stone, where.stone + 300, atol=1)
+        np.testing.assert_array_equal(Phasing(room, mask, 1, before=FACE).stone, where.stone)
+        self.assertLess(np.linalg.norm(Phasing(room, mask, 1).stone - where.stone), 0.8 * where.size)  # a guess
+        self.assertIsNone(Phasing(room, 0 * mask, 1).stone)  # nobody's there
 
     def test_slow_steps_and_anyone_anywhere(self):
         room, frame, mask = scene()
         corner, tiny = np.zeros_like(mask), np.zeros_like(mask)
         corner[400:, :200] = 1
         tiny[300:312, 700:709] = 1
-        far_off = FACE + np.float32([3000, -2000])
         for i, who in enumerate((0 * mask, np.ones_like(mask), corner, corner[:, ::-1].copy(), tiny, mask)):
-            for j, face in enumerate((None, FACE, far_off)):
-                effect = Phasing(room, who, 1, 0.55 + 0.3 * j, 1.8 + 0.3 * j, seed=i, rest=0.5 * j, face=face)
-                with np.errstate(invalid="raise", divide="raise", over="raise"):
-                    while not effect.finished:
-                        self.assertLess(effect.clock, 5)
-                        picture = effect.step(frame, who.copy() if effect.clock < effect.seconds else None,
-                                              (0.1, 1 / 12, 0.4, 1 / FPS)[(i + j) % 4])
-                np.testing.assert_array_equal(picture, room)
+            for j, face in enumerate((None, FACE, FACE + np.float32([3000, -2000]), 0.1 * FACE)):
+                effect = Phasing(room, who, 1, 1.15 + 0.3 * j, 2.4 + 0.3 * j, seed=i, rest=0.5 * (j % 3), face=face)
+                self.run_through(effect, lambda when: frame, who, (0.1, 1 / 12, 0.4, 1 / FPS)[(i + j) % 4],
+                                 None if i == 1 else face)
 
 
 class Webcams(unittest.TestCase):
@@ -2504,6 +2578,8 @@ class Leaving(unittest.TestCase):
             self.run_for(0.3)
             self.assertEqual((self.app.state, self.presses), (state, []))
         self.assertIsInstance(self.app.effect, Phasing)
+        self.assertAlmostEqual(self.app.effect.stone[0], FACE[:2, 0].mean(), delta=3)
+        self.assertIsNone(self.app.character.detector.face)  # it's only for this time
         self.run_for(6)
         self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
 
@@ -2596,18 +2672,18 @@ class Leaving(unittest.TestCase):
     def test_vision_is_gone_when_his_sound_stops_being_loud(self):
         from characters import Vision
         part = lambda s, level: np.full((int(s * sound.RATE), 2), level, np.float32)
-        for parts, gone in (((part(2.4, .5), part(2, .05)), 2.4), ((part(.3, .6), part(3, .1)), 1.8),
-                            ((part(6, .5),), 3.5), ((part(.5, .1), part(1.6, .6)), 2.1)):
+        for parts, gone in (((part(3.1, .5), part(2, .05)), 3.1), ((part(.3, .6), part(3, .1)), 2.4),
+                            ((part(6, .5),), 4.0), ((part(.5, .1), part(2.2, .6)), 2.7)):
             hero = Vision({})
             with mock.patch.object(sound, "yours", lambda *_: np.concatenate(parts)):
                 samples = hero.sounds(Path("nowhere"))[1]
             self.assertAlmostEqual(hero.seconds, gone, delta=0.06)
             self.assertLessEqual(len(samples) / sound.RATE, hero.seconds + 1.01)
             effect = hero.effect(np.zeros((720, 1280, 3), np.uint8), np.zeros((720, 1280), np.float32), 1, None)
-            self.assertGreaterEqual(effect.sinks, Phasing.SPREAD - 1e-6)  # you're see-through before you sink
+            self.assertGreaterEqual(effect.sinks, Phasing.FADES + Phasing.SPREAD - 1e-6)  # see-through before that
         hero = Vision({})
         hero.sounds(Path("nowhere"))
-        self.assertAlmostEqual(hero.seconds, 2.1, delta=0.1)
+        self.assertAlmostEqual(hero.seconds, 2.7, delta=0.1)
 
     def test_the_web_is_shot_when_its_sound_gets_loud(self):
         from characters import SpiderMan

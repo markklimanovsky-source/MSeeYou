@@ -9,8 +9,8 @@ project had a repository.
   cracks, and then you smash it: the picture falls down in pieces, and nobody's behind them.
 - New character: **Black Panther**. Cross your arms on your chest with both fists up. Purple light rushes into
   them, faster and faster, and then a shock wave bursts out and carries you off.
-- New character: **Vision**. Hold a fingertip to your forehead. From there you turn see-through, and then you
-  sink through the floor.
+- New character: **Vision**. Hold a fingertip to your forehead. An Infinity Stone lights up there and shines.
+  From it you turn see-through, and then you sink through the floor.
 - **The Thing** misses fewer punches. When your fist moves too fast to be recognised, MSeeYou now sees in the
   pictures that it has landed in your palm.
 - The window shows which version you have.

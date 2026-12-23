@@ -1316,54 +1316,239 @@ class Glass(SeeThrough):
 
 
 class Phasing(SeeThrough):
-    """You touch your forehead, and from there on you turn see-through. Then nothing holds you anymore, and you
-    sink straight down out of the picture. You can still move meanwhile."""
+    """You touch your forehead, and a yellow stone lights up there and shines. From there on you turn see-through.
+    Then nothing holds you anymore, and you sink straight down out of the picture. You can still move meanwhile."""
 
-    SPREAD = 0.55  # seconds until all of you is see-through
+    FADES = 0.60  # seconds until you start to fade
+    SPREAD = 0.55  # seconds after that until all of you is see-through
     SOFT = 0.35  # how much of you is changing at a time
     SOLID, LAST = 0.50, 0.32  # how solid you are then, and when you're almost out of the picture
     BAND, OUTLINE = 0.42, 0.22  # how bright you are where you're changing, and your outline afterwards
-    LIGHT = (255, 246, 236)
+    LIGHT, WARM = (255, 246, 236), (175, 232, 255)
+    # The colours of the stone's light, blue, green and red: where it's faint, brighter and brightest
+    GOLD = (0, 90, 190, 255), ((25, 70, 165, 225), (145, 200, 242, 252), (255, 255, 255, 255))
+    DIMS = 0.20  # how much darker everything else gets while it shines
+    STONE = 0.27  # from its middle to its tip, in eye distances
+    HIGH_UP = 0.72  # how far above your eyes it is, in times the distance from there to your mouth
+    NOSE = 0.35  # how much further to the side it is when you turn your head, compared to the tip of your nose
+    CUT = ((0, -1), (0.60, -0.42), (0.60, 0.42), (0, 1), (-0.60, 0.42), (-0.60, -0.42))  # its corners
 
-    def __init__(self, room, person, side, sinks=0.85, ends=2.1, seed=None, rest=0.0, face=None):
-        """You start to sink at `sinks` seconds, and are out of the picture at `ends`."""
+    def __init__(self, room, person, side, sinks=1.45, ends=2.7, seed=None, rest=0.0, face=None, before=None):
+        """You start to sink at `sinks` seconds, and are out of the picture at `ends`. `before` is your face
+        without a hand in front of it, a moment ago."""
         super().__init__(room, person, side, ends, seed)
-        self.sinks, self.rest, self.face = sinks, rest, face
+        self.sinks, self.rest = sinks, rest
         self.person = cv2.resize(person, (self.WIDE, self.HIGH), interpolation=cv2.INTER_AREA)
-        self.order = self.latest = None
+        self.order = self.latest = self.seen = self.grey = None
         self.top = self.height  # of you, in the picture
+        self.steps, self.lost = 0, False
+        self.stone, self.size, self.lean = self._first(person, face, before)
+        self.facets = self._facets()
+        self.halo, self.rays = self._lights()
+        self.tones = [np.interp(np.arange(256), self.GOLD[0], levels).astype(np.uint8) for levels in self.GOLD[1]]
+
+    @property
+    def needs_person(self):
+        return self.clock > self.FADES - 0.2
+
+    @property
+    def needs_face(self):
+        return self.stone is not None and (self.lost or self.steps % 3 == 0)  # it takes time, so not always
 
     @property
     def finished(self):
         return self.clock >= self.seconds + max(0.1, self.rest)
 
     def step(self, frame, person, dt):
-        """The next picture. `person` can be None once `clock` has passed `seconds`."""
+        """The next picture. `person` can be None when it isn't needed."""
         self.clock += dt
-        if self.clock >= self.seconds or person is None:
+        self.steps += 1
+        if self.clock >= self.seconds:
             return self.room.copy()
-        if self.order is None:
-            self._spread([self._forehead()], rough=0.05)
-        if person is not self.latest:
+        if self.stone is not None and frame is not self.seen:
+            self.lost = not self._follow(frame)
+        self.seen = frame
+        if person is not None and person is not self.latest:
             self._notice(person)
-        front = (1 + self.SOFT) * self.clock / self.SPREAD
+        front = (1 + self.SOFT) * (self.clock - self.FADES) / self.SPREAD
+        sunk = max(0.0, (self.clock - self.sinks) / (self.seconds - self.sinks))
+        down = round(sunk ** 1.8 * (self.height - self.top))
+        picture = frame if front <= 0 or self.latest is None else self._fade(frame, front, sunk, down)
+        if self.stone is None:
+            return picture.copy() if picture is frame else picture
+        t = self.clock
+        flare = float(smoothstep((t - 0.05) / 0.27) * (1 - 0.70 * smoothstep((t - 0.45) / 0.45)))
+        picture = cv2.convertScaleAbs(picture, alpha=1 - self.DIMS * max(0.0, flare - 0.3) / 0.7)
+        self._shine(picture, self.stone + (0, down), flare, 1 - float(smoothstep((sunk - 0.75) / 0.25)))
+        return picture
+
+    def _fade(self, frame, front, sunk, down):
+        """You, as far as you've turned see-through and sunk."""
+        if self.order is None:
+            _, x0, x1, y0, y1 = self._extent(self.person)
+            self._spread([((x0 + x1) / 2, y0 + 0.1 * (y1 - y0)) if self.stone is None
+                          else self.stone * self.WIDE / self.width], rough=0.05)
         through = cv2.LUT(self.order, (255 * smoothstep((front - self.LEVELS) / self.SOFT)).astype(np.uint8))
         picture = self._behind(frame, through, float(smoothstep((front - 0.3) / 0.9)))
         light = cv2.multiply(self.edge, through, scale=self.OUTLINE / 255)
-        if front < 1.6:
+        band = None
+        if front < 1.6:  # it goes over you
             band = self.BAND * np.exp(-((self.LEVELS - front + self.SOFT / 2) / 0.09) ** 2)
-            light = cv2.max(light, cv2.multiply(self.shape, cv2.LUT(self.order, (255 * band).astype(np.uint8)),
-                                                scale=1 / 255))
-        self._draw(picture, frame, through, light)
+            band = cv2.multiply(self.shape, cv2.LUT(self.order, (255 * band).astype(np.uint8)), scale=1 / 255)
+        self._draw(picture, frame, through, light, band, sunk, down)
         return picture
 
-    def _forehead(self):
-        """Where it is in the small picture."""
-        if self.face is None:
-            _, x0, x1, y0, y1 = self._extent(self.person)
-            return (x0 + x1) / 2, y0 + 0.1 * (y1 - y0)
-        eyes = self.face[:2].mean(axis=0)
-        return (eyes + 0.6 * (eyes - self.face[3])) * self.WIDE / self.width
+    # -- the stone
+
+    def _place(self, face):
+        """The pixel in the middle of your forehead, how large an eye distance is, and how far your head leans."""
+        up = face[:2].mean(axis=0) - face[3]
+        size = max(np.linalg.norm(face[1] - face[0]), 0.4 * np.linalg.norm(face[5] - face[4]), 12.0)
+        across = np.float32([-up[1], up[0]]) / (np.linalg.norm(up) + 1e-6)
+        turned = (face[2] - face[3]) @ across  # to the side your nose points to, and your forehead does a little
+        return face[3] + (1 + self.HIGH_UP) * up + self.NOSE * turned * across, float(size), \
+            float(np.arctan2(up[0], -up[1]))
+
+    def _first(self, person, face, before):
+        """Where the stone appears. A hand in front of your face shifts where the camera sees it, so it's better
+        to know where your forehead was before that, and how far your face has moved."""
+        if face is None and before is None:
+            solid, x0, x1, y0, _ = self._extent(person)
+            if solid.all():
+                return None, 0.0, 0.0  # nobody's there
+            apart = 0.11 * (x1 - x0)
+            return np.float32([(x0 + x1) / 2, y0 + 1.1 * apart]), max(12.0, float(apart)), 0.0
+        stone, size, lean = self._place(face if before is None else before)
+        if face is not None and before is not None:
+            moved = np.mean(face - before, axis=0)
+            if np.linalg.norm(moved) > 0.6 * size:
+                stone, size, lean = self._place(face)
+            else:
+                stone = stone + moved
+        return np.float32(stone), size, lean
+
+    def aim(self, face):
+        """Your face, as the camera sees it now, or None. It isn't exact, so it only counts for a little, unless
+        the stone couldn't follow you or is far off."""
+        if face is not None and self.stone is not None:
+            goal, size, lean = self._place(face)
+            off = float(np.linalg.norm(goal - self.stone)) / size
+            share = 0.5 if self.lost else 0.10 + 0.6 * float(smoothstep((off - 0.25) / 0.4))
+            self.stone += np.float32(share * (goal - self.stone))
+            self.size += 0.1 * (size - self.size)
+            self.lean += 0.25 * float(np.clip(lean - self.lean, -0.5, 0.5))
+
+    def _follow(self, frame):
+        """The stone moves along with what the webcam sees around it: your eyebrows, your eyes and your hair.
+        Returns whether that worked."""
+        grey, self.grey = self.grey, frame[::2, ::2, 1].copy()
+        if grey is None:
+            return True
+        reach, (x, y) = self.size / 2, self.stone / 2
+        x0, y0 = (max(0, round(n)) for n in (x - 1.3 * reach, y - 0.9 * reach))
+        x1, y1 = round(x + 1.3 * reach), round(y + 1.4 * reach)
+        near = [part[y0:y1, x0:x1] for part in (grey, self.grey)]
+        if min(near[0].shape) < 24:
+            return False
+        spots = cv2.goodFeaturesToTrack(near[0], 40, 0.03, 4)
+        if spots is None or len(spots) < 6:
+            return False
+        moved, found, _ = cv2.calcOpticalFlowPyrLK(*near, spots, None, winSize=(15, 15), maxLevel=2)
+        found = found.ravel() > 0
+        if np.count_nonzero(found) < 6:
+            return False
+        turn, same = cv2.estimateAffinePartial2D(spots[found], moved[found], ransacReprojThreshold=1.0)
+        if turn is None or np.count_nonzero(same) < 6:  # not all of it, because your hand may move in another way
+            return False
+        at = x - x0, y - y0
+        self.stone += np.float32(2 * (turn @ (*at, 1) - at))
+        self.lean += float(np.arctan2(turn[1, 0], turn[0, 0]))
+        return True
+
+    def _facets(self):
+        """The surfaces of the stone, each as how steep it is and its corners."""
+        rim = np.float32(self.CUT)
+        flat = 0.5 * rim  # the top of it, which faces you
+        facets = [(0.0, flat)]
+        for i in range(len(rim)):
+            k = (i + 1) % len(rim)
+            middle = 0.53 * (rim[i] + rim[k])  # it bulges out a bit there
+            facets += [(0.55, np.float32([flat[i], flat[k], middle])), (0.85, np.float32([flat[i], middle, rim[i]])),
+                       (0.85, np.float32([flat[k], rim[k], middle]))]
+        return facets
+
+    def _lights(self):
+        """The light around the stone: a soft one, one with a few long rays and one with many short ones."""
+        y, x = np.mgrid[-127.5:128, -127.5:128].astype(np.float32) / 128
+        away, angle = np.sqrt(x * x + y * y), np.arctan2(y, x)
+        edge = 1 - smoothstep((away - 0.6) / 0.4)
+        halo = (0.60 * np.exp(-(away / 0.13) ** 2) + 0.36 * np.exp(-(away / 0.30) ** 2)
+                + 0.16 * np.exp(-(away / 0.62) ** 2)) * edge
+        rays = []
+        for many, long, thin in ((4, (0.85, 1.0), 0.008), (11, (0.35, 0.8), 0.010)):
+            light = np.zeros_like(away)
+            turns = (np.arange(many) + self.rng.uniform(-0.25, 0.25, many) * (many > 4)) * 2 * np.pi / many
+            for turn, reach in zip(turns + 0.12, self.rng.uniform(*long, many)):
+                aside = np.abs(np.sin(angle - turn)) * away
+                ahead = np.cos(angle - turn) > 0
+                light = np.maximum(light, ahead * np.exp(-(aside / (thin * (1.3 - away / reach).clip(0.2))) ** 2)
+                                   * (1 - away / reach).clip(0))
+            rays.append(light * edge)
+        return cv2.convertScaleAbs(halo, alpha=255), [cv2.convertScaleAbs(light, alpha=255) for light in rays]
+
+    def _shine(self, picture, at, flare, left):
+        """The stone, and its light. `left` goes to 0 at the end."""
+        t = self.clock
+        there = float(smoothstep(t / 0.18))
+        flare *= 1 + 0.07 * np.sin(11 * t)
+        around = self.halo
+        for light, share, turns in zip(self.rays, (0.75, 0.45), (10, -26)):
+            turned = cv2.getRotationMatrix2D((127.5, 127.5), turns * t, 1)
+            around = cv2.addWeighted(around, 1, cv2.warpAffine(light, turned, (256, 256)), share * flare, 0)
+        around = cv2.convertScaleAbs(around, alpha=left * there * (0.5 + 0.55 * flare))
+        wide = round(self.size * (1.3 + 2.1 * flare)) * 2
+        colours = cv2.merge([cv2.LUT(around, table) for table in self.tones])
+        self._lay(picture, *(cv2.resize(part, (wide, wide)) for part in (colours, around)), *(at - wide / 2))
+        self._lay(picture, *self._cut(at, (0.6 + 0.4 * there) * self.STONE * self.size, flare, left * there))
+
+    def _cut(self, at, large, lit, there):
+        """The stone itself: its colours, how much of each pixel it covers, and where that is."""
+        corner = np.floor(at - large - 2)
+        wide, fine = int(2 * large + 5), 4  # it's drawn larger, so that it can be between two pixels
+        middle = (at - corner) * fine
+        colours = np.zeros((wide * fine, wide * fine, 3), np.uint8)
+        covers = np.zeros(colours.shape[:2], np.uint8)
+        turned = np.float32([(np.cos(self.lean), np.sin(self.lean)), (-np.sin(self.lean), np.cos(self.lean))])
+        for steep, corners in self.facets:
+            points = large * fine * corners @ turned
+            facing = np.arctan2(*points.mean(axis=0)[::-1]) if steep else 0.0  # the light wanders over it
+            bright = 0.60 + 0.48 * steep * np.cos(facing + 2.2 - 1.1 * self.clock) \
+                + 0.20 * steep * np.cos(4 * facing + 3 * self.clock) + 0.25 * lit
+            colour = [np.interp(bright, (0.2, 0.6, 1.0, 1.3), levels) for levels in
+                      ((0, 20, 130, 225), (95, 175, 238, 252), (170, 240, 255, 255))]
+            points = np.round(points + middle).astype(np.int32)
+            cv2.fillConvexPoly(colours, points, colour)
+            cv2.polylines(colours, [points], True, [0.78 * level for level in colour], 2)
+            cv2.fillConvexPoly(covers, points, 255)
+        inside = cv2.fillConvexPoly(np.zeros_like(covers), np.round(
+            0.42 * large * fine * np.float32(self.CUT) @ turned + middle).astype(np.int32), 255)
+        soft = 2 * round(0.16 * large * fine) + 1  # the light comes from inside
+        inside = cv2.blur(cv2.blur(inside, (soft, soft)), (soft, soft))
+        colours = self._mix(colours, np.full_like(colours, (215, 252, 255)),
+                            cv2.convertScaleAbs(inside, alpha=0.05 + 0.90 * min(1, lit)))
+        colours, covers = (cv2.resize(part, (wide, wide), interpolation=cv2.INTER_AREA) for part in (colours, covers))
+        return colours, cv2.convertScaleAbs(covers, alpha=there), *corner
+
+    def _lay(self, picture, colours, covers, x, y):
+        """Put this over the picture with its corner at these pixels, as far as it's inside."""
+        x, y = round(float(x)), round(float(y))
+        high, wide = covers.shape
+        inside = np.s_[max(0, -y):min(high, self.height - y), max(0, -x):min(wide, self.width - x)]
+        if inside[0].stop > inside[0].start and inside[1].stop > inside[1].start:
+            part = picture[y + inside[0].start:y + inside[0].stop, x + inside[1].start:x + inside[1].stop]
+            part[:] = self._mix(part, colours[inside], covers[inside])
+
+    # -- you
 
     def _notice(self, person):
         """A new picture from the webcam: where you are now."""
@@ -1384,20 +1569,21 @@ class Phasing(SeeThrough):
         self.box = [round(n * self.width / self.WIDE) for n in (x, y, x + w, y + h)]
         self.top = min(self.top, self.box[1])
 
-    def _draw(self, picture, frame, through, light):
-        """You, as solid as you still are, and as far down as you've sunk."""
-        sunk = max(0.0, (self.clock - self.sinks) / (self.seconds - self.sinks))
-        down = round(sunk ** 1.8 * (self.height - self.top))
+    def _draw(self, picture, frame, through, light, band, sunk, down):
+        """You, as solid as you still are, with your outline and with the light that goes over you."""
         x0, y0, x1, y1 = self.box
         y1 = min(y1, self.height - down)
         if x1 - x0 < 8 or y1 - y0 < 8:
             return
         box, there = np.s_[y0:y1, x0:x1], np.s_[y0 + down:y1 + down, x0:x1]
         solid = self.SOLID + (self.LAST - self.SOLID) * sunk
-        share, light = (cv2.resize(part, (self.width, self.height))[box]
-                        for part in (cv2.convertScaleAbs(through, alpha=solid - 1, beta=255), light))
+        share = cv2.resize(cv2.convertScaleAbs(through, alpha=solid - 1, beta=255), (self.width, self.height))[box]
         you = self._mix(picture[there], frame[box], cv2.multiply(self.body[box], share, scale=1 / 255))
-        picture[there] = cv2.add(you, cv2.merge([cv2.convertScaleAbs(light, alpha=c / 255) for c in self.LIGHT]))
+        for part, colour in ((light, self.LIGHT), (band, self.WARM)):
+            if part is not None:
+                part = cv2.resize(part, (self.width, self.height))[box]
+                you = cv2.add(you, cv2.merge([cv2.convertScaleAbs(part, alpha=c / 255) for c in colour]))
+        picture[there] = you
 
 
 class Rocks(Vanishing):

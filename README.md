@@ -18,7 +18,7 @@ Make a character's gesture, disappear the way they would, and leave the call:
 | **Spider-Man** | Make his web sign: index and little finger up, and the two between them folded onto your palm | A web shoots at the camera and sticks to it. When it falls off, nobody's there |
 | **Hulk** | Raise both fists, then slam them down | Your skin turns green while the camera shakes and cracks. Then you smash it, the picture falls down in pieces, and nobody's behind them |
 | **Black Panther** | Cross your arms on your chest, with both fists up | Purple light rushes into your arms, faster and faster. Then a shock wave bursts out, carries you off, and leaves an empty room |
-| **Vision** | Hold a fingertip to the middle of your forehead | From there you turn see-through, and then you sink through the floor |
+| **Vision** | Hold a fingertip to the middle of your forehead | An Infinity Stone lights up there and shines. From it you turn see-through, and then you sink through the floor |
 
 One character is active at a time. Choose it in MSeeYou's window.
 
@@ -262,7 +262,8 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
 - The Hulk smashes the camera when his sound is loudest, between 0.8 and 2.5 seconds after the slam.
 - Black Panther's shock wave bursts out when his sound is loudest, between 0.8 and 2.5 seconds after you've
   crossed your arms.
-- Vision is gone when his sound stops being loud, between 1.8 and 3.5 seconds after the touch.
+- Vision is gone when his sound stops being loud, between 2.4 and 4 seconds after the touch. The stone shines
+  during the first 0.6 seconds.
 - Your voice breaks up and dies away in the call. Windows has one level per microphone, so this
   turns it down for every program for a few seconds, then puts it back. If MSeeYou is cut off in
   the middle, the level is put back the next time it starts.

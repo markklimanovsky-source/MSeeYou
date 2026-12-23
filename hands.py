@@ -352,6 +352,7 @@ class ForeheadDetector:
     def reset(self):
         self.lately = deque()  # (when, the hand's name, its fingertip's pixels, how large an eye distance is)
         self.away = self.before = None
+        self.face = None  # yours without a hand in front of it, when it counted
         self.ready = False
 
     def update(self, t, hands, face):
@@ -380,6 +381,7 @@ class ForeheadDetector:
         self.away = None
         if self.ready and t - self.lately[0][0] >= self.HOLD - 1e-6 and self._rests():
             self.reset()
+            self.face = faces[-1]
             return name
         return None
 
