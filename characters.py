@@ -1,7 +1,7 @@
 """The characters: each has a gesture, sounds, and a way to disappear. One is active at a time.
 
 To add one, write a class like these and put it in CHARACTERS. With `uses_face`, `look` is also told
-where your face is.
+where your face is. With `hears`, the gesture has to be heard too.
 """
 from pathlib import Path
 
@@ -20,7 +20,7 @@ class Thanos:
     name = "Thanos"
     gesture = "Snap your fingers"
     farewell = "Mr. Stark, I don't feel so good..."
-    uses_face = False
+    uses_face, hears = False, True
 
     def __init__(self, config):
         self.pause, self.seconds = config["pause_seconds"], config["dust_seconds"]

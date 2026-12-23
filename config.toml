@@ -6,7 +6,8 @@ leave_hotkey = "ctrl+shift+alt+l"
 camera = ""
 
 # Only count a snap if it's heard as well as seen. This prevents leaving by accident.
-# Set to false if your microphone doesn't pick up your snaps.
+# Set to false if your microphone doesn't pick up your snaps. Then you can also leave by accident when
+# you move your hands a lot.
 microphone = true
 
 pause_seconds = 1.2   # Thanos: the wait between the snap and the first dust

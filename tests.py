@@ -269,6 +269,16 @@ class Bursts(unittest.TestCase):
         for fps in RATES:
             self.assertEqual(self.times(motion, fps, detector=BurstDetector), 1, fps)
 
+    def test_pointing_and_then_opening_your_hand_does_nothing(self):
+        for turned in (0, 180, 35, -35):
+            for closed in (0.7, 0.85, 1):
+                for fps in RATES:
+                    def motion(t):
+                        others = closed * (1 - ease(t, 1, 0.2))
+                        return {"Right": pinching(0.6, bent=(0, others, others, others), turned=turned)}
+                    self.assertEqual(Pulls.counted(self, motion, fps, 3.0, BurstDetector), [],
+                                     (turned, closed, fps))
+
     def test_other_movements_do_nothing(self):
         cases = {
             "just a fist": lambda t: (1, 0.7, 0.5, 0),
@@ -1612,6 +1622,22 @@ class Leaving(unittest.TestCase):
             self.app.stop(self.now)
             self.assertIs(self.run_for(3), self.frame)
             self.assertEqual((self.app.state, self.presses, self.app.voice), ("live", [], None))
+
+    def test_without_a_microphone_a_snap_only_counts_if_you_turned_it_off_yourself(self):
+        self.app.mic, self.app.room.saved = mock.Mock(heard=[], stream=None), True
+        self.app.watcher.video_on, self.args.no_mic = True, False
+        for wanted, state in ((True, "live"), (False, "leaving")):
+            self.app.config["microphone"] = wanted
+            self.run_for(1)
+            self.assertEqual("No microphone" in self.app.status(self.now), wanted)
+            self.snap()
+            self.run_for(1)
+            self.assertEqual(self.app.state, state)
+        self.app.stop(self.now)
+        self.app.config["microphone"], self.snap_at = True, None
+        self.app.pick("loki")  # who doesn't need it
+        self.run_for(3)
+        self.assertNotIn("microphone", self.app.status(self.now))
 
     def test_trying_the_effect_in_a_call_does_not_leave(self):
         self.app.watcher.video_on = True

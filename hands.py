@@ -209,6 +209,8 @@ class BurstDetector(HeldHand):
         for look in path:
             if look.straight > self.FIST or not look.up or apart(look, end) > self.STILL:
                 return False
+            if look.index > STRAIGHT:
+                return False  # you're pointing at something
             if end.t - look.t >= self.HOLD:
                 break
         else:

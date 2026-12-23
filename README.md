@@ -197,6 +197,9 @@ front, because Windows doesn't let MSeeYou press keys there.
 - Keep your hand in view and snap so that it can be heard. The click has to match the movement.
 - While you're typing or talking, the app also needs to see your thumb and middle finger touch
   first. That works best with your palm facing the camera.
+- He does nothing while no microphone works, and MSeeYou's window tells you so. Windows can block it: check
+  Settings > Privacy & security > Microphone > "Let desktop apps access your microphone". You can also set
+  `microphone = false` in `config.toml`, but then you can leave by accident when you move your hands a lot.
 
 ## Sound
 

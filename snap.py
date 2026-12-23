@@ -98,7 +98,7 @@ class SnapConfirmer:
     """Joins sight and sound: a seen snap counts only if a click was heard at the same moment.
 
     While there's typing or chatter, a click proves little, so then the fingers must also have
-    been seen touching. The same goes when there's no microphone.
+    been seen touching. The same goes when you've turned the microphone off in config.toml.
     """
 
     TOGETHER = 0.08  # seconds between seeing and hearing the snap

@@ -5,6 +5,10 @@ project had a repository.
 
 ## Unreleased
 
+- Human Torch no longer goes off when you point at something and then open your hand.
+- Thanos no longer goes by sight alone when no microphone works, because you could leave the call just by
+  moving your hands. MSeeYou's window now says that he can't hear you.
+
 ## 0.4.0
 
 - New character: **Cyclops**. Hold two fingers beside your eye, and a red beam bursts out of your eyes.

@@ -121,7 +121,7 @@ class Microphone:
                 callback=lambda data, *_: self.clicks.feed(data[:, 0], time.perf_counter()))
             self.stream.start()
         except Exception as problem:
-            log.warning("No microphone (%s). Going by sight alone.", problem)
+            log.warning("No microphone (%s). Snaps can't be heard", problem)
             self.stream = None
 
     def stop(self):
@@ -255,6 +255,12 @@ class MSeeYou:
         log.info(text)
         self.message, self.message_until = text, time.perf_counter() + seconds
 
+    @property
+    def must_hear(self):
+        """Whether a snap has to be heard too. It's the same when the microphone fails, or you could leave just by
+        moving your hands."""
+        return self.config["microphone"] and not self.args.no_mic
+
     def choose(self, name):
         """Switch to another character."""
         self.choice, self.character, self.sounds = name, self.characters[name], self.all_sounds[name]
@@ -268,7 +274,7 @@ class MSeeYou:
         winbits.full_speed(True)
         self.webcam = Webcam(self.config["camera"])
         self.webcam.start()
-        listen = self.enabled and self.config["microphone"] and not self.args.no_mic
+        listen = self.enabled and self.must_hear
         if self.sounds or listen:
             sound.refresh()  # you may have plugged in headphones since
         if listen:
@@ -347,7 +353,7 @@ class MSeeYou:
             return frame
         heard = self.mic.heard
         face = self.eyes.face(frame) if hands and self.character.uses_face else None
-        hand = self.character.look(when, hands, heard, self.mic.stream is not None, face)
+        hand = self.character.look(when, hands, heard, self.must_hear, face)
         if self.trace:
             self.write_trace(when, hands, heard, "GO" if hand else "")
         if hand:
@@ -475,6 +481,9 @@ class MSeeYou:
             return "Save your empty background first, or you'll leave a smudge behind"
         if self.state == "idle":
             return "Your webcam is off until you turn on your video in Discord"
+        if self.must_hear and not self.mic.stream and getattr(self.character, "hears", False):
+            return f"No microphone works, so {self.character.name} can't hear you. Connect one, then turn your " \
+                   "video off and on"
         gesture = self.character.gesture
         return f"Discord video is on. {gesture} to leave" if self.watcher.video_on \
             else f"Practice, you won't leave. {gesture}"
@@ -491,7 +500,7 @@ class MSeeYou:
         self.enabled = not self.enabled
         if self.enabled:
             self.off_file.unlink(missing_ok=True)
-            if self.state != "idle" and self.config["microphone"] and not self.args.no_mic:
+            if self.state != "idle" and self.must_hear:
                 self.mic.start()
         else:
             self.off_file.touch()
