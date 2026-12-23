@@ -1281,6 +1281,30 @@ class Webs(unittest.TestCase):
             self.assertGreater(len(after), 1)
             print(f"\n  web: {np.median(times):.1f} ms typical, {max(times):.1f} ms worst")
 
+    def test_a_raised_arm_that_is_missing_in_your_outline_goes_too(self):
+        room, frame, mask = scene()
+        flat = signing()["Right"][3]
+        flat = np.float32(flat - flat[0] + (930, 430))
+        palm, down = np.linalg.norm(flat[9] - flat[0]), flat[0] - flat[9]
+        for bent in (-20, 0, 20):  # degrees at the wrist
+            c, s = np.cos(np.radians(bent)), np.sin(np.radians(bent))
+            elbow = flat[0] + 2.6 * np.float32([c * down[0] - s * down[1], s * down[0] + c * down[1]])
+            raised = frame.copy()
+            cv2.line(raised, np.int32(flat[0]).tolist(), np.int32(elbow).tolist(), (30, 40, 240), int(0.7 * palm))
+            cv2.fillConvexPoly(raised, np.int32(cv2.convexHull(flat)), (30, 40, 240))
+            shown = []
+            for picture in (frame, raised):
+                effect = Web(room, mask, 1, 0.2, seed=4)
+                effect.fingers = [flat]
+                shown.append([])
+                while not effect.finished:
+                    one = effect.step(picture, mask.copy() if effect.needs_person else None, 1 / FPS)
+                    if effect.clock - effect.shoots >= effect.FLIES:
+                        shown[-1].append(one)
+            self.assertGreater(len(shown[0]), 20)
+            for without, one in zip(*shown):  # with your arm or without it, it looks the same
+                self.assertLess(cv2.absdiff(without, one).max(), 12, bent)
+
     def test_it_also_works_without_hands_or_anybody_and_when_you_fill_the_picture(self):
         room, frame, mask = scene()
         for person in (mask, np.zeros_like(mask), np.ones_like(mask)):

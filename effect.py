@@ -1874,6 +1874,7 @@ class Web(Vanishing):
             return frame
         if self.needs_person:
             self.needs_person, self.frozen = False, frame
+            self.person = self._with_arms(self.person)
             self._cut_out(frame, self.person)
             self.work += [self._close, self._weigh]
         elif self.work:
@@ -1884,10 +1885,24 @@ class Web(Vanishing):
             picture = self.frozen.copy()
             self._fly(picture, late / self.FLIES)
         else:  # you're behind the web, and that's when you go
-            settle = float(smoothstep((late - self.FLIES) / self.STAYS))
+            settle = float(smoothstep((late - self.FLIES) / 0.25))
             picture = cv2.addWeighted(self.behind, 1 - settle, self.room, settle, 0)
             self._stick(picture, late - self.FLIES)
         return picture
+
+    def _with_arms(self, person):
+        """The outline of a person often leaves out a raised hand and the arm below it, and you'd see them through
+        the web. The arm is added wider than it is, because a wrist can be bent."""
+        person = person.copy()
+        for flat in self.fingers:
+            palm = float(np.clip(palm_length(flat), 12, 300))
+            flat = np.clip(flat, -2000, 3000).astype(np.float32)
+            down = (flat[0] - flat[9]) / max(1.0, float(np.linalg.norm(flat[0] - flat[9])))
+            cv2.fillConvexPoly(person, np.int32(cv2.convexHull(flat)), 1.0)
+            for far in np.linspace(0, 2.8, 8):
+                spot = np.int32(flat[0] + far * palm * down).tolist()
+                cv2.circle(person, spot, int((0.45 + 0.3 * far) * palm), 1.0, -1)
+        return person
 
     # -- the web: `net` is where it is, and `thread` how light it is there
 
