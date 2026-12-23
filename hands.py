@@ -1,7 +1,8 @@
 """Recognising a hand that's held up open and still, and what it quickly does next: turn around, or
 close into a fist. A fist that bursts open. A thumb and index finger that pinch. Two fingers held beside
-an eye. And with both hands: something invisible that's pulled apart, two open palms, a fist that's punched
-into a palm, two fists that are slammed down, or two crossed forearms.
+an eye, or a fingertip that rests on the forehead. And with both hands: something invisible that's pulled
+apart, two open palms, a fist that's punched into a palm, two fists that are slammed down, or two crossed
+forearms.
 
 There's no click to back these up, so they're strict: a wave moves the hand and keeps the same side
 to the camera, and hands that move while you talk are rarely open, still and square to it first.
@@ -15,6 +16,7 @@ import cv2
 import numpy as np
 
 FINGERS = ((5, 6, 7, 8), (9, 10, 11, 12), (13, 14, 15, 16), (17, 18, 19, 20))
+TIPS, PALM = (4, 8, 12, 16, 20), (0, 5, 9, 13, 17)
 STRAIGHT = 0.85     # how straight the fingers must be: 1 is perfectly, a fist is about 0.4
 SQUARE = 0.65       # how squarely the hand faces the camera while it's held up: 1 is exactly
 TURNED = 0.50       # ...and how squarely the other side does afterwards
@@ -254,6 +256,11 @@ class PinchDetector(HeldHand):
         return False
 
 
+def eye_distance(face):
+    """In pixels. Turning your head brings the eyes closer together in the picture, but not the ears as much."""
+    return max(np.linalg.norm(face[1] - face[0]), 0.4 * np.linalg.norm(face[5] - face[4]), 1.0)
+
+
 def beside_eye(hand, face):
     """Where the index and middle finger touch the head beside an eye, in eye distances from it, or
     None."""
@@ -261,8 +268,7 @@ def beside_eye(hand, face):
     right, left = face[0], face[1]
     along = (left - right) / (np.linalg.norm(left - right) + 1e-9)
     down = np.array([-along[1], along[0]])
-    # Turning your head brings the eyes closer together in the picture, but not the ears as much
-    size = max(np.linalg.norm(left - right), 0.4 * np.linalg.norm(face[5] - face[4]), 1.0)
+    size = eye_distance(face)
     tips = flat[[8, 12]]
     if np.linalg.norm(tips[0] - tips[1]) > 0.9 * size:
         return None
@@ -310,6 +316,85 @@ class TempleDetector:
             self.reset()
             return name
         return None
+
+
+def on_forehead(spot, face):
+    """Whether these pixels are in the middle of the forehead."""
+    right, left = face[0], face[1]
+    along = (left - right) / (np.linalg.norm(left - right) + 1e-9)
+    away = (spot - (left + right) / 2) / eye_distance(face)
+    return abs(away @ along) < 0.5 and 0.42 < away[0] * along[1] - away[1] * along[0] < 1.4
+
+
+def pointing(flat):
+    """The tips of the one or two fingers that a hand points with. All others have to be a lot shorter.
+    Which finger is which hardly matters, because the camera easily mixes that up in front of a face. Only a
+    thumb has to be as long as a finger, or it really is one."""
+    middle = flat[list(PALM)].mean(axis=0)
+    palm = max(np.linalg.norm(flat[9] - flat[0]), np.linalg.norm(flat[17] - flat[5]), 1.0)
+    long = np.linalg.norm(flat[list(TIPS)] - middle, axis=1) / palm
+    third, second = np.sort(long)[2:4]
+    return [flat[tip] for tip, far, least in zip(TIPS, long, (1.05, 0.8, 0.8, 0.8, 0.8))
+            if far >= second and far > least and third < 0.8 * far]
+
+
+class ForeheadDetector:
+    """A fingertip that rests on the middle of the forehead. It must have been away first, and scratching
+    or tapping doesn't count."""
+    HOLD, AWAY = 0.55, 0.25  # seconds
+    MOST, SINCE = 0.60, 0.10  # it's seen in this share of that time, and first within this many seconds
+    REST, SWING, SOON = 0.11, 0.10, 0.10  # eye distances from where it rests, and within so many seconds
+    NEAR, OLD = 2.0, 2.0  # eye distances from the nose, seconds
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.lately = deque()  # (when, the hand's name, its fingertip's pixels, how large an eye distance is)
+        self.away = self.before = None
+        self.ready = False
+
+    def update(self, t, hands, face):
+        """`face` has the pixels of the eyes, nose, mouth and ears, or is None. Returns a hand's name."""
+        if face is not None:
+            near = self.NEAR * eye_distance(face)
+            if all(np.linalg.norm(hand[3] - face[2], axis=1).min() > near for hand in hands.values()):
+                self.before = t, face
+        # A hand in front of your face shifts where the camera sees it, so where it was before counts too
+        faces = [] if face is None else [face]
+        if self.before is not None and t - self.before[0] < self.OLD:
+            faces.append(self.before[1])
+        there = {}
+        for name, hand in hands.items():
+            tips = [tip for tip in pointing(hand[3]) if any(on_forehead(tip, face) for face in faces)]
+            if tips:
+                there[name] = tips[0]
+        name = next(iter(there)) if len(there) == 1 else None  # with both hands you're holding your head
+        self.lately.append((t, name, there.get(name), eye_distance(faces[0]) if name else 0))
+        while len(self.lately) > 2 and t - self.lately[1][0] >= self.HOLD - 1e-6:
+            self.lately.popleft()
+        if name is None:  # a moment without it can be a mistake
+            self.away = t if self.away is None else self.away
+            self.ready = self.ready or t - self.away >= self.AWAY
+            return None
+        self.away = None
+        if self.ready and t - self.lately[0][0] >= self.HOLD - 1e-6 and self._rests():
+            self.reset()
+            return name
+        return None
+
+    def _rests(self):
+        times, tips, sizes = (np.array(part) for part in zip(*((t, *rest) for t, name, *rest in self.lately if name)))
+        size = np.median(sizes)
+        calm = np.linalg.norm(tips - np.median(tips, axis=0), axis=1) < self.REST * size
+        if calm.sum() < self.MOST * len(self.lately) or times[0] > self.lately[0][0] + self.SINCE:
+            return False
+        moved = []  # within a tenth of a second, a finger that scratches has gone to the other side
+        for t, tip in zip(times, tips):
+            earlier = np.argmin(np.abs(times - (t - self.SOON)))
+            if abs(times[earlier] - (t - self.SOON)) < 0.45 * self.SOON:
+                moved.append(np.linalg.norm(tip - tips[earlier]))
+        return len(moved) > 1 and np.median(moved) < self.SWING * size
 
 
 class PullDetector:

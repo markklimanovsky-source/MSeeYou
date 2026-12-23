@@ -1185,11 +1185,41 @@ class Flames(Vanishing):
                              rng.uniform(0.4, 1.0, n))
 
 
-class Glass(Vanishing):
+class SeeThrough(Vanishing):
+    """What the ways to show the empty room through you share."""
+
+    WIDE, HIGH = 480, 270  # where you are, and how far this has got, is worked out in a smaller picture
+
+    def _spread(self, starts, rough=0.12):
+        """When it reaches each part of you, from 0 to 255: the nearer to one of these pixels, the sooner."""
+        solid, *_ = self._extent(self.person)
+        self.rows, self.columns = np.mgrid[:self.HIGH, :self.WIDE].astype(np.float32)
+        away = np.min([cv2.magnitude(self.columns - float(x), self.rows - float(y)) for x, y in starts], axis=0)
+        noise = cv2.resize(self.rng.random((5, 8), np.float32), (self.WIDE, self.HIGH), interpolation=cv2.INTER_CUBIC)
+        self.order = cv2.convertScaleAbs(self._evenly(away / self.HIGH + rough * noise, solid), alpha=255)
+
+    def _behind(self, frame, through, settle):
+        """The empty room where you're see-through already, and still the webcam elsewhere."""
+        if settle >= 1:
+            return self.room.copy()
+        around = cv2.dilate(cv2.convertScaleAbs(self.person, alpha=400), np.ones((9, 9), np.uint8))
+        gone = cv2.add(cv2.multiply(through, around, scale=1 / 255),
+                       cv2.convertScaleAbs(around, alpha=-settle, beta=255 * settle))  # what's around you
+        gone = cv2.resize(cv2.blur(gone, (5, 5)), (self.width, self.height))
+        return self._mix(frame, self.room, gone)
+
+    @staticmethod
+    def _mix(under, over, share):
+        """`over` covers this share of `under`, from 0 to 255."""
+        share = cv2.cvtColor(share, cv2.COLOR_GRAY2BGR)
+        return cv2.add(cv2.multiply(over, share, scale=1 / 255),
+                       cv2.multiply(under, cv2.bitwise_not(share), scale=1 / 255))
+
+
+class Glass(SeeThrough):
     """From your hands on, you turn to glass: the empty room bends and shimmers through you. Then even that
     calms down, and only a faint blue outline is left of you, until it fades too."""
 
-    WIDE, HIGH = 480, 270  # the glass is worked out in a smaller picture
     SPREAD = 0.45  # seconds until all of you is glass
     LINGER = 0.60  # seconds that the outline stays after the glass
     BLUE, LIGHT = (255, 190, 100), (255, 240, 214)  # visible in front of dark things and white walls
@@ -1213,8 +1243,10 @@ class Glass(Vanishing):
             return frame
         if self.clock >= self.seconds or person is None:
             return self.room.copy()
-        if self.order is None:
-            self._plan()
+        if self.order is None:  # it starts at your hands
+            _, x0, x1, y0, y1 = self._extent(self.person)
+            self._spread(np.float32(self.hands) * self.WIDE / self.width if len(self.hands)
+                         else [(x0 + part * (x1 - x0), y0 + 0.75 * (y1 - y0)) for part in (0.12, 0.88)])
         if person is not self.latest:
             self._notice(frame, person)
         front = 1.15 * (self.clock - self.starts) / self.SPREAD
@@ -1222,16 +1254,6 @@ class Glass(Vanishing):
         picture = self._behind(frame, glass, float(smoothstep((front - 0.2) / 0.9)))
         self._cast(picture, glass, front)
         return picture
-
-    def _plan(self):
-        """When each part of you turns to glass, from 0 to 255: the nearer to a hand, the sooner."""
-        solid, x0, x1, y0, y1 = self._extent(self.person)
-        starts = np.float32(self.hands) * self.WIDE / self.width if len(self.hands) \
-            else [(x0 + part * (x1 - x0), y0 + 0.75 * (y1 - y0)) for part in (0.12, 0.88)]
-        self.rows, self.columns = np.mgrid[:self.HIGH, :self.WIDE].astype(np.float32)
-        away = np.min([cv2.magnitude(self.columns - float(x), self.rows - float(y)) for x, y in starts], axis=0)
-        rough = cv2.resize(self.rng.random((5, 8), np.float32), (self.WIDE, self.HIGH), interpolation=cv2.INTER_CUBIC)
-        self.order = cv2.convertScaleAbs(self._evenly(away / self.HIGH + 0.12 * rough, solid), alpha=255)
 
     def _notice(self, frame, person):
         """A new picture from the webcam: where you are, and the shape that the glass gets from it."""
@@ -1250,23 +1272,6 @@ class Glass(Vanishing):
         self.shape = dome * (9 / 255) + cv2.multiply(fine - coarse, self.body, scale=0.03 / 255, dtype=cv2.CV_32F)
         self.edge = cv2.subtract(self.body, cv2.erode(self.body, np.ones((5, 5), np.uint8)))
         self.edge = cv2.GaussianBlur(self.edge, (3, 3), 0)
-
-    def _behind(self, frame, glass, settle):
-        """The empty room where you're glass already, and still the webcam elsewhere."""
-        if settle >= 1:
-            return self.room.copy()
-        around = cv2.dilate(cv2.convertScaleAbs(self.person, alpha=400), np.ones((9, 9), np.uint8))
-        gone = cv2.add(cv2.multiply(glass, around, scale=1 / 255),
-                       cv2.convertScaleAbs(around, alpha=-settle, beta=255 * settle))  # what's around you
-        gone = cv2.resize(cv2.blur(gone, (5, 5)), (self.width, self.height))
-        return self._mix(frame, self.room, gone)
-
-    @staticmethod
-    def _mix(under, over, share):
-        """`over` covers this share of `under`, from 0 to 255."""
-        share = cv2.cvtColor(share, cv2.COLOR_GRAY2BGR)
-        return cv2.add(cv2.multiply(over, share, scale=1 / 255),
-                       cv2.multiply(under, cv2.bitwise_not(share), scale=1 / 255))
 
     def _cast(self, picture, glass, front):
         """What the glass does to the light."""
@@ -1308,6 +1313,91 @@ class Glass(Vanishing):
                            for b, l in zip(self.BLUE, self.LIGHT)])
         picture[box] = cv2.add(cv2.multiply(seen, cv2.cvtColor(keep, cv2.COLOR_GRAY2BGR), scale=1 / 255),
                                cv2.resize(added, size))
+
+
+class Phasing(SeeThrough):
+    """You touch your forehead, and from there on you turn see-through. Then nothing holds you anymore, and you
+    sink straight down out of the picture. You can still move meanwhile."""
+
+    SPREAD = 0.55  # seconds until all of you is see-through
+    SOFT = 0.35  # how much of you is changing at a time
+    SOLID, LAST = 0.50, 0.32  # how solid you are then, and when you're almost out of the picture
+    BAND, OUTLINE = 0.42, 0.22  # how bright you are where you're changing, and your outline afterwards
+    LIGHT = (255, 246, 236)
+
+    def __init__(self, room, person, side, sinks=0.85, ends=2.1, seed=None, rest=0.0, face=None):
+        """You start to sink at `sinks` seconds, and are out of the picture at `ends`."""
+        super().__init__(room, person, side, ends, seed)
+        self.sinks, self.rest, self.face = sinks, rest, face
+        self.person = cv2.resize(person, (self.WIDE, self.HIGH), interpolation=cv2.INTER_AREA)
+        self.order = self.latest = None
+        self.top = self.height  # of you, in the picture
+
+    @property
+    def finished(self):
+        return self.clock >= self.seconds + max(0.1, self.rest)
+
+    def step(self, frame, person, dt):
+        """The next picture. `person` can be None once `clock` has passed `seconds`."""
+        self.clock += dt
+        if self.clock >= self.seconds or person is None:
+            return self.room.copy()
+        if self.order is None:
+            self._spread([self._forehead()], rough=0.05)
+        if person is not self.latest:
+            self._notice(person)
+        front = (1 + self.SOFT) * self.clock / self.SPREAD
+        through = cv2.LUT(self.order, (255 * smoothstep((front - self.LEVELS) / self.SOFT)).astype(np.uint8))
+        picture = self._behind(frame, through, float(smoothstep((front - 0.3) / 0.9)))
+        light = cv2.multiply(self.edge, through, scale=self.OUTLINE / 255)
+        if front < 1.6:
+            band = self.BAND * np.exp(-((self.LEVELS - front + self.SOFT / 2) / 0.09) ** 2)
+            light = cv2.max(light, cv2.multiply(self.shape, cv2.LUT(self.order, (255 * band).astype(np.uint8)),
+                                                scale=1 / 255))
+        self._draw(picture, frame, through, light)
+        return picture
+
+    def _forehead(self):
+        """Where it is in the small picture."""
+        if self.face is None:
+            _, x0, x1, y0, y1 = self._extent(self.person)
+            return (x0 + x1) / 2, y0 + 0.1 * (y1 - y0)
+        eyes = self.face[:2].mean(axis=0)
+        return (eyes + 0.6 * (eyes - self.face[3])) * self.WIDE / self.width
+
+    def _notice(self, person):
+        """A new picture from the webcam: where you are now."""
+        self.latest = person
+        fresh = cv2.resize(person, (self.WIDE, self.HIGH), interpolation=cv2.INTER_AREA)
+        self.person = cv2.addWeighted(self.person, 0.4, fresh, 0.6, 0)  # your outline flickers a bit
+        # Only what's near a part that's surely you, or bits of your chair would come along
+        sure = cv2.erode(cv2.compare(self.person, 0.85, cv2.CMP_GT), np.ones((3, 3), np.uint8))
+        sure = cv2.dilate(sure, np.ones((9, 9), np.uint8))
+        sure = cv2.blur(sure, (3, 3))
+        body, self.shape = (cv2.convertScaleAbs(cv2.max(part, 0.4), alpha=638, beta=-255)  # from 0.4 to 0.8
+                            for part in (person, self.person))
+        self.body = cv2.min(body, cv2.resize(sure, (self.width, self.height)))
+        self.shape = cv2.min(self.shape, sure)
+        edge = cv2.subtract(self.shape, cv2.erode(self.shape, np.ones((5, 5), np.uint8)))
+        self.edge = cv2.GaussianBlur(edge, (5, 5), 0)
+        x, y, w, h = cv2.boundingRect(sure)
+        self.box = [round(n * self.width / self.WIDE) for n in (x, y, x + w, y + h)]
+        self.top = min(self.top, self.box[1])
+
+    def _draw(self, picture, frame, through, light):
+        """You, as solid as you still are, and as far down as you've sunk."""
+        sunk = max(0.0, (self.clock - self.sinks) / (self.seconds - self.sinks))
+        down = round(sunk ** 1.8 * (self.height - self.top))
+        x0, y0, x1, y1 = self.box
+        y1 = min(y1, self.height - down)
+        if x1 - x0 < 8 or y1 - y0 < 8:
+            return
+        box, there = np.s_[y0:y1, x0:x1], np.s_[y0 + down:y1 + down, x0:x1]
+        solid = self.SOLID + (self.LAST - self.SOLID) * sunk
+        share, light = (cv2.resize(part, (self.width, self.height))[box]
+                        for part in (cv2.convertScaleAbs(through, alpha=solid - 1, beta=255), light))
+        you = self._mix(picture[there], frame[box], cv2.multiply(self.body[box], share, scale=1 / 255))
+        picture[there] = cv2.add(you, cv2.merge([cv2.convertScaleAbs(light, alpha=c / 255) for c in self.LIGHT]))
 
 
 class Rocks(Vanishing):

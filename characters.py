@@ -9,9 +9,10 @@ from pathlib import Path
 import numpy as np
 
 import sound
-from effect import Bifrost, Dust, Flames, Glass, Illusion, OpticBlast, Rocks, Shockwave, Shrink, Smash, Stretch, Web
-from hands import (BurstDetector, CatchDetector, CrossDetector, FlipDetector, PalmsDetector, PinchDetector,
-                   PullDetector, PunchDetector, SignDetector, SlamDetector, TempleDetector, web_sign)
+from effect import (Bifrost, Dust, Flames, Glass, Illusion, OpticBlast, Phasing, Rocks, Shockwave, Shrink, Smash,
+                    Stretch, Web)
+from hands import (BurstDetector, CatchDetector, CrossDetector, FlipDetector, ForeheadDetector, PalmsDetector,
+                   PinchDetector, PullDetector, PunchDetector, SignDetector, SlamDetector, TempleDetector, web_sign)
 from snap import SnapConfirmer, SnapDetector, measure
 
 SOUNDS = Path(__file__).resolve().parent / "sounds"
@@ -430,6 +431,40 @@ class BlackPanther:
         return Shockwave(room, person, side, self.bursts, rest=self.rest, heart=heart)
 
 
+class Vision:
+    name = "Vision"
+    gesture = "Hold a fingertip to your forehead"
+    farewell = "Right through the floor"
+    uses_face = True
+    sure = 0.1  # a finger in front of a face is hard to see
+    SINKING = 1.25  # seconds
+
+    def __init__(self, config):
+        self.pause, self.seconds, self.rest = 0.0, 2.1, 0.0
+        self.detector = ForeheadDetector()
+
+    def reset(self):
+        self.detector.reset()
+
+    def look(self, when, hands, heard, listening, face):
+        return self.detector.update(when, hands, face)
+
+    def sounds(self, yours):
+        """You're out of the picture when it stops being loud."""
+        hum = sound.yours(yours, "vision")
+        hum = sound.load(SOUNDS / "vision.wav") if hum is None else hum
+        level = sound.levels(hum)
+        loud = np.nonzero(level > 0.4 * level.max())[0] * sound.STEP
+        self.seconds = float(np.clip(loud[-1] + sound.STEP, 1.8, 3.5))
+        over = min(len(hum) / sound.RATE, self.seconds + 1.0)
+        self.rest = max(0.0, over - self.seconds)
+        hum = sound.cut(hum, over, 0.6) * min(0.8 / np.abs(hum).max(), 0.25 / level.max())
+        return {1: hum, -1: hum}
+
+    def effect(self, room, person, side, face):
+        return Phasing(room, person, side, self.seconds - self.SINKING, self.seconds, rest=self.rest, face=face)
+
+
 CHARACTERS = {"thanos": Thanos, "loki": Loki, "thor": Thor, "cyclops": Cyclops, "antman": AntMan,
               "torch": HumanTorch, "fantastic": MrFantastic, "invisible": InvisibleWoman,
-              "thing": TheThing, "spiderman": SpiderMan, "hulk": Hulk, "panther": BlackPanther}
+              "thing": TheThing, "spiderman": SpiderMan, "hulk": Hulk, "panther": BlackPanther, "vision": Vision}
