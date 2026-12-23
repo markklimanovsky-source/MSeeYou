@@ -1323,7 +1323,7 @@ class Rocks(Vanishing):
     DUST = 150, 178, 204
     # Where the plates of the face are: to the side and down, in times the distance between the eyes. They start
     # from the middle of the eyes, from the nose and from the mouth. What isn't in the middle is on both sides.
-    FACE = (((0.5, 0.02), (0, -0.44), (0.37, -0.54), (0.74, -0.50), (1.06, -0.26), (0, 0.04), (1.00, 0.22),
+    FACE = (((0.5, 0.02), (0, -0.57), (0.37, -0.54), (0.74, -0.50), (1.06, -0.26), (0, -0.01), (1.00, 0.22),
              (0.62, 0.48), (1.02, 0.66)),
             ((0, 0), (0.30, 0.02)),
             ((0, 0), (0.94, 0), (0, 0.50), (0.46, 0.44), (0.92, 0.44)))
@@ -1376,9 +1376,9 @@ class Rocks(Vanishing):
         """Divide you into plates, and work out how far every spot of them sticks out."""
         x, y, w, h = self.box
         ends = [np.float32([(x, y), (x + w, y + h)]), *(np.float32(flat) for flat in self.fingers[:2])]
-        left, top = np.clip(np.min([end.min(axis=0) for end in ends], axis=0) - self.MARGIN, 0, (x, y)).astype(int)
-        right, bottom = np.clip(np.max([end.max(axis=0) for end in ends], axis=0) + self.MARGIN, (x + w, y + h),
-                                (self.width, self.height)).astype(int)
+        first, last = (which([which(end, axis=0) for end in ends], axis=0) for which in (np.min, np.max))
+        left, top = np.clip(first - self.MARGIN, 0, (x, y)).astype(int).tolist()
+        right, bottom = np.clip(last + self.MARGIN, (x + w, y + h), (self.width, self.height)).astype(int).tolist()
         solid = np.zeros((bottom - top, right - left), np.float32)
         solid[y - top:y - top + h, x - left:x - left + w] = self.still[1]
         w, h = (right - left) // 2 * 2, (bottom - top) // 2 * 2
@@ -1392,7 +1392,7 @@ class Rocks(Vanishing):
 
         # All of you, and then your hands in front of it
         self._measure_face()
-        self.seeds = self._seeds(body, gap)
+        self.seeds, calm = self._seeds(body, gap)
         self.own = len(self.seeds)  # those after that are plates of your hands
         plates = self._divide(self.seeds, size)
         height = self._round(body, gap)
@@ -1400,6 +1400,7 @@ class Rocks(Vanishing):
             self._sculpt(height, rows, columns)
         for flat in self.fingers[1::-1]:
             self._add_hand((np.float32(flat) - (left, top)) / 2, plates, height, body)
+        height = cv2.GaussianBlur(height, (0, 0), 1.3)
 
         wobble = [cv2.resize(self.rng.uniform(-1, 1, (round(size[1] / gap * 2) + 2, round(size[0] / gap * 2) + 2))
                              .astype(np.float32), size, interpolation=cv2.INTER_CUBIC) for _ in range(2)]
@@ -1417,7 +1418,9 @@ class Rocks(Vanishing):
             start = self.rng.uniform(0, 1, len(seeds)) * higher - along * seeds[:, 0] - down * seeds[:, 1]
             return along[plates] * columns + down[plates] * rows + start.astype(np.float32)[plates]
         chips = self._scatter(size, 0.5 * gap)
-        height += lean(self.seeds, plates, 0.20, 0.26 * gap) + lean(chips, self._divide(chips, size), 0.17)
+        rough = np.where(np.arange(len(self.seeds)) < calm, 0.4, 1.0)  # less in the face, or it can look angry
+        height += lean(self.seeds, plates, 0.20 * rough, 0.26 * gap * rough)
+        height += lean(chips, self._divide(chips, size), 0.17)
         height -= 0.30 * gap * (1 - np.clip(deep / (0.30 * gap), 0, 1)) ** 2
         height += 1.3 * self._speckles(size, 1.4)  # it's rough, and it has small holes
         height -= 6 * np.maximum(0, self._speckles(size, 1.8) - 0.24)
@@ -1452,14 +1455,14 @@ class Rocks(Vanishing):
 
     def _seeds(self, body, gap):
         """The middles of the plates: about as far from each other everywhere, except for those that make up the
-        face."""
+        face. They come first, and it also returns how many those are."""
         size = body.shape[::-1]
         spots = self._scatter(size, 0.8 * gap)
         spots = spots[cv2.dilate(body, np.ones((25, 25), np.uint8))[spots[:, 1], spots[:, 0]] > 0]
         spots = self.rng.permutation(spots) if len(spots) else np.int64([(size[0] // 2, size[1] // 2)])
         space = self.rng.uniform(0.95, 1.35, len(spots)) * gap
         if self.face is None:
-            return self._apart(spots, space)
+            return spots[self._apart(spots, space)], 0
         own = np.float32([(x + side * u, y + v) for (x, y), places in zip(((0, 0), self.nose, self.mouth), self.FACE)
                           for u, v in places for side in ((1, -1) if u else (1,))])
         own = self.middle + (own + self.rng.normal(0, 0.04, own.shape)) * self.wide @ self.axes
@@ -1467,8 +1470,9 @@ class Rocks(Vanishing):
         own = own[np.all((own >= 0) & (own < size), axis=1)]
         u, v = ((2 * spots + self.place[:2] - self.middle) @ self.axes.T / self.wide).T
         beside = (np.abs(u) > 1.3) | (v < -0.72) | (v > self.mouth[1] + 0.75)
-        return self._apart(np.concatenate([own, spots[beside]]),
-                           np.concatenate([np.full(len(own), 0.36 * gap), space[beside]]))
+        spots = np.concatenate([own, spots[beside]])
+        kept = self._apart(spots, np.concatenate([np.full(len(own), 0.36 * gap), space[beside]]))
+        return spots[kept], np.count_nonzero(kept < len(own))
 
     def _scatter(self, size, gap):
         """Spots all over the picture, about this far apart."""
@@ -1484,13 +1488,13 @@ class Rocks(Vanishing):
 
     @staticmethod
     def _apart(spots, space):
-        """Only those of the spots that are far enough from all the earlier ones."""
+        """Which of the spots are far enough from all the earlier ones."""
         kept, places, near = [], np.zeros(len(spots), np.complex64), spots @ np.complex64([1, 1j])
         for i, spot in enumerate(near):
             if np.abs(places[:len(kept)] - spot).min(initial=1e6) > space[i]:
                 places[len(kept)] = spot
                 kept.append(i)
-        return spots[kept]
+        return np.array(kept)
 
     @staticmethod
     def _divide(seeds, size):
@@ -1519,9 +1523,10 @@ class Rocks(Vanishing):
         x, y = ((self.middle - self.place[:2]) / 2).astype(int)
         reach = int(1.25 * self.wide) + 2
         box = np.s_[max(0, y - reach):max(0, y + reach), max(0, x - reach):max(0, x + reach)]
-        rows, columns = rows[box[0]], columns[:, box[1]]
-        if not rows.size or not columns.size:
+        size = height[box].shape[::-1]
+        if not all(size):
             return
+        rows, columns = rows[box[0]][::2], columns[:, box[1]][:, ::2]  # every second one is enough
         across = (2 * columns + self.place[0] - self.middle[0]) / self.wide
         down = (2 * rows + self.place[1] - self.middle[1]) / self.wide
         u, v = (float(a) * across + float(b) * down for a, b in self.axes)
@@ -1545,7 +1550,7 @@ class Rocks(Vanishing):
         for x in (-1, 1):  # the cheeks, the sockets of the eyes, and the lids in them
             shape += 0.08 * bump(0.72 * x, 0.42, 0.32, 0.25)
             shape += 0.07 * bump(0.5 * x, 0.0, 0.17, 0.12) - 0.10 * bump(0.5 * x, 0.02, 0.32, 0.2)
-        height[box] += 0.5 * self.wide * shape
+        height[box] += cv2.resize(0.5 * self.wide * shape, size, interpolation=cv2.INTER_LINEAR)
 
     def _add_hand(self, flat, plates, height, body):
         """Put a hand of rock in front of the rest, with a plate for each bone."""
@@ -1557,14 +1562,15 @@ class Rocks(Vanishing):
         hull = cv2.convexHull(np.int32(flat[[0, 1, 2, 5, 9, 13, 17]]))
         cv2.fillConvexPoly(hand, hull, 1)
         cv2.polylines(hand, [hull], True, 1, max(2, round(0.24 * palm)))
-        seeds = [(flat[finger[i]] + flat[finger[i + 1]]) / 2 for i in range(3) for finger in self.FINGERS]
+        seeds = [flat[finger[i]] + (flat[finger[i + 1]] - flat[finger[i]]) * self.rng.uniform(0.3, 0.7)
+                 for i in range(3) for finger in self.FINGERS]
         seeds += [0.45 * flat[0] + 0.55 * flat[i] for i in (5, 13, 17, 9)] + [flat[0]]
         x, y, w, h = cv2.boundingRect(hand)
         seeds = np.round(seeds).astype(int) - (x, y)
         seeds = seeds[np.all((seeds >= 0) & (seeds < (w, h)), axis=1)]
         if not len(seeds):
             return
-        seeds = self._apart(seeds, np.full(len(seeds), 0.20 * palm))
+        seeds = seeds[self._apart(seeds, np.full(len(seeds), 0.20 * palm))]
 
         # The arm behind it, which sinks into the rest of you further away
         arm, back = np.zeros_like(hand), (flat[0] - flat[9]) / max(1e-3, np.linalg.norm(flat[0] - flat[9]))
@@ -1580,10 +1586,17 @@ class Rocks(Vanishing):
         near = self._divide(seeds, (w, h)) + np.uint16(len(self.seeds))
         plates[box] = np.where(hand > 0, near, plates[box])
         self.seeds = np.concatenate([self.seeds, seeds + (x, y)])
+        # The palm is round at its edges, and each finger is round too
         edge = cv2.distanceTransform(cv2.copyMakeBorder(hand, 1, 1, 1, 1, cv2.BORDER_REPLICATE), cv2.DIST_L2, 3)
-        edge = np.clip(edge[1:-1, 1:-1] / (0.15 * palm), 0, 1)
-        under = cv2.blur(height[box], (int(palm) + 1,) * 2) + palm * (0.14 + 0.20 * np.sqrt(1 - (1 - edge) ** 2))
-        height[box] = np.where(hand > 0, under, height[box])
+        thick = 0.12 + 0.12 * np.sqrt(1 - (1 - np.clip(edge[1:-1, 1:-1] / (0.15 * palm), 0, 1)) ** 2)
+        away = np.full((h, w), 1e3, np.float32)
+        for finger in self.FINGERS:
+            line = np.ones((h, w), np.uint8)
+            cv2.polylines(line, [np.int32(flat[list(finger)] - (x, y))], False, 0)
+            away = cv2.min(away, cv2.distanceTransform(line, cv2.DIST_L2, 3))
+        thick += 0.17 * np.maximum(0, 1 - (away / (0.15 * palm)) ** 2)
+        under = cv2.blur(height[box], (int(palm) + 1,) * 2)
+        height[box] = np.where(hand > 0, under + palm * thick, height[box])
 
     def _light(self):
         """How the rock looks with the light on it. `cracked` is the same just before it breaks."""
@@ -1647,7 +1660,7 @@ class Rocks(Vanishing):
             for wide, tone in ((0.3, (100, 124, 142)), (0.090, (92, 70, 42)), (0.074, (168, 126, 70)),
                                (0.036, (26, 22, 20))):
                 oval(eyes, (at, 0.0), wide, wide, tone)
-            oval(eyes, (at - 0.030, 0.008), 0.016, 0.016, (215, 220, 224))
+            oval(eyes, (at - 0.030, 0.008), 0.016, 0.016, (176, 182, 186))
             oval(shut, (at, -0.02), 0.180, 0.070, 255, 8, 172, max(1, round(0.035 * self.wide)))
         if not len(self.hands) or min(np.linalg.norm(hand - self.face[3]) for hand in self.hands) > 1.2 * self.wide:
             at = self.mouth[0], self.mouth[1] - 0.075
@@ -1661,9 +1674,13 @@ class Rocks(Vanishing):
         for rock, dark in ((self.rock, rim), (self.cracked, shut)):
             keep = cv2.bitwise_not(cv2.convertScaleAbs(cv2.max(dark, mouth), alpha=0.72))
             rock[box] = cv2.multiply(rock[box], cv2.cvtColor(keep, cv2.COLOR_GRAY2BGR), scale=1 / 255)
+        # An eye in the shade is as dark as the rock around it
+        light = cv2.cvtColor(self.rock[box], cv2.COLOR_BGR2GRAY)
+        light = cv2.blur(light, (int(0.35 * self.wide) + 1,) * 2) / max(1, np.median(light))
+        eyes = cv2.multiply(eyes, cv2.merge([np.clip(light, 0.45, 1).astype(np.float32)] * 3), dtype=cv2.CV_8U)
         looking = cv2.cvtColor(looking, cv2.COLOR_GRAY2BGR)
         self.rock[box] = cv2.add(cv2.multiply(self.rock[box], cv2.bitwise_not(looking), scale=1 / 255),
-                                 cv2.multiply(eyes, looking, scale=0.78 * self.lit / 255))
+                                 cv2.multiply(eyes, looking, scale=0.9 * self.lit / 255))
 
     def _features(self, frame, solid, size):
         """How light each part of you is compared to the rest, whatever you wear. So your arms and your clothes

@@ -1130,16 +1130,6 @@ class Crumbles(unittest.TestCase):
         changed = np.abs(seen[0.8].astype(int) - room).max(axis=2) > 12
         self.assertLess(changed[beside].mean(), 0.002)  # and nothing else
 
-        # He looks calm: small eyes that aren't bright, and lids instead of dark holes once they're closed
-        for now, seeing in ((0.6, True), (0.9, False)):
-            head = seen[now][180:400, 560:720].astype(int)
-            for x, y in FACE[:2].astype(int):
-                part = seen[now][y - 14:y + 15, x - 24:x + 25].astype(int)
-                blue = part[..., 0] - part[..., 2]
-                self.assertEqual(blue.max() > 25, seeing)
-                self.assertLess((blue > 0).mean(), 0.2)
-                self.assertLess(part.min(axis=2).max(), 190)
-                self.assertGreater(np.median(part.sum(axis=2)), 0.4 * np.median(head.sum(axis=2)))
         # The light comes from the left, so the other side is darker
         across = seen[0.8][200:380].astype(int).sum(axis=2)
         self.assertGreater(across[:, 555:625].mean(), 1.15 * across[:, 655:725].mean())
@@ -1168,6 +1158,25 @@ class Crumbles(unittest.TestCase):
                     picture = effect.step(frame, who if effect.needs_person else None, (0.1, 1 / 12)[j % 2])
                 np.testing.assert_array_equal(picture, room)
 
+
+    def test_he_looks_calm(self):
+        """His eyes are small and not bright. When it breaks they're closed, and not dark holes."""
+        room, frame, mask = scene()
+        for seed in range(6):  # the plates are different each time
+            effect = Rocks(room, mask, 1, 0.05, 0.9, seed=seed, face=FACE)
+            effect.hands = [(560, 640), (700, 640)]
+            for until, seeing in ((0.6, True), (0.9, False)):
+                while effect.clock < until:
+                    picture = effect.step(frame, mask, 1 / FPS).astype(int)
+                head = np.median(picture[180:400, 560:720].sum(axis=2))
+                for x, y in FACE[:2].astype(int):
+                    eye = picture[y - 14:y + 15, x - 24:x + 25]
+                    blue = eye[..., 0] - eye[..., 2]
+                    self.assertEqual(blue.max() > 25, seeing)
+                    self.assertLess((blue > 0).mean(), 0.2)
+                    self.assertLess(eye.min(axis=2).max(), 190)
+                    if not seeing:
+                        self.assertGreater(np.median(eye[5:-5, 8:-8].sum(axis=2)), 0.5 * head)
 
     def test_your_hands_are_rock_too_and_are_in_front_of_your_face(self):
         room, frame, mask = scene()
