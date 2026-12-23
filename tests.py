@@ -3133,7 +3133,7 @@ class Leaving(unittest.TestCase):
         np.testing.assert_array_equal(both[1], both[-1][:, ::-1])
         effect = hero.effect(np.zeros((720, 1280, 3), np.uint8), np.zeros((720, 1280), np.float32), 1, None)
         self.assertAlmostEqual(effect.seconds, hero.seconds)
-        self.assertGreater(sound.levels(both[1])[2:int(hero.shuts / sound.STEP)].min(), 0.004)  # it burns all the time
+        self.assertGreater(sound.levels(both[1])[2:int(hero.shuts / sound.STEP)].min(), 0.004)  # it rings all the time
 
     def test_you_stretch_to_the_side_of_the_hand_that_moves(self):
         eyes, shown = self.app.eyes, [{}]

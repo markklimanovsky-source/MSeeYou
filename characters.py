@@ -462,7 +462,8 @@ class Vision:
         self.seconds = float(np.clip(loud[-1] + sound.STEP, 2.4, 4.0))
         over = min(len(hum) / sound.RATE, self.seconds + 1.0)
         self.rest = max(0.0, over - self.seconds)
-        hum = sound.cut(hum, over, 0.6) * min(0.8 / np.abs(hum).max(), 0.25 / level.max())
+        # A clear tone like his seems much louder than a rumble that's just as strong
+        hum = sound.cut(hum, over, 0.6) * min(0.8 / np.abs(hum).max(), 0.11 / level.max())
         return {1: hum, -1: hum}
 
     def effect(self, room, person, side, face):
@@ -532,14 +533,14 @@ class DoctorStrange:
 
     def sounds(self, yours):
         """The ring has closed when it's loudest. It can be heard from the side where you draw it."""
-        sparks = sound.yours(yours, "strange")
-        sparks = sound.load(SOUNDS / "strange.wav") if sparks is None else sparks
-        self.shuts = loudest(sparks, 1.8, 3.0, self.shuts)
+        chimes = sound.yours(yours, "strange")
+        chimes = sound.load(SOUNDS / "strange.wav") if chimes is None else chimes
+        self.shuts = loudest(chimes, 1.8, 3.0, self.shuts)
         self.seconds = self.shuts + Portal.FALL
-        over = min(len(sparks) / sound.RATE, self.seconds + 1.0)
+        over = min(len(chimes) / sound.RATE, self.seconds + 1.0)
         self.rest = max(0.0, over - self.seconds)
-        sparks = sound.cut(sparks, over, 0.4) * min(0.8 / np.abs(sparks).max(), 0.25 / sound.levels(sparks).max())
-        return {1: sparks, -1: sparks[:, ::-1]}
+        chimes = sound.cut(chimes, over, 0.4) * min(0.8 / np.abs(chimes).max(), 0.25 / sound.levels(chimes).max())
+        return {1: chimes, -1: chimes[:, ::-1]}
 
     def effect(self, room, person, side, face):
         """It leads somewhere else each time. Every place comes up once before one comes up again."""
