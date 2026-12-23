@@ -8,9 +8,9 @@ from pathlib import Path
 import numpy as np
 
 import sound
-from effect import Bifrost, Dust, Flames, Glass, Illusion, OpticBlast, Rocks, Shrink, Stretch
+from effect import Bifrost, Dust, Flames, Glass, Illusion, OpticBlast, Rocks, Shrink, Stretch, Web
 from hands import (BurstDetector, CatchDetector, FlipDetector, PalmsDetector, PinchDetector, PullDetector,
-                   PunchDetector, TempleDetector)
+                   PunchDetector, SignDetector, TempleDetector, web_sign)
 from snap import SnapConfirmer, SnapDetector, measure
 
 SOUNDS = Path(__file__).resolve().parent / "sounds"
@@ -320,6 +320,42 @@ class TheThing:
         return Rocks(room, person, side, self.starts, self.breaks, rest=self.rest, face=face)
 
 
+class SpiderMan:
+    name = "Spider-Man"
+    gesture = "Hold up only your index and little finger"
+    farewell = "Your friendly neighborhood exit"
+    uses_face = False
+
+    def __init__(self, config):
+        self.pause, self.shoots, self.rest = 0.0, 0.2, 0.0
+        self.seconds = self.shoots + Web.ENDS
+        self.detector = SignDetector(web_sign)
+
+    def reset(self):
+        self.detector.reset()
+
+    def look(self, when, hands, heard, listening, face):
+        return self.detector.update(when, hands)
+
+    def sounds(self, yours):
+        """The web is shot when the sound gets loud, but not before it's been drawn."""
+        shot = sound.yours(yours, "spiderman")
+        shot = sound.load(SOUNDS / "spiderman.wav") if shot is None else shot
+        level = sound.levels(shot)
+        loud = float(np.argmax(level > 0.5 * level.max())) * sound.STEP
+        early = max(0.0, 0.2 - loud)
+        shot = np.concatenate([np.zeros((round(early * sound.RATE), 2), np.float32), shot])
+        self.shoots = min(loud + early, 1.5)
+        self.seconds = self.shoots + Web.ENDS
+        over = min(len(shot) / sound.RATE, self.seconds + 1.0)
+        self.rest = max(0.0, over - self.seconds)
+        shot = sound.cut(shot, over, 0.5) * min(0.8 / np.abs(shot).max(), 0.25 / level.max())
+        return {1: shot, -1: shot}
+
+    def effect(self, room, person, side, face):
+        return Web(room, person, side, self.shoots, rest=self.rest)
+
+
 CHARACTERS = {"thanos": Thanos, "loki": Loki, "thor": Thor, "cyclops": Cyclops, "antman": AntMan,
               "torch": HumanTorch, "fantastic": MrFantastic, "invisible": InvisibleWoman,
-              "thing": TheThing}
+              "thing": TheThing, "spiderman": SpiderMan}

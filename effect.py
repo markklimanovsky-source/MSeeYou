@@ -1838,3 +1838,172 @@ class Rocks(Vanishing):
             dust = cv2.cvtColor(dust, cv2.COLOR_GRAY2BGR)
             picture[box] = cv2.add(cv2.multiply(picture[box], cv2.bitwise_not(dust), scale=1 / 255),
                                    cv2.multiply(dust, np.array([*self.DUST, 0]) * self.lit, scale=1 / 255))
+
+
+class Web(Vanishing):
+    """A web flies from your hand to the camera and sticks to it. When it falls off, nobody's there."""
+
+    FLIES, STAYS, FALLS = 0.14, 0.62, 0.42  # seconds until it hits, until it comes off, and until it's gone
+    ENDS = FLIES + STAYS + FALLS  # how long it takes after the shot
+    THREADS, STRANDS = 1500, 19  # thin ones, and thick ones that hold on to the edges of the picture
+    MARGIN = np.array([160, 200])  # pixels that it's larger than the picture on each side, or its edges look cut
+    PRECISE = cv2.LINE_AA, 4  # for OpenCV: soft edges, and places in 16ths of a pixel
+
+    def __init__(self, room, person, side, shoots=0.2, seed=None, rest=0.0):
+        """The web is shot at `shoots` seconds."""
+        super().__init__(room, person, side, shoots + self.ENDS, seed)
+        self.shoots, self.rest, self.person, self.web = shoots, rest, person, None
+        self.size = self.width + 2 * int(self.MARGIN[0]), self.height + 2 * int(self.MARGIN[1])
+        self.work = [self._spin, self._tie]  # one for each picture, so that it doesn't stop for long
+
+    @property
+    def finished(self):
+        return self.clock >= self.seconds + max(0.1, self.rest)
+
+    def step(self, frame, person, dt):
+        """The next picture. `person` is only needed until the web is shot."""
+        self.clock += dt
+        late = self.clock - self.shoots
+        if self.clock >= self.seconds:
+            return self.room.copy()
+        if self.needs_person:
+            self.person = self.person if person is None else person
+        if late < 0:
+            if self.work:
+                self.work.pop(0)()
+            return frame
+        if self.needs_person:
+            self.needs_person, self.frozen = False, frame
+            self._cut_out(frame, self.person)
+            self.work += [self._close, self._weigh]
+        elif self.work:
+            self.work.pop(0)()
+        while self.work and late > self.FLIES - 0.05:
+            self.work.pop(0)()
+        if late < self.FLIES:
+            picture = self.frozen.copy()
+            self._fly(picture, late / self.FLIES)
+        else:  # you're behind the web, and that's when you go
+            settle = float(smoothstep((late - self.FLIES) / self.STAYS))
+            picture = cv2.addWeighted(self.behind, 1 - settle, self.room, settle, 0)
+            self._stick(picture, late - self.FLIES)
+        return picture
+
+    # -- the web: `net` is where it is, and `thread` how light it is there
+
+    def _lines(self, points, thick, light):
+        points = [np.round(16 * (np.float32(line) + self.MARGIN)).astype(np.int32) for line in points]
+        cv2.polylines(self.net, points, False, 255, thick, *self.PRECISE)
+        cv2.polylines(self.thread, points, False, light, thick, *self.PRECISE)
+
+    def _threads(self, starts, ways, lengths, lights):
+        """Thin threads, slightly bent. The lighter ones lie on top."""
+        ends = starts + lengths * ways
+        bent = (starts + ends) / 2 + self.rng.normal(0, 0.09, starts.shape) * lengths
+        lines = np.stack([starts, bent, ends], axis=1)
+        for light, some in zip(lights, np.array_split(lines, len(lights))):
+            for thick in (1, 2, 3):
+                self._lines(some[thick - 1::3], thick, light)
+
+    def _spin(self):
+        """Hundreds of thin threads in all directions, but most of them lead away from the spot where it hits."""
+        rng, many = self.rng, self.THREADS
+        columns = self.person.sum(axis=0)
+        you = float((columns * np.arange(self.width)).sum() / columns.sum()) if columns.any() else self.width / 2
+        self.hit = np.float32([0.75 * you + 0.125 * self.width, 0.5 * self.height])
+        self.net = np.zeros(self.size[::-1], np.uint8)
+        self.thread = np.full_like(self.net, 136)
+        angles, far = rng.uniform(0, 2 * np.pi, many), 0.44 * self.width * rng.random((many, 1)) ** 0.7
+        starts = self.hit + far * np.stack([np.cos(angles), np.sin(angles)], axis=1)
+        angles += rng.normal(0, 0.6, many)
+        ways = np.stack([np.cos(angles), np.sin(angles)], axis=1)
+        self._threads(starts, ways, self.width * rng.uniform(0.04, 0.17, (many, 1)), (104, 158, 182, 204, 224, 244))
+
+    def _tie(self):
+        """Thick strands that hold on to the edges of the picture, and threads that sag between them."""
+        rng, along = self.rng, np.linspace(0, 940, 7)
+        angles = 2 * np.pi * (np.arange(self.STRANDS) + rng.uniform(-0.3, 0.3, self.STRANDS)) / self.STRANDS
+        self.ways = np.stack([np.cos(angles), np.sin(angles)], axis=1)
+        strands = [self.hit + way * along[:, None] + np.float32([-way[1], way[0]]) * rng.normal(0, 16, (7, 1))
+                   * np.sin(along / 333)[:, None] for way in self.ways]
+        for far in 90 * 1.30 ** np.arange(9):
+            spots = [np.float32([np.interp(far * rng.uniform(0.93, 1.07), along, strand[:, i]) for i in (0, 1)])
+                     for strand in strands]
+            for a, b in zip(spots, spots[1:] + spots[:1]):
+                if rng.random() < 0.88:
+                    middle, inwards = (a + b) / 2, self.hit - (a + b) / 2
+                    self._lines([[a, 0.55 * a + 0.45 * middle + 0.07 * inwards, middle + 0.10 * inwards,
+                                  0.55 * b + 0.45 * middle + 0.07 * inwards, b]], int(rng.integers(3, 7)), 244)
+        for strand in strands:
+            for a, b, thick in zip(strand, strand[1:], (15, 12, 10, 8, 6, 4)):
+                self._lines([[a, b]], thick, 255)
+
+    def _close(self):
+        """There are no gaps in front of you or around the spot where it hits."""
+        rng, (left, top) = self.rng, self.MARGIN // 8
+        you = cv2.resize(self.person, (self.width // 8, self.height // 8), interpolation=cv2.INTER_AREA)
+        you = cv2.copyMakeBorder((you > 0.03).astype(np.uint8), top, top, left, left, cv2.BORDER_REPLICATE)
+        you[:top // 2], you[-top // 2:] = 0, 0  # it goes on a bit beyond the picture, but not to its own edge
+        blob = self.hit + self.ways * rng.uniform(0.16, 0.30, (self.STRANDS, 1)) * self.width + self.MARGIN
+        cv2.fillPoly(you, [np.int32(blob / 8)], 1)
+        near = cv2.dilate(you, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11)))
+        # Beyond that its edge is ragged, and doesn't have your outline
+        ragged = cv2.GaussianBlur(near.astype(np.float32), (0, 0), 6)
+        ragged += cv2.resize(rng.uniform(-0.25, 0.25, (16, 24)).astype(np.float32), near.shape[::-1],
+                             interpolation=cv2.INTER_CUBIC)
+        near = cv2.max(near, (ragged > 0.38).astype(np.uint8))
+        closed = cv2.resize(cv2.GaussianBlur(255 * near, (0, 0), 0.8), self.size, interpolation=cv2.INTER_CUBIC)
+        # Loose threads all along that edge
+        edges = np.concatenate([edge[:, 0] for edge in cv2.findContours(
+            near, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0]])
+        edges = 8.0 * edges[rng.integers(0, len(edges), 420)] + rng.uniform(-4, 12, (420, 2)) - self.MARGIN
+        out = edges - self.hit
+        out = out / (np.linalg.norm(out, axis=1, keepdims=True) + 1e-6) + rng.normal(0, 0.5, out.shape)
+        self.net = cv2.max(self.net, closed)
+        self._threads(edges - 40 * out, out, rng.uniform(50, 135, (len(out), 1)), (150, 190, 220, 244))
+
+    def _weigh(self):
+        """Give the threads some depth, and make them darker in a dark room."""
+        lit = float(np.clip(0.5 + self.frozen[::8, ::8].mean() / 220, 0.6, 1.0))
+        soft = cv2.GaussianBlur(cv2.addWeighted(self.thread, 0.7, self.net, 0.3, 0), (0, 0), 1.5)
+        moved = cv2.warpAffine(soft, np.float32([[1, 0, 3], [0, 1, 4]]), self.size,
+                               borderMode=cv2.BORDER_REPLICATE)
+        clumps = self.rng.integers(96, 160, (14, 21), dtype=np.uint8)
+        clumps = cv2.resize(clumps, self.size, interpolation=cv2.INTER_CUBIC)
+        light = cv2.addWeighted(cv2.addWeighted(soft, 1.0, moved, -1.0, 128), 1.0, clumps, 0.35, -45)
+        light = cv2.addWeighted(self.thread, 1.0, light, 1.0, -132)
+        colours = [cv2.multiply(light, self.net, scale=tone * lit / 255) for tone in (1.0, 0.99, 0.97)]
+        self.web = cv2.merge(colours), cv2.merge([self.net] * 3)
+
+    # -- where it goes
+
+    def _fly(self, picture, flown):
+        """It comes from your wrist, and a strand still ties it to you."""
+        x, y, w, h = self.box if self.still is not None else (self.width // 2, self.height // 2, 0, 0)
+        start = np.float32(self.fingers[0][0]) if len(self.fingers) else np.float32([x + w / 2, y + 0.6 * h])
+        size, there = 0.03 + 0.97 * flown ** 2.2, start + (self.hit - start) * flown ** 1.5
+        strand = np.linspace(start, there, 6) + 14 * np.sin(np.linspace(0, 3.1, 6))[:, None] * np.float32([0, 1])
+        for a, b, thick in zip(strand, strand[1:], np.linspace(3, 4 + 30 * size, 5)):
+            a, b = (np.round(16 * end).astype(int).tolist() for end in (a, b))
+            cv2.line(picture, a, b, (226, 224, 220), round(thick), *self.PRECISE)
+        if self.web is not None:
+            self._draw(picture, there, size, 0.5 * (1 - flown))
+
+    def _stick(self, picture, since):
+        """It hits the camera, stays there for a moment while it starts to sag, and falls off."""
+        off = max(0.0, (since - self.STAYS) / self.FALLS)
+        size = (1 + 0.07 * np.exp(-since / 0.035)) * (1 - 0.18 * off)
+        sag = 0.02 * min(1.0, since / self.STAYS) ** 2
+        there = self.hit + np.float32([0.03 * self.side * self.width * off, (sag + 1.5 * off ** 2) * self.height])
+        self._draw(picture, there, size, 0.10 * self.side * off, blur=int(70 * off) + 1 if off > 0.25 else 1)
+
+    def _draw(self, picture, there, size, turn, blur=1):
+        """With the spot where it hits at `there`."""
+        c, s = size * np.cos(turn), size * np.sin(turn)
+        x, y = self.hit + self.MARGIN
+        move = np.float32([[c, -s, there[0] - c * x + s * y], [s, c, there[1] - s * x - c * y]])
+        light, net = (cv2.warpAffine(layer, move, (self.width, self.height)) for layer in self.web)
+        if blur > 1:
+            light, net = (cv2.blur(layer, (1, blur)) for layer in (light, net))
+        cv2.multiply(picture, cv2.bitwise_not(net), picture, scale=1 / 255)
+        cv2.add(picture, light, picture)

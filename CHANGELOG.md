@@ -5,6 +5,8 @@ project had a repository.
 
 ## Unreleased
 
+- New character: **Spider-Man**. Make his web sign, and a web shoots at the camera and sticks to it. When it
+  falls off, you're gone.
 - Human Torch no longer goes off when you point at something and then open your hand.
 - Thanos no longer goes by sight alone when no microphone works, because you could leave the call just by
   moving your hands. MSeeYou's window now says that he can't hear you.

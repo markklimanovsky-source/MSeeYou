@@ -19,9 +19,9 @@ import sound
 import voice
 import winbits
 from effect import (Bifrost, Dust, Flames, Glass, Illusion, OpticBlast, Rocks, Room, Shrink, Stretch,
-                    Vanishing)
+                    Vanishing, Web)
 from hands import (FINGERS, BurstDetector, CatchDetector, FlipDetector, HeldHand, PalmsDetector, PinchDetector,
-                   PullDetector, PunchDetector, TempleDetector, straightness, with_hands)
+                   PullDetector, PunchDetector, SignDetector, TempleDetector, straightness, web_sign, with_hands)
 from snap import ClickDetector, SnapConfirmer, SnapDetector, measure
 
 FPS = 30
@@ -120,14 +120,15 @@ class Snaps(unittest.TestCase):
 
 
 def open_hand(turned, curl=0.0, tilt=0.0):
-    """An open hand, turned this many degrees around its own length. 0 and 180 are the two sides."""
+    """An open hand, turned this many degrees around its own length. 0 and 180 are the two sides. `curl` is how far
+    the fingers are bent, or how far each of their three joints is."""
     points = np.zeros((21, 3), np.float64)
     points[1:5] = [(-0.03, -0.02, 0), (-0.05, -0.04, 0), (-0.065, -0.055, 0), (-0.08, -0.07, 0)]
     for start, x in ((5, -0.03), (9, -0.01), (13, 0.01), (17, 0.03)):
         at, angle = np.array([x, -0.09, 0.0]), 0.0
         points[start] = at
-        for joint, length in enumerate((0.04, 0.025, 0.02), 1):
-            angle += curl * np.pi / 2
+        for joint, (length, bend) in enumerate(zip((0.04, 0.025, 0.02), np.broadcast_to(curl, 3)), 1):
+            angle += bend * np.pi / 2
             at = at + length * np.array([0, -np.cos(angle), np.sin(angle)])
             points[start + joint] = at
     a, b = np.radians(turned), np.radians(tilt)
@@ -545,6 +546,53 @@ class Palms(unittest.TestCase):
                                               detector=PalmsDetector), [], (what, fps))
 
 
+def signing(bent=(0, 0.95, 0.95, 0), x=0.7, y=0.5, **how):
+    """One hand with its index, middle, ring and little finger bent this much."""
+    return {"Right": pinching(0.6, x, y, bent=bent, **how)}
+
+
+class Signs(unittest.TestCase):
+    """`motion` gives the hands at each moment."""
+    FOLDED = (1, 0.5, 0.5)  # as measured: a finger that lies on the palm is mostly bent at its knuckle
+
+    def counted(self, motion, fps=FPS, seconds=3.0):
+        return Pulls.counted(self, motion, fps, seconds, lambda: SignDetector(web_sign))
+
+    def test_the_sign_counts_once_from_every_side(self):
+        self.assertGreater(straightness(open_hand(0, curl=self.FOLDED), FINGERS[1]), 0.8)  # so that isn't the test
+        for turned, tilt in ((0, 0), (180, 0), (40, -25), (-150, 30), (70, 15)):
+            for bent in ((0, 0.95, 0.95, 0), (0.15, 0.7, 0.8, 0.2), (0, self.FOLDED, self.FOLDED, 0),
+                         (0.2, self.FOLDED, self.FOLDED, 0.1)):
+                for fps in RATES:
+                    def motion(t):
+                        return signing(bent, y=1 - 0.4 * ease(t, 0.5, 0.4), turned=turned, tilt=tilt,
+                                       noise=0.003) if t > 0.5 else {}
+                    self.assertEqual(self.counted(motion, fps), ["Right"], (turned, tilt, bent, fps))
+        self.assertEqual(len(self.counted(lambda t: {} if t < 0.5 or 0.7 < t < 0.85 else signing())), 1)
+
+    def test_it_must_have_been_away_before_it_counts_again(self):
+        for gap, times in ((0.1, 1), (0.5, 2)):
+            def motion(t):
+                return {} if t < 0.5 or 2 < t < 2 + gap else signing()
+            self.assertEqual(len(self.counted(motion, seconds=4)), times, gap)
+
+    def test_other_hands_do_nothing(self):
+        cases = {
+            "open": (0, 0, 0, 0), "relaxed": (0.3, 0.35, 0.4, 0.4), "a fist": (1, 1, 1, 1),
+            "around a cup": (0.5, 0.5, 0.5, 0.4), "pointing": (0, 1, 1, 1), "two fingers": (0, 0, 1, 1),
+            "three fingers": (0, 0, 0, 1), "the little finger": (1, 1, 1, 0), "one bent finger": (0, 1, 0, 0),
+            "bent fingertips": (0, (0, 0.6, 0.6), (0, 0.6, 0.6), 0), "all folded": (self.FOLDED,) * 4,
+        }
+        for what, bent in cases.items():
+            for turned in (0, 60, 180):
+                self.assertEqual(self.counted(lambda t: signing(bent, turned=turned) if t > 0.5 else {}), [],
+                                 (what, turned))
+        for what, motion in {"only for a moment": lambda t: signing() if 0.5 < t < 0.8 else {},
+                             "waving it": lambda t: signing(x=0.5 + 0.1 * np.sin(t * 2 * np.pi / 0.8))}.items():
+            for fps in RATES:
+                self.assertEqual(self.counted(lambda t: motion(t) if t > 0.5 else {}, fps), [], (what, fps))
+
+
 # Pixels of the right and left eye, nose, mouth, right and left ear of the person in `scene`
 FACE = np.float32([(600, 270), (680, 270), (640, 315), (640, 350), (545, 285), (735, 285)])
 
@@ -636,12 +684,12 @@ class Distances(unittest.TestCase):
         def update(old):
             return lambda self, t, hands, *face: old(self, t, {name: moved(hand) for name, hand in hands.items()}, *(
                 None if part is None else np.float32((part - middle) * nearer + middle) for part in face))
-        for detector in (HeldHand, PullDetector, PunchDetector, PalmsDetector, TempleDetector):
+        for detector in (HeldHand, PullDetector, PunchDetector, PalmsDetector, TempleDetector, SignDetector):
             patch = mock.patch.object(detector, "update", update(detector.update))
             patch.start()
             self.addCleanup(patch.stop)
         result = unittest.TestResult()
-        for case in (Flips, Catches, Bursts, Pinches, Pulls, Punches, Palms, Temples):
+        for case in (Flips, Catches, Bursts, Pinches, Pulls, Punches, Palms, Temples, Signs):
             unittest.defaultTestLoader.loadTestsFromTestCase(case).run(result)
         self.assertGreater(result.testsRun, 25)
         self.assertEqual([(str(test), why.splitlines()[-1]) for test, why in result.failures + result.errors], [])
@@ -1204,6 +1252,45 @@ class Crumbles(unittest.TestCase):
             self.assertEqual(any((eye[..., 0] - eye[..., 2]).max() > 25 for eye in eyes), seeing)
 
 
+class Webs(unittest.TestCase):
+    def test_the_web_covers_you_before_you_go_and_then_falls_off(self):
+        room, frame, mask = scene()
+        body = np.where(mask[..., None] > 0, frame, 0)
+        for moved, fps in ((0, FPS), (-330, FPS), (330, 10)):  # in the middle and at both sides
+            shift = np.float32([[1, 0, moved], [0, 1, 0]])
+            person = cv2.warpAffine(mask, shift, (1280, 720), borderMode=cv2.BORDER_REPLICATE)
+            picture = np.where(person[..., None] > 0, cv2.warpAffine(body, shift, (1280, 720)), room)
+            effect, times, after = Web(room, person, 1, 0.2, seed=2, rest=0.2), [], []
+            flat = signing()["Right"][3]
+            effect.fingers = [flat + np.float32([800 + moved, 500]) - flat[0]]
+            while not effect.finished:
+                self.assertLess(effect.clock, 4)
+                start = time.perf_counter()
+                shown = effect.step(picture, person.copy() if effect.needs_person else None, 1 / fps)
+                times.append(1000 * (time.perf_counter() - start))
+                self.assertEqual((shown.shape, shown.dtype), (room.shape, np.uint8))
+                late = effect.clock - effect.shoots
+                if late < 0:
+                    self.assertIs(shown, picture)  # you can still move
+                elif effect.clock >= effect.seconds:
+                    np.testing.assert_array_equal(shown, room)
+                elif effect.FLIES <= late < effect.FLIES + 0.3:
+                    after.append(shown)
+            for shown in after:  # the web is grey, and you're as colourful as the room
+                self.assertLess(np.ptp(shown[person > 0.1].astype(int), axis=1).max(), 25, (moved, fps))
+            self.assertGreater(len(after), 1)
+            print(f"\n  web: {np.median(times):.1f} ms typical, {max(times):.1f} ms worst")
+
+    def test_it_also_works_without_hands_or_anybody_and_when_you_fill_the_picture(self):
+        room, frame, mask = scene()
+        for person in (mask, np.zeros_like(mask), np.ones_like(mask)):
+            for shoots, step in ((0.2, 1 / FPS), (0.2, 0.1), (1.5, 0.1)):
+                effect = Web(room, person, -1, shoots, seed=1)
+                while not effect.finished:
+                    picture = effect.step(frame, person.copy() if effect.needs_person else None, step)
+                np.testing.assert_array_equal(picture, room)
+
+
 class Webcams(unittest.TestCase):
     def test_other_shapes_are_cut_and_not_stretched(self):
         from app import fill
@@ -1756,6 +1843,19 @@ class Leaving(unittest.TestCase):
         self.run_for(5)
         self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
 
+    def test_spiderman_leaves_with_the_web_sign(self):
+        eyes, shown = self.app.eyes, [False]
+        eyes.hands.side_effect = lambda frame: signing() if shown[0] else {}
+        self.app.watcher.video_on = True
+        for name, state in (("thor", "live"), ("torch", "live"), ("spiderman", "leaving")):
+            self.app.pick(name)
+            for shown[0] in (False, True):
+                self.run_for(0.7)
+            self.assertEqual((self.app.state, self.presses), (state, []))
+        self.assertIsInstance(self.app.effect, Web)
+        self.run_for(5)
+        self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
+
     def test_the_torch_leaves_when_a_fist_bursts_open(self):
         eyes, closed = self.app.eyes, [None]
         eyes.hands.side_effect = lambda frame: {} if closed[0] is None else {
@@ -1863,6 +1963,24 @@ class Leaving(unittest.TestCase):
         thing = TheThing({})
         thing.sounds(Path("nowhere"))
         self.assertGreater(thing.breaks - thing.starts, Rocks.SPREAD + 0.2)  # long enough to see him
+
+    def test_the_web_is_shot_when_its_sound_gets_loud(self):
+        from characters import SpiderMan
+        part = lambda s, level: np.full((int(s * sound.RATE), 2), level, np.float32)
+        for parts, shoots in (((part(.5, .6),), 0.2), ((part(.1, .02), part(.5, .6)), 0.2),
+                              ((part(.6, .1), part(.5, .6)), 0.6), ((part(3, .1), part(.5, .6)), 1.5)):
+            hero = SpiderMan({})
+            with mock.patch.object(sound, "yours", lambda *_: np.concatenate(parts)):
+                samples = hero.sounds(Path("nowhere"))[1]
+            self.assertAlmostEqual(hero.shoots, shoots, delta=0.06)
+            self.assertAlmostEqual(hero.seconds, hero.shoots + Web.ENDS)
+            self.assertLessEqual(len(samples) / sound.RATE, hero.seconds + 1.01)
+            if shoots < 1:  # it can be heard at that moment and not before
+                level = sound.levels(samples)
+                self.assertAlmostEqual(np.argmax(level > 0.5 * level.max()) * sound.STEP, hero.shoots, delta=0.06)
+        hero = SpiderMan({})
+        hero.sounds(Path("nowhere"))
+        self.assertAlmostEqual(hero.shoots, 0.2, delta=0.06)
 
     def test_the_flames_follow_their_sound(self):
         from characters import HumanTorch

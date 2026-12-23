@@ -456,3 +456,50 @@ class PalmsDetector:
             self.reset()
             return names[1]
         return None
+
+
+def past_knuckles(points):
+    """How far each fingertip reaches past its knuckle, away from the wrist, in palm lengths. It's below 0 for a
+    finger that's folded onto the palm, even if the finger itself is almost straight."""
+    palm = points[9] - points[0]
+    return [(points[finger[-1]] - points[finger[0]]) @ palm / (palm @ palm) for finger in FINGERS]
+
+
+def web_sign(points):
+    """The middle two fingers are folded onto the palm, and the index and little finger aren't. The thumb can be
+    anywhere."""
+    index, middle, ring, little = past_knuckles(points)
+    folded = max(middle, ring)
+    return folded < -0.10 and min(index, little) - folded > 0.30  # measured: 0.39 or more, and up to 0.20 for others
+
+
+class SignDetector:
+    """One hand holds a sign for a moment. It must have been away first. `sign` tells whether a hand's points
+    show it."""
+
+    HOLD, AWAY, STILL = 0.40, 0.25, 0.8  # seconds, seconds, palm lengths
+
+    def __init__(self, sign):
+        self.sign = sign
+        self.reset()
+
+    def reset(self):
+        self.away = self.since = self.where = None
+        self.ready = False
+
+    def update(self, t, hands):
+        """Returns the name of the hand, or None."""
+        looks = {name: look_at(t, *hand) for name, hand in hands.items() if self.sign(hand[0])}
+        if not looks:
+            self.away = t if self.away is None else self.away  # a frame or two can be a mistake
+            if t - self.away >= self.AWAY:
+                self.since, self.ready = None, True
+            return None
+        self.away = None
+        name = min(looks, key=lambda name: apart(looks[name], self.where) if self.where else 0)
+        if self.since is None or apart(looks[name], self.where) > self.STILL:
+            self.since, self.where = t, looks[name]
+        if self.ready and t - self.since >= self.HOLD:
+            self.reset()
+            return name
+        return None
