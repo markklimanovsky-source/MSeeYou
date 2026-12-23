@@ -2,20 +2,22 @@
 
 To add one, write a class like these and put it in CHARACTERS. With `uses_face`, `look` is also told
 where your face is, and with `uses_frame` it gets the picture instead. With `hears`, the gesture has to be
-heard too. `sure` is for hands that are hard to recognise: how sure it has to be that something is one.
+heard too. `sure` is for hands that are hard to recognise: how sure it has to be that something is one. `film` is
+for those that use the one of how you came in, and `draw` can add something to the picture before you leave.
 """
 import random
+import time
 from pathlib import Path
 
 import cv2
 import numpy as np
 
 import sound
-from effect import (Bifrost, Dust, Flames, Glass, Illusion, OpticBlast, Phasing, Portal, Ricochet, Rocks, Shockwave,
-                    Shrink, Smash, Stretch, Web)
+from effect import (Bifrost, Dust, Flames, Glass, Glyph, Illusion, OpticBlast, Phasing, Portal, Rewind, Ricochet,
+                    Rocks, Shockwave, Shrink, Smash, Stretch, Web, smoothstep)
 from hands import (BurstDetector, CatchDetector, CrossDetector, FlipDetector, ForeheadDetector, PalmsDetector,
-                   PinchDetector, PullDetector, PunchDetector, SaluteDetector, SignDetector, SlamDetector,
-                   TempleDetector, palm_length, ring_sign, web_sign)
+                   PinchDetector, PullDetector, PunchDetector, RingDetector, SaluteDetector, SignDetector,
+                   SlamDetector, TempleDetector, TwistDetector, sling_ring, web_sign)
 from snap import SnapConfirmer, SnapDetector, measure
 
 SOUNDS = Path(__file__).resolve().parent / "sounds"
@@ -506,10 +508,15 @@ class CaptainAmerica:
 
 
 class DoctorStrange:
+    """He has two ways to leave. Hold up two fingers, draw a circle with the other hand, and a portal opens there. Or
+    twist a hand, and time turns back to before you came in. That needs a film of how you did, which the app gives to
+    him."""
+
     name = "Doctor Strange"
-    gesture = "Hold up two fingers, close together"
-    farewell = "The doctor is out"
+    gesture = "Hold up two fingers and draw a circle with the other hand, or twist a doorknob"
     uses_face = False
+    sure = 0.1  # fingers that draw are often blurred, or they point at the camera
+    film = None
 
     SNOW, SEEDS, SAND, LEAVES = (240, 238, 232), (205, 232, 236), (150, 188, 214), (45, 135, 225)
     # Where the ring can lead: which point of that picture is furthest away, and what the wind blows out of it
@@ -517,43 +524,124 @@ class DoctorStrange:
               "path": ((0.49, 0.50), SEEDS), "red": ((0.40, 0.33), SAND), "ridge": ((0.60, 0.30), SEEDS),
               "valley": ((0.40, 0.70), SEEDS), "sunrise": ((0.27, 0.53), SEEDS),
               "terraces": ((0.50, 0.60), SEEDS), "desert": ((0.50, 0.36), SAND)}
+    # When the clock ticks if there's no sound: ten times a second at first, then slower and slower
+    TICKS = np.append(0.02, 0.02 + np.cumsum(0.1 * 1.241 ** np.maximum(0, np.arange(12) - 2)))
+    SHOWS = 20, 45  # degrees that your hand has to turn until the glyph can be seen, and until it's bright
 
     def __init__(self, config):
-        self.pause, self.shuts, self.rest = 0.0, 2.2, 0.0
-        self.seconds = self.shuts + Portal.FALL
-        self.detector = SignDetector(ring_sign)
-        self.circle, self.place, self.next = None, None, []
+        self.pause, self.shuts, self.ticks = 0.0, 2.2, self.TICKS
+        self.rests = {"portal": 0.0, "time": 0.0}
+        self.spell, self.no_film = "portal", False  # the last one, and whether it couldn't be
+        self.ring, self.twist = RingDetector(), TwistDetector()
+        self.place, self.next = None, []
+        self.glyph = self.hand = self.seen = None
+        self.bright = 0.0
+
+    @property
+    def farewell(self):
+        return "The doctor is out" if self.spell == "portal" else "You were never here"
+
+    @property
+    def seconds(self):
+        return self.shuts + Portal.FALL if self.spell == "portal" else self.ticks[-1] + Rewind.FADES
+
+    @property
+    def rest(self):
+        return self.rests[self.spell]
 
     def reset(self):
-        self.detector.reset()
+        self.ring.reset()
+        self.twist.reset()
+        self.hand, self.bright = None, 0.0
+        self.glyph = self.glyph or Glyph()  # it takes too long to draw it in the middle of the gesture
 
     def look(self, when, hands, heard, listening, face):
-        name = self.detector.update(when, hands)
-        if name:  # the ring opens around the tips of those two fingers
-            flat = hands[name][3]
-            self.circle = *flat[[8, 12]].mean(axis=0), 1.4 * palm_length(flat)
+        """The one that's done first counts. A hand that shows two fingers can't turn back time."""
+        self.no_film = False
+        name = self.ring.update(when, hands)
+        if name:
+            self.spell, self.bright = "portal", 0.0
+            return name
+        name = self.twist.update(when, {name: hand for name, hand in hands.items() if sling_ring(hand[0]) != 2})
+        if name and self.film is None:
+            self.twist.reset()
+            self.hand, self.no_film = None, True
+            return None
+        turning = [hand for hand in self.twist.hands if hand.turned]
+        if name:
+            self.hand, self.spell = self.twist.hands[0], "time"
+        elif turning and self.film and (self.bright == 0 or self.hand not in turning):
+            self.hand = max(turning, key=lambda hand: abs(hand.turned))
         return name
 
+    def draw(self, frame, when):
+        """What others see before you leave: the glyph appears while you twist your hand."""
+        since = 0.0 if self.seen is None else min(0.1, when - self.seen)
+        self.seen, there = when, 0.0
+        if self.hand and when - self.hand.seen < 0.15:
+            low, high = self.SHOWS
+            there = float(smoothstep((abs(np.degrees(self.hand.turned)) - low) / (high - low)))
+        self.bright = float(np.clip(there, self.bright - since / 0.25, self.bright + since / 0.12))
+        if self.bright <= 0.01:
+            self.bright = 0.0
+            return frame
+        picture, height = frame.copy(), frame.shape[0]
+        self.glyph.draw(picture, self.hand.at, Rewind.around(self.hand, height), self.hand.angle, self._time(),
+                        self.bright, when)
+        return picture
+
+    @staticmethod
+    def _time():
+        """What a clock shows now, in hours."""
+        now = time.localtime()
+        return now.tm_hour % 12 + now.tm_min / 60
+
     def sounds(self, yours):
-        """The ring has closed when it's loudest. It can be heard from the side where it opens."""
+        """The ring has closed when the first one is loudest, and it can be heard from the side where you draw it. With
+        each tick of the other one, time goes back a bit, and your chair is empty at the last."""
         portal = sound.yours(yours, "strange")
         portal = sound.load(SOUNDS / "strange.wav") if portal is None else portal
         self.shuts = loudest(portal, 1.8, 3.0, self.shuts)
-        self.seconds = self.shuts + Portal.FALL
-        over = min(len(portal) / sound.RATE, self.seconds + 1.0)
-        self.rest = max(0.0, over - self.seconds)
+        over = self._over("portal", portal)
         portal = sound.cut(portal, over, 0.4) * min(0.8 / np.abs(portal).max(), 0.25 / sound.levels(portal).max())
-        return {1: portal, -1: portal[:, ::-1]}
+        clock = sound.yours(yours, "rewind")
+        clock = sound.load(SOUNDS / "rewind.wav") if clock is None else clock
+        ticks = sound.ticks(clock)
+        self.ticks = ticks if len(ticks) > 3 and 1.5 < ticks[-1] else self.TICKS
+        over = self._over("time", clock)
+        # Something as short as a tick seems much quieter than it is
+        clock = sound.cut(clock, over, 0.4) * min(0.8 / np.abs(clock).max(), 0.35 / sound.levels(clock).max())
+        return {1: portal, -1: portal[:, ::-1], "time": clock}
+
+    def _over(self, spell, samples):
+        """When this sound has to end, in seconds."""
+        self.spell, before = spell, self.spell
+        over = min(len(samples) / sound.RATE, self.seconds + 1.0)
+        self.rests[spell] = max(0.0, over - self.seconds)
+        self.spell = before
+        return over
+
+    def filmed(self, film):
+        """There's a new film, or None. If you try the effect now, you'll see it."""
+        self.film, self.spell = film, "portal"
+
+    def another(self):
+        """When you try the effect, you see one spell after the other."""
+        self.spell = "time" if self.spell == "portal" and self.film else "portal"
+        self.hand, self.bright = None, 0.0
 
     def effect(self, room, person, side, face):
-        """It leads somewhere else each time. Every place comes up once before one comes up again."""
+        if self.spell == "time":
+            return Rewind(room, person, side, self.film, self.ticks, self.glyph, self.hand, self._time(), self.bright,
+                          rest=self.rest)
+        # It leads somewhere else each time. Every place comes up once before one comes up again
         if not self.next:
             self.next = random.sample(list(self.PLACES), len(self.PLACES))
             if self.next[-1] == self.place:
                 self.next.reverse()
         self.place = self.next.pop()
         picture = cv2.imdecode(np.fromfile(PICTURES / f"{self.place}.jpg", np.uint8), cv2.IMREAD_COLOR)
-        circle, self.circle = self.circle, None
+        circle, self.ring.circle = self.ring.circle, None
         return Portal(room, person, side, picture, *self.PLACES[self.place], self.shuts, rest=self.rest, circle=circle)
 
 

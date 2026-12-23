@@ -101,6 +101,7 @@ class Window:
         self.save = self._button(page, "Save background", lambda: self.app.save_background(now()),
                                  PURPLE, BACK)
         self.enable = self._button(page, "Turn gestures back on", self.app.toggle_enabled, PURPLE, BACK)
+        self.film = self._button(page, "", lambda: self.app.film_entrance(now()))
         self.chosen = tk.Frame(page, bg=PANEL, cursor="hand2")
         self.chosen.pack(fill="x", padx=gap, pady=(gap, 0))
         self.change = self._button(self.chosen, "Change character", lambda: self.turn_to(self.picker))
@@ -321,12 +322,15 @@ class Window:
 
     def refresh(self, now):
         app, gap = self.app, self.px(12)
-        busy = app.state in ("leaving", "gone")
+        busy = app.state in ("leaving", "gone") or bool(app.filming)
         self._set(self.status, text=not busy and self._explained() or app.status(now))
         self._set(self.note, text=app.message if now < app.message_until else "")
         above = dict(before=self.chosen, fill="x", padx=gap, pady=(gap, 0))
-        self._place(self.save, app.enabled and not app.room.saved, **above)
+        self._place(self.save, app.enabled and not app.room.saved and not app.filming, **above)
         self._place(self.enable, not app.enabled, **above)
+        self._place(self.film, app.enabled and hasattr(app.character, "film") and not busy, **above)
+        self._set(self.film, text="Record yourself coming in" + (
+            " again" if getattr(app.character, "film", None) else ", to turn back time"))
         self._set(self.chosen_name, text=app.character.name)
         self._set(self.chosen_gesture, text=app.character.gesture)
         for name, card in self.card.items():
@@ -337,7 +341,7 @@ class Window:
                   bg=GREEN if on else RAISED, fg=BACK if on else TEXT)
         self._place(self.stop, busy, fill="x")
         self._place(self.everyday, not busy, fill="x")
-        self._set(self.stop, text="Stop and stay in the call (Space)" if app.for_real
+        self._set(self.stop, text="Stop and stay in the call (Space)" if app.for_real and not app.filming
                   else "Stop (Space)")
 
         self._set(self.background, text="Saved. Do it again if the camera or the light changes"

@@ -28,6 +28,7 @@ import pyvirtualcam
 from mediapipe.tasks import python as tasks
 from mediapipe.tasks.python import vision
 
+import entrance
 import sound
 import winbits
 from characters import CHARACTERS
@@ -245,6 +246,8 @@ class MSeeYou:
         self.characters = {name: kind(config) for name, kind in CHARACTERS.items()}
         self.all_sounds = {name: c.sounds(YOURS) if config["sound"] else {}
                            for name, c in self.characters.items()}
+        self.film_file = DATA / "entrance.zip"
+        self.load_film()
         self.choice_file = DATA / "character.txt"
         choice = self.choice_file.read_text().strip() if self.choice_file.exists() else ""
         self.choose(choice if choice in self.characters else next(iter(self.characters)))
@@ -268,6 +271,7 @@ class MSeeYou:
         self.automatic = winbits.starts_with_windows()
         self.in_start_menu = winbits.in_start_menu()
         self.capture_at, self.captured = None, []
+        self.filming = self.shown = None  # you coming in, and the last picture that others saw
         self.trace = None
         if args.trace:
             self.trace = csv.writer(open(args.trace, "w", newline=""))
@@ -312,7 +316,7 @@ class MSeeYou:
     def sleep(self, now):
         self.webcam.stop()
         self.mic.stop()
-        self.webcam = self.effect = self.capture_at = None
+        self.webcam = self.effect = self.capture_at = self.filming = None
         self.trying = False
         self.end_sounds()
         winbits.full_speed(False)
@@ -342,7 +346,7 @@ class MSeeYou:
             if not active:
                 return None
             self.wake(now)
-        elif not active and self.capture_at is None:
+        elif not active and self.capture_at is None and not self.filming:
             self.sleep(now)
             return None
 
@@ -364,19 +368,26 @@ class MSeeYou:
         return self.gone(now)
 
     def live(self, now, when, frame, fresh):
-        if not fresh:
-            return frame
-        if self.capture_at is not None:
-            self.capture_room(now, frame)
-            return frame
-        if self.trying and self.frame_number > 20:
-            self.begin(now, frame, test=True)
-            return frame
+        if fresh:
+            self.shown = frame
+            if self.capture_at is not None:
+                self.capture_room(now, frame)
+            elif self.filming:
+                self.film_you(now, frame)
+            elif self.trying and self.frame_number > 20:
+                self.begin(now, frame, test=True)
+            else:
+                self.watch(now, when, frame)
+        return self.shown
+
+    def watch(self, now, when, frame):
+        """Wait for the gesture."""
         hands = self.eyes.hands(frame) if self.enabled else None
         if self.frame_number % 5 == 0:
             self.learn_room(frame, hands)
+            self.check_film(frame, hands)
         if not self.enabled:
-            return frame
+            return
         heard = self.mic.heard
         if getattr(self.character, "uses_frame", False):
             more = frame
@@ -385,9 +396,12 @@ class MSeeYou:
         hand = self.character.look(when, hands, heard, self.must_hear, more)
         if self.trace:
             self.write_trace(when, hands, heard, "GO" if hand else "")
+        if hasattr(self.character, "draw"):
+            self.shown = self.character.draw(frame, when)
         if hand:
             self.begin(now, frame, hands, hand)
-        return frame
+        elif getattr(self.character, "no_film", False):
+            self.say("To turn back time, record yourself coming in first")
 
     def write_trace(self, when, hands, heard, event):
         for name, hand in (hands or {"-": None}).items():
@@ -428,6 +442,55 @@ class MSeeYou:
             self.say("Background saved. You can come back")
         self.capture_at, self.captured = None, []
 
+    def load_film(self):
+        """How you came in, for the characters that use it."""
+        for character in self.characters.values():
+            if hasattr(character, "film"):
+                character.filmed(entrance.load(self.film_file, WIDTH, HEIGHT))
+
+    def check_film(self, frame, hands):
+        """Once each time that the app runs: is the camera still where it was when you filmed yourself?"""
+        film = getattr(self.character, "film", None)
+        if film and not film.checked and self.frame_number > 20:
+            film.checked, before = True, Room(WIDTH, HEIGHT)
+            before.set([film.picture(0)])
+            if before.mismatch(frame, self.eyes.you(frame, hands)) > 5:
+                self.say("The camera or the room has changed. Record yourself coming in again", 15)
+
+    def film_you(self, now, frame):
+        """Film how you come in, until you sit still."""
+        if self.frame_number <= 20:  # these are badly lit
+            return
+        self.filming.look(now, frame, self.eyes.person(frame))
+        self.message, self.message_until = self.filming.text, now + 1
+        if self.filming.beeps:  # you can't see the window from there
+            winsound.MessageBeep(winsound.MB_ICONASTERISK)
+        if self.filming.state == "over":
+            self.end_filming(now)
+
+    def end_filming(self, now):
+        """Keep the film, if there is one."""
+        filming, self.filming = self.filming, None
+        self.practice_until = max(self.practice_before, now + 10)
+        if filming.problem:
+            self.say(filming.problem)
+            return
+        try:
+            for character in self.characters.values():
+                if getattr(character, "film", None):
+                    character.film.close()  # or its file couldn't be replaced
+            entrance.save(self.film_file, filming.pictures)
+            winsound.MessageBeep(winsound.MB_OK)
+            self.say("Got it. Now twist your hand like a doorknob, and time turns back to before you came in", 12)
+        except OSError as problem:
+            log.warning("The film: %s", problem)
+            self.say("Couldn't save the film. Try it again")
+        self.load_film()
+        if not self.room.saved:  # nobody was there at the beginning
+            self.room.set([filming.first])
+            self.room_checked = True
+            self.room.save(self.room_file)
+
     def begin(self, now, frame, hands=None, name=None, test=False):
         """Start to disappear. `hands` are those in the picture, if you know them, and `name` is the one that
         made the gesture."""
@@ -440,9 +503,11 @@ class MSeeYou:
         self.for_real = self.on_air and not self.args.no_disconnect
         self.presses = 0
         self.started = self.trying = False
+        if test and hasattr(self.character, "another"):
+            self.character.another()
         if self.sounds:
-            sound.play(self.sounds[side], self.config["sound_volume"],
-                       to_call=self.watcher.video_on or test)
+            sounds = self.sounds.get(getattr(self.character, "spell", None), self.sounds[side])
+            sound.play(sounds, self.config["sound_volume"], to_call=self.watcher.video_on or test)
         face = self.eyes.face(frame)
         self.effect = self.character.effect(self.room.render(frame, person), person, side, face)
         if hand is not None:
@@ -524,6 +589,8 @@ class MSeeYou:
     def pick(self, name):
         """Switch to another character and remember it."""
         if self.state in ("idle", "live") and name != self.choice:
+            if self.filming:
+                self.filming, self.practice_until = None, self.practice_before
             self.choose(name)
             self.choice_file.write_text(name)
             log.info("Character: %s", self.character.name)
@@ -546,8 +613,9 @@ class MSeeYou:
 
     def try_effect(self, now):
         """Play the effect without leaving the call."""
-        if self.state == "idle":
+        if not self.watcher.video_on:  # or the webcam could go off in the middle of it
             self.practice_until = max(self.practice_until, now + 20)
+        if self.state == "idle":
             self.say("Starting the webcam...", 3)
         self.trying = self.state in ("idle", "live")
 
@@ -556,9 +624,19 @@ class MSeeYou:
             self.practice_until = max(self.practice_until, now + 15)
             self.capture_at, self.captured = now + 6, []
 
+    def film_entrance(self, now):
+        """Film how you come in, so that time can turn back to before that."""
+        if self.state in ("idle", "live") and not self.filming:
+            self.practice_before, self.practice_until = self.practice_until, float("inf")  # or the webcam goes off
+            self.filming = entrance.Entrance(now)
+            self.say("Starting the webcam...", 3)
+
     def stop(self, now):
-        """Cancel the effect, and stay in the call if you were leaving."""
-        if self.state in ("leaving", "gone"):
+        """Cancel the effect, and stay in the call if you were leaving. Or finish filming yourself."""
+        if self.filming:
+            self.filming.stop(now)
+            self.end_filming(now)
+        elif self.state in ("leaving", "gone"):
             self.say("Stopped" if not self.for_real or self.presses else "Stopped. You're staying", 2)
             self.come_back(now)
 
@@ -611,7 +689,7 @@ class MSeeYou:
     def hide(self):
         """Keep running without a window, until Discord is closed."""
         self.with_discord = True
-        self.practice_until = 0  # or the webcam would stay on
+        self.practice_until, self.filming = 0, None  # or the webcam would stay on
         self.window.hide()
         log.info("Hidden")
 

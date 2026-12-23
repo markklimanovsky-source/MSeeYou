@@ -1,8 +1,9 @@
 """Recognising a hand that's held up open and still, and what it quickly does next: turn around, or
 close into a fist. A fist that bursts open. A thumb and index finger that pinch. Two fingers held beside
-an eye, or a fingertip that rests on the forehead. Fingers that make a sign. And with both hands: something
-invisible that's pulled apart, two open palms, a fist that's punched into a palm, two fists that are slammed
-down, or two crossed forearms.
+an eye, or a fingertip that rests on the forehead. Fingers that make a sign. A hand that twists like one at a
+doorknob. And with both hands: something invisible that's pulled apart, two open palms, a fist that's punched
+into a palm, two fists that are slammed down, two crossed forearms, or a circle that's drawn beside a hand with
+two fingers up.
 
 There's no click to back these up, so they're strict: a wave moves the hand and keeps the same side
 to the camera, and hands that move while you talk are rarely open, still and square to it first.
@@ -32,12 +33,13 @@ GAP = 0.40          # between the tips of thumb and index finger: apart, measure
 PINCHED = 0.20      # ...and pinched together, measured 0.06 to 0.14
 NEAR = 1.2          # a hand this close to where one just was is the same hand
 LOST = 0.30         # seconds a hand may go unseen, because it blurs as it turns
-WIDTH = 1280        # pixels, of the whole picture
+WIDTH, HEIGHT = 1280, 720  # pixels, of the whole picture
 THICK = np.array((0.138, 0.122, 0.110, 0.101))  # half a finger, from its knuckle to its tip
 OUT = np.linspace(-0.55, 1.5, 42, dtype=np.float32)  # how much further out than that its edge can be, in times that
 
 Look = namedtuple("Look", "t x y size side straight up index others gap")
-Middle = namedtuple("Middle", "at size straight fingers")  # of the palm: where, how long, and where the fingers point
+# Of the palm: where it is, how long, how straight its fingers are, how far they reach past the knuckles, and where to
+Middle = namedtuple("Middle", "at size straight reach fingers")
 BESIDE = np.stack(np.meshgrid(np.linspace(0.55, 1.35, 9), np.linspace(-0.45, 0.45, 9)), axis=-1).reshape(-1, 2)
 WITHIN = np.stack(np.meshgrid(np.linspace(-0.3, 0.3, 7), np.linspace(-0.3, 0.3, 7)), axis=-1).reshape(-1, 2)
 
@@ -420,11 +422,13 @@ def _pointing(flat):
 
 
 class HandAtHead:
-    """One hand that rests somewhere at the head: `_spot` says where. It must have been away first, and scratching or
-    tapping doesn't count."""
+    """One hand that rests somewhere at the head: `_spot` says which points of it do. It must have been away first, and
+    scratching, tapping or wiping doesn't count."""
     HOLD, AWAY = 0.55, 0.25  # seconds
     MOST, SINCE = 0.60, 0.10  # it's seen in this share of that time, and first within this many seconds
     REST, SWING, SOON = 0.11, 0.10, 0.10  # eye distances from where it rests, and within so many seconds
+    STILL, LAST = 0.06, 0.25  # eye distances within that time, during these last seconds: measured up to 0.066, and
+    # from 0.074 when you wipe your forehead. If it's more, it only counts a bit later
     NEAR, OLD = 2.0, 2.0  # eye distances from the nose, seconds
     BOTH = 0.12  # seconds with both hands at your head, after which they must be away again
 
@@ -432,7 +436,7 @@ class HandAtHead:
         self.reset()
 
     def reset(self):
-        self.lately = deque()  # (when, the hand's name, the pixels of its spot, how large an eye distance is)
+        self.lately = deque()  # (when, the hand's name, its pixels, which of them, how large an eye distance is)
         self.away = self.before = self.both = None
         self.face = None  # yours without a hand in front of it, when it counted
         self.ready = False
@@ -452,7 +456,8 @@ class HandAtHead:
         name = next(iter(there), None)
         both = name is not None and self._other(name, hands, faces[0])
         name = None if both else name
-        self.lately.append((t, name, there.get(name), eye_distance(faces[0]) if name else 0))
+        self.lately.append((t, name, hands[name][3], there[name], eye_distance(faces[0])) if name
+                           else (t, None, None, None, None))
         while len(self.lately) > 2 and t - self.lately[1][0] >= self.HOLD - 1e-6:
             self.lately.popleft()
         if both:  # you're holding your head, or you put on headphones. One hand may stay there a bit longer
@@ -479,24 +484,30 @@ class HandAtHead:
                    for other, hand in hands.items() if other != name)
 
     def _rests(self):
-        times, spots, sizes = (np.array(part) for part in zip(*((t, *rest) for t, name, *rest in self.lately if name)))
-        size = np.median(sizes)
+        times, flats, which, sizes = zip(*((t, *rest) for t, name, *rest in self.lately if name))
+        times, size = np.array(times), np.median(sizes)
+        spots = np.array([flat[one].mean(axis=0) for flat, one in zip(flats, which)])
         calm = np.linalg.norm(spots - np.median(spots, axis=0), axis=1) < self.REST * size
         if calm.sum() < self.MOST * len(self.lately) or times[0] > self.lately[0][0] + self.SINCE:
             return False
         moved = []  # within a tenth of a second, a finger that scratches has gone to the other side
-        for t, spot in zip(times, spots):
-            earlier = np.argmin(np.abs(times - (t - self.SOON)))
-            if abs(times[earlier] - (t - self.SOON)) < 0.45 * self.SOON:
-                moved.append(np.linalg.norm(spot - spots[earlier]))
-        return len(moved) > 1 and np.median(moved) < self.SWING * size
+        about = max(0.45 * self.SOON, 0.55 * np.median(np.diff([t for t, *_ in self.lately])))  # if they come slowly
+        for i in range(1, len(times)):
+            far = np.abs(times[:i] - (times[i] - self.SOON))
+            if far.min() < about:  # where the same finger was then
+                there = flats[far.argmin()][which[i]].mean(axis=0)
+                moved.append((times[i], np.linalg.norm(spots[i] - there)))
+        last = [far for t, far in moved if t > times[-1] - self.LAST]
+        return len(last) > 1 and np.median([far for _, far in moved]) < self.SWING * size \
+            and np.median(last) < self.STILL * size
 
 
 class ForeheadDetector(HandAtHead):
     """A fingertip on the middle of the forehead."""
 
     def _spot(self, hand, faces):
-        return next((tip for tip in pointing(hand[3]) if any(on_forehead(tip, face) for face in faces)), None)
+        flat = hand[3]
+        return next(([tip] for tip in _pointing(flat) if any(on_forehead(flat[tip], face) for face in faces)), None)
 
 
 def in_line(points):
@@ -538,10 +549,11 @@ def salutes(hand, face):
 
 class SaluteDetector(HandAtHead):
     """A flat hand at the eyebrow."""
-    HOLD, REST, SWING = 0.45, 0.30, 0.14  # in a dark room the camera doesn't see this hand as clearly as a finger
+    # In a dark room the camera doesn't see this hand as clearly as a finger
+    HOLD, REST, SWING, STILL = 0.45, 0.30, 0.14, 0.14
 
     def _spot(self, hand, faces):
-        return hand[3].mean(axis=0) if any(salutes(hand, face) for face in faces) else None
+        return list(range(21)) if any(salutes(hand, face) for face in faces) else None
 
 
 class PullDetector:
@@ -598,6 +610,7 @@ class PunchDetector:
     something that looks like a hand too."""
 
     FIST, OPEN, DIFFERENT = 0.90, 0.86, 0.07  # how straight the fingers are: measured 0.5 to 0.73, and from 0.87
+    CLAP = 0.87  # that plus how far they reach: up to 0.82 for a fist, and from 0.88 for an open hand from the front
     APART, TOGETHER = 2.0, 1.3  # between the middles of the hands: measured from 2.3, and up to 1.1
     HOLD, LATE = 0.10, 0.60  # seconds they're seen like that first, and after that until it counts, at most
     STAY, SOON = 0.10, 0.35  # seconds that they've been together when it counts
@@ -608,6 +621,7 @@ class PunchDetector:
     CHANGED = 9.0  # how much the place beside it changes, from 0 to 255: from 12, and without a punch up to 7
     ALIKE = 0.10  # how much more it looks like a hand than before: mostly from 0.2. Others are up to 0.1
     STEADY = 0.35  # how much of that change may still go on
+    COVERED = 0.8  # a hand this close to where the open one was is still that one, and not the fist
 
     def __init__(self):
         self.reset()
@@ -630,7 +644,8 @@ class PunchDetector:
     def _middle(self, t, hand):
         scale, fingers = self.SMALL[0] / WIDTH, hand[3][9] - hand[3][0]
         return Middle(hand[3][[0, 5, 9, 13, 17]].mean(axis=0) * scale, palm_length(hand[3]) * scale,
-                      look_at(t, *hand).straight, fingers / (np.linalg.norm(fingers) + 1e-6))
+                      look_at(t, *hand).straight, np.mean(past_knuckles(hand[0])),
+                      fingers / (np.linalg.norm(fingers) + 1e-6))
 
     @staticmethod
     def _way(one, other):
@@ -640,11 +655,11 @@ class PunchDetector:
         return float(np.linalg.norm(self._way(one, other)))
 
     def _punched(self, t):
-        start = self._start(t)
-        if start is None or len(self.past) - start < 3:
+        begun = self._start(t)
+        if begun is None or len(self.past) - begun[0] < 3:
             return False
+        start, fist, palm = begun
         past = list(self.past)[start:]
-        fist, palm = sorted(past[0][1], key=lambda hand: hand.straight)
         palms, ways = self._follow(past, fist, palm)
         if not any(hand is palms[-1] for hand in past[-1][1]) or not self._stays(palm, palms[-1], fist):
             return False
@@ -660,17 +675,23 @@ class PunchDetector:
         return self._far(palms[met], palms[-1]) < 0.5 and far - gap >= self.FAST * (past[met][0] - left)
 
     def _start(self, t):
-        """Which entry of the past shows a fist and an open hand apart for the last time. Or None."""
+        """Which entry of the past shows a fist and an open hand apart for the last time, and these two. Or None."""
         past = list(self.past)
         for i in range(len(past) - 1, -1, -1):
             when, hands, _ = past[i]
             if t - when > self.LATE:
                 return None
             if len(hands) == 2 and self._far(*hands) >= self.APART:
-                both = [(then, *sorted(hand.straight for hand in pair)) for then, pair, _ in past[:i + 1]
+                both = [(then, *sorted(pair, key=lambda hand: hand.straight)) for then, pair, _ in past[:i + 1]
                         if when - then < 0.45 and len(pair) == 2]
-                ready = [palm > self.OPEN and fist < min(self.FIST, palm - self.DIFFERENT) for _, fist, palm in both]
-                return i if when - both[0][0] >= self.HOLD and np.mean(ready) >= 0.5 else None
+                ready = [palm.straight > self.OPEN and fist.straight + fist.reach < self.CLAP
+                         and fist.straight < min(self.FIST, palm.straight - self.DIFFERENT) for _, fist, palm in both]
+                if when - both[0][0] < self.HOLD or np.mean(ready) < 0.5:
+                    return None
+                # A fist that blurs can look open, so the last clear moment tells which is which
+                _, fist, palm = [pair for pair, clear in zip(both, ready) if clear][-1]
+                return i, *min((hands, hands[::-1]),
+                               key=lambda two: self._far(two[0], fist) + self._far(two[1], palm))
         return None
 
     def _follow(self, past, fist, palm):
@@ -678,10 +699,16 @@ class PunchDetector:
         palms, ways = [], []
         for i, (_, hands, _) in enumerate(past):
             if len(hands) == 2:
-                other, palm = sorted(hands, key=lambda hand: hand.straight)
+                near, away = sorted(hands, key=lambda hand: self._far(hand, palm))
+                if self._far(near, palm) < 0.5 and self._far(away, palm) > 1.0:
+                    other, palm = away, near
+                else:
+                    other, palm = sorted(hands, key=lambda hand: hand.straight)
                 ways.append((i, self._way(palm, other)))
-            elif hands and hands[0].straight > self.OPEN and self._far(hands[0], palm) < self._far(hands[0], fist):
-                palm = hands[0]
+            elif hands:  # its fingers may look bent now, because the fist covers a part of them
+                far = self._far(hands[0], palm)
+                if far < self.COVERED or hands[0].straight > self.OPEN and far < self._far(hands[0], fist):
+                    palm = hands[0]
             palms.append(palm)
         return palms, ways
 
@@ -786,14 +813,13 @@ def web_sign(points, *_):
     return folded < -0.10 and min(index, little) - folded > 0.30  # measured: 0.39 or more, and up to 0.20 for others
 
 
-def ring_sign(points, x, y, flat):
-    """The index and middle finger are held up close together, like a hand that wears a sling ring, and the other two
-    are folded. How close they are is easiest to see in the picture."""
+def sling_ring(points):
+    """2 if the index and middle finger are out and the other two are folded, like a hand with a sling ring. 0 if the
+    hand is open. Else 1, for example when the fingers point at the camera, because then nobody can see them well."""
     index, middle, ring, little = past_knuckles(points)
-    one, other = (flat[finger[-1]] - flat[finger[0]] for finger in FINGERS[:2])
-    along = one + other
-    beside = one @ other > 0.978 * np.linalg.norm(one) * np.linalg.norm(other)  # 12 degrees: a peace sign has from 15
-    return min(index, middle) > 0.55 and (ring + little) / 2 < 0.10 and beside and -along[1] > abs(along[0])
+    if (index + middle) / 2 > 0.40 and (ring + little) / 2 < min(0.20, (index + middle) / 2 - 0.35):
+        return 2
+    return 0 if min(index, middle, ring, little) > 0.30 else 1
 
 
 class SignDetector:
@@ -825,6 +851,225 @@ class SignDetector:
             self.reset()
             return name
         return None
+
+
+class RingDetector:
+    """One hand holds up two fingers, as if it wears a sling ring, and two fingers of the other one draw a circle."""
+
+    ROUNDS = 1.0, 1.25  # how often they have to go round: when it's surely two fingers, and when that's hard to see
+    SMALLEST = 0.55, 0.72  # ...the radius, in palm lengths
+    UNEVEN = 0.20, 0.13  # ...and how much that may vary, in shares of it
+    LARGEST, FLAT = 5.0, 2.0  # palm lengths, and how many times as wide as high it may be
+    TIMES = np.geomspace(3.2, 0.5, 10)  # seconds that it may take
+    LOST, FAR = 0.28, 2.6  # seconds a hand may go unseen, and palm lengths that it may move meanwhile
+    LOOKS = 7  # it has to be seen this often
+    HOLDS, CALM = 0.6, 0.5  # how often the other hand shows two fingers, and how far it may move: in palm lengths, or
+    # compared to the circle
+
+    def __init__(self):
+        self.circle = None  # what was drawn: its middle, its radius, 1 if clockwise or else -1, the fingers' angle
+        self.reset()
+
+    def reset(self):
+        self.paths = []  # for each hand: when, fingertips, knuckles, which way it points, palm length, `sling_ring`
+
+    def update(self, t, hands):
+        """Returns the name of the hand that drew a circle. It's then in `circle`, in pixels."""
+        looks, seen = {}, {}
+        for name, (points, _, _, flat) in hands.items():
+            palm = palm_length(flat)
+            looks[name] = np.array([t, *flat[[8, 12]].mean(axis=0), *flat[[5, 9]].mean(axis=0),
+                                    *(flat[9] - flat[0]) / palm, palm, sling_ring(points)])
+        old = [path for path in self.paths if t - path[-1][0] < self.LOST]
+        # The two that are closest to each other belong together, and then the others: one of the hands holds still
+        for far, name, i in sorted((np.linalg.norm(look[1:3] - path[-1][1:3]) / look[7], name, i)
+                                   for name, look in looks.items() for i, path in enumerate(old)):
+            if far < self.FAR and name not in seen and not any(old[i] is path for path in seen.values()):
+                seen[name] = old[i]
+        for name, look in looks.items():
+            if name not in seen:
+                seen[name] = deque()
+                old.append(seen[name])
+            seen[name].append(look)
+            while t - seen[name][0][0] > self.TIMES[0]:
+                seen[name].popleft()
+        self.paths = old
+        for name, path in seen.items():
+            others = [np.array(other) for other in self.paths if other is not path]
+            if any(np.any(other[:, 8] == 2) for other in others):
+                circle = self._circle(np.array(path), others)
+                if circle is not None:
+                    self.reset()
+                    self.circle = circle
+                    return name
+        return None
+
+    def _circle(self, path, others):
+        """What this hand has drawn while one of the others held up two fingers, or None."""
+        times, palm, last = path[:, 0], np.median(path[:, 7]), None
+        way = np.append(0, np.cumsum(np.linalg.norm(np.diff(path[:, 1:3], axis=0), axis=1)))
+        for seconds in self.TIMES:
+            first = int(np.searchsorted(times, times[-1] - seconds))
+            part = path[first:]
+            if len(part) < self.LOOKS or way[-1] - way[first] < 5 * self.ROUNDS[0] * self.SMALLEST[0] * palm:
+                return None  # it can't have gone round
+            unsure = int(np.mean(part[:, 8] == 2) <= 0.5)
+            across, down = part[:, 5:7].mean(axis=0)
+            if first == last or np.mean(part[:, 8] == 0) > 0.35 or (unsure and abs(across) > 0.5 and down > -0.15):
+                continue  # a hand that lies on its side is rolling
+            last = first
+            for spots in part[:, 1:3], part[:, 3:5]:  # the knuckles are easier to see, but they can move less
+                circle = self._fit(spots, palm, unsure)
+                if circle is not None and any(self._holds(other, part, circle[2]) for other in others):
+                    x, y = np.add(circle[:2], (part[:, 1:3] - spots).mean(axis=0))
+                    return x, y, *circle[2:]
+        return None
+
+    def _holds(self, other, part, radius):
+        """Whether this other hand has held up two fingers while that part of a path was drawn."""
+        during = other[other[:, 0] >= part[0, 0] - 1e-6]
+        if len(during) < max(3, 0.5 * len(part)) or np.mean(during[:, 8] == 2) < self.HOLDS:
+            return False
+        away = np.linalg.norm(during[:, 1:3] - np.median(during[:, 1:3], axis=0), axis=1)
+        return np.percentile(away, 80) < self.CALM * max(np.median(during[:, 7]), radius)
+
+    def _fit(self, spots, palm, unsure):
+        """The circle that goes through these spots, or None. It may look like an oval, because you see it from the
+        side."""
+        middle = spots.mean(axis=0)
+        wide, ways = np.linalg.eigh(np.cov((spots - middle).T))
+        wide = np.sqrt(np.maximum(wide, 1e-6))
+        if wide[1] > self.FLAT * wide[0]:
+            return None
+        round_ = (spots - middle) @ ways / wide
+        near = np.column_stack([2 * round_, np.ones(len(round_))])
+        off = np.linalg.lstsq(near, (round_ ** 2).sum(axis=1), rcond=None)[0][:2]  # most looks can be on one side
+        round_, middle = round_ - off, middle + ways @ (off * wide)
+        far = np.linalg.norm(round_, axis=1)
+        radius = far.mean() * np.sqrt(wide.prod())
+        if (not self.SMALLEST[unsure] * palm < radius < self.LARGEST * palm
+                or far.std() > self.UNEVEN[unsure] * far.mean()):
+            return None
+        angles = np.arctan2(round_[:, 1], round_[:, 0]) * np.sign(np.linalg.det(ways))
+        turns = (np.diff(angles) + np.pi) % (2 * np.pi) - np.pi
+        turned, most = abs(turns.sum()), np.abs(turns).max()
+        if turned < self.ROUNDS[unsure] * 2 * np.pi or turned < 0.85 * np.abs(turns).sum() or most > 2.6:
+            return None
+        x, y = spots[-1] - middle
+        return *middle, radius, int(np.sign(turns.sum())), float(np.arctan2(y, x))
+
+
+def turned_by(before, now):
+    """How far a hand has turned in the picture, clockwise in radians, how much larger it is than before, and how much
+    of it doesn't fit after that, compared to its size. `now` can also be many looks at it."""
+    before, now = (np.asarray(flat) @ (1, 1j) for flat in (before, now))
+    before, now = before - before.mean(), now - now.mean(axis=-1, keepdims=True)
+    move = now @ before.conj() / (np.linalg.norm(before) ** 2 + 1e-6)
+    left = np.linalg.norm(now - move[..., None] * before, axis=-1) / (np.linalg.norm(now, axis=-1) + 1e-6)
+    return np.angle(move), np.abs(move), left
+
+
+class TurningHand:
+    """A hand that's held in the air: where its palm is, and how far it has turned without turning back. A hand that
+    turns a doorknob turns about its middle or its wrist. One that waves turns about its elbow, so it also moves."""
+
+    TAKES, BACK = 2.5, 15  # seconds for all of it, and degrees that it may turn back on the way
+    SLOW = 0.45  # seconds that a turn takes at least, or it's a wave. It may be quicker if the hand was still before:
+    HELD, CALM, REST = 0.25, 9, 0.25  # seconds in which it turned less than this, and moved less
+    ABOUT = 1.15  # how far from its middle the point is that it turns about: measured up to 1.0. An elbow is at 3.5
+    LARGER, OTHER = 1.4, 0.36  # how much it may grow or shrink, and change its shape: measured 1.3 and 0.24
+    OPEN = 0.15  # how far its last two fingers reach past the knuckles: measured from 0.47, and folded up to 0.04
+
+    def __init__(self, t, points, flat):
+        self.past, self.flat, self.angle = deque(), flat, 0.0  # since it's in the picture
+        self.counted = -1.0  # when it did the last time. The next turn has to begin after that
+        self.update(t, points, flat)
+
+    def away(self, flat):
+        """How far another look at a hand is from where this one was, in pixels."""
+        return np.linalg.norm(flat[list(PALM)].mean(axis=0) - self.at)
+
+    def follow(self, flat):
+        """Only where it is now, and how far it has turned. `flat` are its points in the picture."""
+        self.angle += turned_by(self.flat, flat)[0]
+        self.flat, self.at, self.size = flat, flat[list(PALM)].mean(axis=0), palm_length(flat)
+
+    def update(self, t, points, flat):
+        """`turned` is how far it has turned like that, in radians. Less than 0 is anticlockwise."""
+        self.follow(flat)
+        self.seen = t
+        angle, inside = np.degrees(self.angle), 0 < self.at[0] < WIDTH and 0 < self.at[1] < HEIGHT
+        self.past.append((t, angle, self.at, flat, self._still(t, angle, self.at),
+                          inside and np.mean(past_knuckles(points)[2:]) > self.OPEN))
+        while t - self.past[0][0] > self.TAKES + self.HELD:
+            self.past.popleft()
+        times, angles, places, flats, still, good = map(np.array, zip(*self.past))
+        self.turned, self.since = 0.0, t
+        for way in (1, -1):
+            for start in self._begins(way * angles, times, still):
+                far = way * (angles[-1] - angles[start])
+                moved = np.linalg.norm(self.at - places[start]) / self.size
+                if (far <= abs(np.degrees(self.turned))
+                        or moved > 0.15 + 2 * self.ABOUT * np.sin(np.radians(min(far, 180)) / 2)):
+                    continue
+                before = np.searchsorted(times, times[start] - self.HELD - 1e-3)
+                _, larger, other = turned_by(flats[start], flats[before:])  # it looks the same all the time
+                fits = good[before:] & (1 / self.LARGER < larger) & (larger < self.LARGER) & (other < self.OTHER)
+                while_still, fits = fits[:start - before], fits[start - before:]
+                if (fits[0] and fits[-1] and fits.mean() > 0.8
+                        and (still[start] and while_still.mean() > 0.8
+                             or t - times[start] > self.SLOW * min(1, far / TwistDetector.TURNS))):
+                    self.turned, self.since = way * np.radians(far), times[start]
+
+    def _still(self, *now):
+        """Whether it has been still until now."""
+        times, angles, places = zip(*(look[:3] for look in self.past if now[0] - look[0] < self.HELD + 1e-3), now)
+        return bool(now[0] - times[0] > 0.8 * self.HELD - 1e-3 and np.ptp(angles) < self.CALM
+                    and np.linalg.norm(np.ptp(np.array(places), axis=0)) < self.REST * self.size)
+
+    def _begins(self, angles, times, still):
+        """The pictures of the past that a turn in this direction can have begun with: where it was turned back
+        furthest, and when it was still for the last time."""
+        back = angles - np.minimum.accumulate(angles[::-1])[::-1]  # how far it turned back after each picture
+        first = max(np.nonzero(back > self.BACK)[0][-1:], default=-1) + 1
+        first = max(first, int(np.searchsorted(times, times[-1] - self.TAKES)))
+        yield first + int(np.nonzero(angles[first:] <= angles[first:].min() + 2)[0][-1])
+        yield from first + np.nonzero(still[first:])[0][-1:]
+
+
+class TwistDetector:
+    """A hand that's held up open and turns, as if it held a doorknob."""
+
+    TURNS = 50  # degrees
+    SEEN = 0.7  # of the pictures meanwhile, at least. Else a wave in the dark can lack its way back
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.hands, self.times = [], deque(maxlen=200)  # and when there were pictures
+
+    def update(self, t, hands):
+        """Returns the name of the hand, or None. Its own `TurningHand` comes first in `hands` then."""
+        self.times.append(t)
+        self.hands = [hand for hand in self.hands if t - hand.seen <= LOST]
+        free, done = list(self.hands), None
+        for name, (points, _, _, flat) in hands.items():
+            same = min(free, key=lambda hand: hand.away(flat), default=None)
+            if same is None or same.away(flat) > NEAR * same.size:
+                self.hands.append(TurningHand(t, points, flat))
+                continue
+            free.remove(same)
+            same.update(t, points, flat)
+            if np.degrees(abs(same.turned)) >= self.TURNS and same.since > same.counted and self._saw(same):
+                done, same.counted = name, t
+                self.hands.remove(same)
+                self.hands.insert(0, same)
+        return done
+
+    def _saw(self, hand):
+        """Whether the hand was seen most of the time while it turned."""
+        return sum(look[0] >= hand.since for look in hand.past) > self.SEEN * sum(t >= hand.since for t in self.times)
 
 
 class CrossDetector:

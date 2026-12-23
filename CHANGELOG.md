@@ -5,8 +5,15 @@ project had a repository.
 
 ## Unreleased
 
-- **Doctor Strange** opens his portal with two fingers now, held up close together like a hand with a sling ring. You
-  don't have to draw circles any more. The ring opens around those fingers.
+- **Doctor Strange** can turn back time. Film yourself once as you come in and sit down. From then on, twist your hand
+  as if there's a doorknob in it: a green glyph spins with your hand, a clock ticks slower and slower, and time runs
+  back until your chair is empty. He still has his portal too. Just make the gesture you want.
+- **Doctor Strange** opens his portal with both hands now, like in the films. Hold up two fingers with one hand, as if
+  you wear a sling ring, and draw a circle with two fingers of the other one. Circles with only one hand don't count
+  any more.
+- **Vision** doesn't react any more when you wipe your forehead, and he works with slow webcams.
+- **The Thing** recognises more punches, also when your fist is only a blur or covers your open hand. He doesn't react
+  to clapping any more.
 - **Captain America** recognises far more salutes. Until now your hand had to be in one line with your forearm, but
   most people bend it at the knuckles. Holding your head or putting on headphones doesn't count any more.
 - **Black Panther** makes fewer mistakes. It no longer reacts when you hug yourself or put on headphones.

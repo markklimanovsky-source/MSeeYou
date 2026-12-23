@@ -116,6 +116,20 @@ def levels(samples):
     return np.sqrt((whole.reshape(-1, min(size, len(whole))) ** 2).mean(axis=1))
 
 
+def ticks(samples):
+    """When something short can be heard, such as the ticks of a clock, in seconds."""
+    size, near = RATE // 200, 13
+    level = np.convolve(samples.mean(axis=1) ** 2, np.ones(2 * size) / (2 * size), "same")[::size]
+    level = np.pad(np.sqrt(np.maximum(0, level)), near)
+    found = []
+    for i in np.nonzero(level > 0.22 * level.max())[0]:
+        before, after = level[i - near:i], level[i + 1:i + 1 + near]
+        # It's the loudest there, and quieter both before and after it. A hum isn't
+        if level[i] >= max(before.max(), after.max()) and max(before.min(), after.min()) < 0.6 * level[i]:
+            found.append(i - near)
+    return np.array(found) * size / RATE
+
+
 def yours(folder, name):
     """Your own sound if `folder` has a snap.mp3, for example, or else None."""
     for path in sorted(folder.glob(f"{name}.*")):

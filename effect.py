@@ -3267,8 +3267,8 @@ class Ricochet(Vanishing):
 
 
 class Portal(Vanishing):
-    """A ring of orange sparks opens around your fingers, and it's a way to another place. It grows until it's behind
-    all of you. Then you're on the other side, you walk away, and it closes."""
+    """A ring of orange sparks opens where you drew it, and it's a way to another place. It grows until it's behind all
+    of you. Then you're on the other side, you walk away, and it closes."""
 
     DRAWN, OPENS, BEHIND = 0.28, 0.45, 1.10  # seconds until it's a whole ring, until it grows, and until you're in it
     CLOSES, FALL = 0.80, 0.75  # seconds that it takes to close, and in which the last sparks fall
@@ -3286,8 +3286,8 @@ class Portal(Vanishing):
     def __init__(self, room, person, side, place, far=(0.5, 0.45), air=(240, 238, 232), shuts=2.2, seed=None,
                  rest=0.0, circle=None):
         """`place` is a picture of where it goes, `far` is the point in it that's furthest away, in shares of its size,
-        and `air` is the colour of what's in the wind there. It has closed after `shuts` seconds. `circle` is where it
-        opens: its middle and radius in pixels."""
+        and `air` is the colour of what's in the wind there. It has closed after `shuts` seconds. `circle` is what you
+        drew: its middle and radius in pixels, 1 if it went clockwise or else -1, and at which angle your finger is."""
         super().__init__(room, person, side, shuts + self.FALL, seed)
         self.shuts, self.rest, self.person, self.burst = shuts, rest, person, False
         self.waves = self.rng.uniform(0, 2 * np.pi, (len(self.THREADS), 3))
@@ -3341,7 +3341,9 @@ class Portal(Vanishing):
         w, h = self.width, self.height
         solid, x0, x1, y0, _ = self._extent(person)
         middle = float(x0 + x1) / 2
-        x, y, radius = circle or (middle + self.side * 0.27 * w, 0.40 * h, 0.15 * h)
+        if circle is None:
+            circle = middle + self.side * 0.27 * w, 0.40 * h, 0.15 * h, self.side, -np.pi / 2
+        x, y, radius, self.turn, self.first = circle
         self.small = np.array([np.clip(x, 0.08 * w, 0.92 * w), np.clip(y, 0.1 * h, 0.9 * h),
                                np.clip(radius, 0.10 * h, 0.30 * h)])
         ys, xs = (axis * 8 for axis in np.nonzero(solid[::8, ::8]))
@@ -3474,9 +3476,9 @@ class Portal(Vanishing):
         now, (x, y, radius) = self.clock, self._ring(self.clock)
         if now < self.shuts:
             many, drawn = self.rng.poisson(self.SPARKS * dt), min(1.0, now / self.DRAWN)
-            ways = self.side * 2 * np.pi * drawn * self.rng.random(many) ** (1 if drawn == 1 else 0.4) - np.pi / 2
+            ways = self.first + self.turn * 2 * np.pi * drawn * self.rng.random(many) ** (1 if drawn == 1 else 0.4)
             fast = 120 + self.rng.gamma(2.0, 230, many)
-            out, along = fast * self.rng.normal(0.22, 0.30, many), self.side * fast
+            out, along = fast * self.rng.normal(0.22, 0.30, many), self.turn * fast
             moves = np.subtract((x, y), self._ring(now - 0.02)[:2]) / 0.02
             vx = out * np.cos(ways) - along * np.sin(ways) + 0.4 * moves[0]
             vy = out * np.sin(ways) + along * np.cos(ways) + 0.4 * moves[1]
@@ -3496,10 +3498,10 @@ class Portal(Vanishing):
         """The ring itself: burning threads that waver, with gaps that are never in the same place."""
         now, (x, y, radius) = self.clock, self._ring(self.clock)
         drawn = min(1.0, now / self.DRAWN)
-        ways = self.side * np.linspace(0, 2 * np.pi * drawn, 129) - np.pi / 2  # it starts at the top
+        ways = self.first + self.turn * np.linspace(0, 2 * np.pi * drawn, 129)
         for (colour, thick, far), (one, two, three) in zip(self.THREADS, self.waves):
-            wave = (np.sin(5 * ways + one - 11 * self.side * now) + 0.6 * np.sin(11 * ways + two + 17 * now)
-                    + 0.5 * np.sin(24 * ways + three - 31 * self.side * now))
+            wave = (np.sin(5 * ways + one - 11 * self.turn * now) + 0.6 * np.sin(11 * ways + two + 17 * now)
+                    + 0.5 * np.sin(24 * ways + three - 31 * self.turn * now))
             out = radius + far * min(1.0, radius / 80) * wave
             line = np.round(16 * np.stack([x + out * np.cos(ways), y + out * np.sin(ways)], axis=1)).astype(np.int32)
             pieces = [line[i:i + 5] for i in range(0, 128, 4)]
@@ -3544,3 +3546,253 @@ class Portal(Vanishing):
         light = self._part(light, cv2.convertScaleAbs(ring, alpha=-self.SHINES, beta=255 * self.SHINES))
         light = cv2.resize(light, size)
         return light if hidden is None else self._part(light, cv2.resize(hidden, size, interpolation=cv2.INTER_AREA))
+
+
+class Glyph:
+    """A round sign of green light with an open middle. It's made like the face of a clock: a star with twelve points,
+    two rows of letters that nobody can read, and two hands. It's drawn once, and then only turned."""
+
+    SIZE, WHOLE = 620, 1.30  # the radius that it's drawn with, in pixels, and how far its glow reaches, in times that
+    LEVELS = 0, 60, 130, 200, 255  # its light from faint to bright, and its colours then, in blue, green and red
+    COLOURS = (0, 38, 92, 165, 232), (0, 62, 158, 240, 255), (0, 6, 30, 120, 215)
+    CIRCLES = (1.0, 6, 235), (0.975, 2, 150), (0.955, 2, 110), (0.79, 2, 140), (0.765, 4, 205)  # radius, width, light
+    ROWS = (0.805, 0.862, 60), (0.880, 0.940, 72)  # of letters: from where to where, and how many
+    STAR = (0.752, 4, 225), (0.690, 2, 135)  # each line of it is a double one
+    MIDDLE = (0.376, 4, 210), (0.345, 2, 120)
+    HANDS = (1, 0.56, 0.026), (12, 0.735, 0.018)  # how often each goes round in twelve hours, how long, how wide
+    COVERS = 0.6  # how much darker it gets behind the light, or nobody would see it in front of a white wall
+
+    def __init__(self, seed=8):
+        rng = np.random.default_rng(seed)
+        self.half = int(self.WHOLE * self.SIZE)
+        parts = self._ring(rng), self._star()
+        worn = 0.42 + 0.73 * self._clouds(rng, 34)
+        self.parts = [[np.clip(part * worn, 0, 255).astype(np.uint8)] for part in parts]
+        for sizes in self.parts:  # small ones too, or it would flicker when it's far away
+            for _ in range(3):
+                sizes.append(cv2.resize(sizes[-1], None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA))
+        self.smoke = self._smoke(rng)
+        colours = np.stack([np.interp(np.arange(256), self.LEVELS, one) for one in self.COLOURS], axis=1)
+        self.colours = colours.astype(np.uint8)[:, None]
+        self.dims = (255 * (1 - self.COVERS * np.clip(np.arange(256) / 160, 0, 1))).astype(np.uint8)
+
+    # -- drawing it once
+
+    def _spot(self, way, far):
+        return self.half + far * self.SIZE * np.array([np.sin(way), -np.cos(way)])
+
+    @staticmethod
+    def _line(light, spots, thick, tone, closed=False):
+        cv2.polylines(light, [np.round(16 * np.array(spots)).astype(np.int32)], closed, tone, thick, cv2.LINE_AA, 4)
+
+    def _circles(self, light, circles):
+        for far, thick, tone in circles:
+            cv2.circle(light, (16 * self.half,) * 2, round(16 * far * self.SIZE), tone, thick, cv2.LINE_AA, 4)
+
+    def _clouds(self, rng, size):
+        few = rng.random((2 * self.half // size + 2,) * 2).astype(np.float32)
+        return cv2.normalize(cv2.resize(few, (2 * self.half,) * 2, interpolation=cv2.INTER_CUBIC), None, 0, 1,
+                             cv2.NORM_MINMAX)
+
+    def _ring(self, rng):
+        light = np.zeros((2 * self.half,) * 2, np.uint8)
+        self._circles(light, self.CIRCLES)
+        for row, (near, far, many) in enumerate(self.ROWS):
+            for i in range(many):
+                if rng.random() < 0.06:
+                    continue
+                # A stroke over some of nine points
+                way, wide = 2 * np.pi * (i + 0.5 * row) / many, 0.62 * np.pi / many
+                spots = [self._spot(way + across * wide, near + up * (far - near)) for up in (0, 0.5, 1)
+                         for across in (-1, 0, 1)]
+                at = [int(rng.integers(9))]
+                for _ in range(int(rng.integers(3, 6))):
+                    at.append(int(rng.choice([n for n in range(9) if n != at[-1] and abs(n // 3 - at[-1] // 3) < 2])))
+                self._line(light, [spots[n] for n in at], 3, int(rng.integers(120, 215)))
+        for hour in range(12):
+            way = np.pi * hour / 6
+            self._line(light, [self._spot(way, 0.79), self._spot(way, 0.955)], 4 if hour % 3 else 8, 190)
+        return light
+
+    def _star(self):
+        light = np.zeros((2 * self.half,) * 2, np.uint8)
+        for hour in range(12):
+            for far, thick, tone in self.STAR:
+                self._line(light, [self._spot(np.pi * (hour + n) / 6, far) for n in (0, 4)], thick, tone)
+            way = np.pi * (hour + 0.5) / 6
+            self._line(light, [self._spot(way + across, far) for across, far in (
+                (0, 0.655), (-0.045, 0.70), (0, 0.745), (0.045, 0.70))], 2, 150, True)
+        self._circles(light, self.MIDDLE)
+        return light
+
+    def _smoke(self, rng):
+        size = self.half // 2
+        noise = sum(share * cv2.resize(rng.random((few, few)).astype(np.float32), (size, size),
+                                       interpolation=cv2.INTER_CUBIC)
+                    for few, share in ((5, 0.5), (11, 0.3), (23, 0.2)))
+        far = np.hypot(*(np.mgrid[:size, :size] - (size - 1) / 2)) / (self.SIZE / 4)
+        there = np.exp(-((far - 0.80) / 0.26) ** 2) + 0.35 * np.exp(-(far / 0.45) ** 2)
+        there *= np.clip((noise - 0.42) / 0.30, 0, 1) * np.clip((self.WHOLE - far) / 0.2, 0, 1)
+        return np.clip(105 * there, 0, 255).astype(np.uint8)
+
+    # -- in each picture
+
+    def draw(self, picture, at, radius, turned, hours, bright, clock=0.0):
+        """Puts it into the picture. `turned` is in radians, clockwise, `hours` is the time that its hands show, and
+        `clock` moves the smoke."""
+        reach, (high, wide) = self.WHOLE * radius, picture.shape[:2]
+        left, top = (int(max(0, n - reach)) for n in at)
+        size = tuple(int(min(end, n + reach) - start) // 4 * 4 for n, end, start in zip(at, (wide, high), (left, top)))
+        if min(size) < 8 or bright <= 0.01:
+            return
+        middle = np.subtract(at, (left, top))
+
+        def put(texture, turn, scale, into, half):
+            c, s = scale * np.cos(turn), scale * np.sin(turn)
+            x, y = middle * into[0] / size[0]
+            move = np.float32([[c, -s, x - c * half + s * half], [s, c, y - s * half - c * half]])
+            return cv2.warpAffine(texture, move, into)
+        smaller = int(np.clip(np.log2(self.SIZE / radius), 0, 3))
+        scale, half = radius / self.SIZE * 2 ** smaller, (self.half + 0.5) / 2 ** smaller - 0.5
+        ring, star = (put(part[smaller], turn, scale, size, half)
+                      for part, turn in zip(self.parts, (turned, -0.7 * turned)))
+        light = cv2.add(ring, star, dst=ring)
+        for often, long, broad in self.HANDS:
+            way = turned + often * hours * np.pi / 6
+            ahead, aside = np.array([np.sin(way), -np.cos(way)]), np.array([np.cos(way), np.sin(way)])
+            shape = [0.36 * ahead, 0.44 * ahead + broad * aside, long * ahead, 0.44 * ahead - broad * aside]
+            shape = np.round(16 * (radius * np.array(shape) + middle)).astype(np.int32)
+            cv2.fillConvexPoly(light, shape, 255, cv2.LINE_AA, 4)
+        few = size[0] // 4, size[1] // 4
+        small = cv2.resize(light, few, interpolation=cv2.INTER_AREA)
+        glow = cv2.addWeighted(cv2.GaussianBlur(small, (0, 0), 1.3), 0.8,
+                               cv2.GaussianBlur(small, (0, 0), float(np.clip(0.011 * radius, 1.6, 9))), 1.1, 0)
+        one, two = (put(self.smoke, turn, larger * radius / self.SIZE, few, self.smoke.shape[0] / 2 - 0.5)
+                    for turn, larger in ((0.25 * clock, 1.0), (2 - 0.4 * clock, 1.1)))
+        glow = cv2.resize(cv2.add(glow, cv2.multiply(one, two, scale=1 / 60)), size)
+        light = cv2.addWeighted(light, bright, glow, bright, 0)
+        part = picture[top:top + size[1], left:left + size[0]]
+        cv2.multiply(part, cv2.cvtColor(cv2.LUT(light, self.dims), cv2.COLOR_GRAY2BGR), dst=part, scale=1 / 255)
+        cv2.add(part, cv2.applyColorMap(light, self.colours), dst=part)
+
+
+class Rewind(Vanishing):
+    """Time turns back to before you came in. A green glyph turns with your hand. Then it grows over the whole picture,
+    and in it you come in backwards, with each tick of a clock a bit slower, until your chair is empty."""
+
+    needs_person = False
+    GROWS, FADES = (0.30, 0.95), 0.50  # seconds when it starts to grow and when it's large, and how long it fades
+    LARGE, FULL, FAINT = 0.85, 1.0, 0.45  # its radius then, in picture heights, and its light before and after that
+    LEAP, FLASH = 0.35, 0.35  # how much of each step back comes right with the tick, and how much brighter it gets
+    TRAIL = 0.35  # how much of each picture can still be seen in the next one
+    BACK = 10 / 60  # hours that its hands go back with each tick
+    TINT = np.array((0.92, 1.0, 0.82))  # blue, green and red meanwhile
+
+    def __init__(self, room, person, side, film, ticks, glyph, hand=None, hours=10.2, bright=0.0, seed=None, rest=0.0):
+        """`film` is how you came in: `picture` tells what it shows after some seconds, and it's `long` seconds long.
+        Your chair is empty at the last of the `ticks`. `hand` is the `TurningHand` that the glyph is in front of, and
+        `bright` is how much of it can be seen already."""
+        first = film.picture(0)
+        self.gain = self._gain(room, first, person)
+        super().__init__(cv2.LUT(first, self.gain), person, side, ticks[-1] + self.FADES, seed)
+        self.film, self.ticks, self.glyph, self.hand = film, np.array(ticks), glyph, hand
+        self.hours, self.bright, self.rest, self.last = hours, bright, rest, None
+        if hand is None:
+            _, x0, x1, *_ = self._extent(person)
+            self.at, self.turned = np.array([(x0 + x1) / 2 + side * 0.27 * self.width, 0.42 * self.height]), 0.0
+            self.radius, self.way = 0.30 * self.height, -1
+        else:
+            self.way = 1 if hand.turned > 0 else -1
+            self.at, self.radius, self.turned = np.array(hand.at, float), self.around(hand, self.height), hand.angle
+
+    @staticmethod
+    def around(hand, height):
+        """How large the glyph is in front of a hand."""
+        return float(np.clip(2.0 * hand.size, 0.17 * height, 0.45 * height))
+
+    @staticmethod
+    def _gain(room, first, person):
+        """What brings the film's colours to today's light: 256 values for blue, green and red."""
+        now, then, you = (cv2.resize(one, (80, 45), interpolation=cv2.INTER_AREA).astype(np.float32)
+                          for one in (room, first, person))
+        clear = cv2.dilate(you, np.ones((5, 5))) < 0.1
+        ratio = ((now + 4) / (then + 4))[clear if clear.mean() > 0.1 else np.ones_like(clear)]
+        gain = np.clip(np.median(ratio, axis=0), 0.6, 1.7)
+        return np.clip(np.arange(256)[:, None] * gain, 0, 255).astype(np.uint8)[None]
+
+    @property
+    def finished(self):
+        return self.clock >= self.seconds + max(0.1, self.rest)
+
+    @property
+    def needs_hands(self):
+        return self.hand is not None and self.clock < self.GROWS[0] + 0.15
+
+    def behind(self, hands):
+        """The glyph follows your hand until it's a lot larger."""
+        flats = [hand[3] for hand in (hands or {}).values()]
+        near = min(flats, key=self.hand.away, default=None)
+        if near is not None and self.hand.away(near) < self.hand.size:
+            self.hand.follow(near)
+
+    def step(self, frame, person, dt):
+        self.clock += dt
+        now = self.clock
+        if now >= self.seconds:
+            return self.room.copy()
+        starts, large = self.GROWS
+        grown = float(smoothstep((now - starts) / (large - starts)))
+        over = float(smoothstep((now - self.ticks[-1]) / self.FADES))
+        self._move(now, dt)
+        at = self.at + (np.array([self.width / 2, self.height / 2]) - self.at) * grown
+        radius = self.radius * (self.LARGE * self.height / self.radius) ** grown
+        picture = self._look_back(frame, now, at, radius, grown)
+        spell = float(smoothstep((now - starts) / 0.5)) * (1 - over)
+        if spell > 0:
+            shades = np.arange(256)[:, None] * (1 - spell * (1 - self.TINT))
+            picture = cv2.LUT(picture, shades.astype(np.uint8)[None])
+        passed = self._passed(now)
+        flash = np.exp(-(now - self.ticks[int(passed)]) / 0.09) if now >= self.ticks[0] else 0
+        self.bright = min(1.0, self.bright + dt / 0.15)
+        light = self.bright * (self.FULL + (self.FAINT - self.FULL) * grown) * (1 + self.FLASH * flash) * (1 - over)
+        self.glyph.draw(picture, at, radius, self.turned + self.way * passed * np.pi / 6,
+                        self.hours - passed * self.BACK, light, now)
+        return picture
+
+    def _move(self, now, dt):
+        """The glyph's own place and turn, before it grows."""
+        if self.hand is None:
+            return
+        soon = 1 - np.exp(-dt / 0.05)  # it doesn't tremble with every picture
+        self.at += (self.hand.at - self.at) * soon
+        self.turned += (self.hand.angle - self.turned) * soon
+        if now < self.GROWS[0]:
+            self.radius += (self.around(self.hand, self.height) - self.radius) * soon
+
+    def _passed(self, now):
+        """How many ticks there have been since the first one. Between two of them it's quick at first, then slow."""
+        i = int(np.searchsorted(self.ticks, now, "right")) - 1
+        if i < 0:
+            return 0.0
+        if i >= len(self.ticks) - 1:
+            return float(len(self.ticks) - 1)
+        share = (now - self.ticks[i]) / (self.ticks[i + 1] - self.ticks[i])
+        return i + float((1 - self.LEAP) * share + self.LEAP * smoothstep(2.5 * share))
+
+    def _look_back(self, frame, now, at, radius, grown):
+        """The past, inside the glyph. Outside of it, it's still now."""
+        if now <= self.GROWS[0]:
+            return frame.copy()
+        begins, ends = self._passed(self.GROWS[0]), len(self.ticks) - 1
+        left = 1 - (self._passed(now) - begins) / (ends - begins)
+        past = cv2.LUT(self.film.picture(left * self.film.long), self.gain)
+        if self.last is not None and left > 0:
+            past = cv2.addWeighted(past, 1 - self.TRAIL, self.last, self.TRAIL, 0)
+        self.last = past
+        if grown == 1:
+            return past.copy()
+        inside = np.zeros((self.height // 4, self.width // 4), np.float32)
+        cv2.circle(inside, tuple(round(4 * n) for n in at), round(4 * radius * (1 + 0.6 * grown ** 3)), 1.0, -1,
+                   shift=4)
+        inside = cv2.resize(cv2.GaussianBlur(inside, (0, 0), max(1.0, 0.012 * radius)), (self.width, self.height))
+        return cv2.blendLinear(past, frame, inside, 1 - inside)

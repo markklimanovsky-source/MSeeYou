@@ -20,7 +20,8 @@ Make a character's gesture, disappear the way they would, and leave the call:
 | **Black Panther** | Cross your arms on your chest, with both fists up | Purple light rushes into your arms, faster and faster. Then a shock wave bursts out, carries you off, and leaves an empty room |
 | **Vision** | Hold a fingertip to the middle of your forehead | An Infinity Stone lights up there and shines from behind your finger. From it you turn see-through, and then you sink through the floor |
 | **Captain America** | Salute, with a flat hand at your eyebrow | A shield flies past behind you and bounces off the edges of the picture. Then it hits the camera, and when it flies off, nobody's there |
-| **Doctor Strange** | Hold up two fingers, close together, as if you wear his sling ring | A ring of orange sparks opens around them and grows until it's behind you. You leave through it, to one of ten real places, and it closes |
+| **Doctor Strange** | Hold up two fingers, as if you wear his sling ring, and draw a circle with two fingers of your other hand | A ring of orange sparks opens where you drew it and grows until it's behind you. You leave through it, to one of ten real places, and it closes |
+| **Doctor Strange**, his other spell | Hold up an open hand, then twist it, as if you turn a doorknob | A green glyph spins with your hand and grows over the whole picture. The Time Stone turns back time to before you came in, while a clock ticks slower and slower. [You film that once](#turn-back-time) |
 
 One character is active at a time. Choose it in MSeeYou's window.
 
@@ -70,6 +71,18 @@ Discord sometimes moves or renames settings, so the names may differ a little.
    MSeeYou like any other app.
 4. Join an empty voice channel, turn your video on and make the gesture. You should disappear and leave.
 
+### Turn back time
+
+Doctor Strange can take you back to before you came in, but MSeeYou has to see that once. Choose him, press **Record
+yourself coming in** and do what the window says:
+
+1. Step out of the picture and wait for the beep. If you can't hear it, count to three.
+2. Come in as you like, sit down and stay still. After a second or two it beeps again, and it's done.
+
+It looks best if you wear the same clothes as in the call. Do it again if the camera moves, or if you have moved
+something in your room. If it's only brighter or darker than before, MSeeYou adjusts the film. The film is up to 15
+seconds long, stays on this PC and has no sound.
+
 ### 4. Optional: let the others hear the sounds
 
 Skip this if you don't mind being the only one who hears the sounds.
@@ -113,6 +126,7 @@ that time. To have a call without them, pick your normal webcam in Discord.
 | Change character | Shows all characters. Your choice is remembered |
 | Practice | Uses the webcam without Discord, so you can play with it. If Discord video is on, the gesture still leaves the call |
 | Try the effect | Plays it without the gesture. Never leaves the call, but the call can see and hear it |
+| Record yourself coming in | Only for Doctor Strange: [films you for his other spell](#turn-back-time) |
 | Stop, or Space | Stops the effect and brings you back. If you were leaving, you stay in the call |
 | Hide, or Esc | MSeeYou keeps running without its window until Discord closes |
 | Quit, or the red X | Closes MSeeYou. With Start with Discord on, it opens again the next time you start Discord |
@@ -234,7 +248,7 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
 - Touch the middle of your forehead, above your eyebrows, with one or two fingertips. Bend your other fingers.
 - Your eyes should stay visible, so let your hand come from the side. Keep your finger still for a good half second.
 - To do it again, take your hand away first.
-- Scratching your forehead, resting your head on your hand or touching your temple doesn't count.
+- Scratching or wiping your forehead, resting your head on your hand or touching your temple doesn't count.
 
 **Captain America**
 
@@ -247,11 +261,19 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
 
 **Doctor Strange**
 
-- Hold up one hand with only your index and middle finger, close together, like a hand that wears his sling ring. Fold
-  the other two. Your thumb can be anywhere, and it doesn't matter which side of your hand faces the camera.
-- Hold still for almost half a second. To do it again, put your hand down first.
-- The ring opens around those two fingers, so hold them up beside your head, with your whole hand in the picture.
-- A peace sign doesn't count, because its fingers are apart.
+- Hold up one hand with only your index and middle finger, like a hand that wears his sling ring, and keep it still.
+  With the same two fingers of your other hand, draw a circle beside it until the sparks fly. That's after one round,
+  or a bit more.
+- Make the circle about as large as your face. Which hand does what, and which way round you draw, doesn't matter.
+- The ring opens right where you draw, so do it beside your head. Both hands have to be in the picture, and they
+  shouldn't cover each other.
+- Two fingers alone do nothing, and neither do circles with only one hand.
+- To [turn back time](#turn-back-time), hold up an open hand with your palm to the camera and your fingers a bit bent,
+  as if there's a doorknob in it. Then twist it by a quarter turn, in either direction, slowly or fast. If you're fast,
+  hold still for a moment first. Don't move it to the side while you do, and keep it in the picture.
+- The glyph appears while you twist. If you stop halfway, it goes away again and nothing happens.
+- His two spells don't get in each other's way. Just do the one you want.
+- **Try the effect** shows one spell after the other.
 
 **Thanos**
 
@@ -270,8 +292,8 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
   for Loki, `thor.mp3` for Thor, `cyclops.mp3` for Cyclops, `antman.mp3` for Ant-Man, `torch.mp3` for the Human
   Torch, `fantastic.mp3` for Mr. Fantastic, `invisible.mp3` for the Invisible Woman, `thing.mp3` for the
   Thing, `spiderman.mp3` for Spider-Man, `hulk.mp3` for the Hulk, `panther.mp3` for Black Panther, `vision.mp3` for
-  Vision, `captain.mp3` for Captain America or `strange.mp3` for Doctor Strange. WAV and M4A work too. The first 6
-  seconds are used. Then quit MSeeYou and open it again.
+  Vision, `captain.mp3` for Captain America, `strange.mp3` for Doctor Strange's ring or `rewind.mp3` for turning back
+  time. WAV and M4A work too. The first 6 seconds are used. Then quit MSeeYou and open it again.
 - Thor's and Cyclops' beams start when their sound gets loud, and end when it stops being loud.
 - Ant-Man starts to shrink when his sound gets loud, and is gone about half a second later.
 - The Human Torch burns for as long as his sound is loud, between 1.7 and 3 seconds.
@@ -287,6 +309,9 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
 - Captain America's shield hits the camera when his sound is loudest, between 0.8 and 2.5 seconds after the salute. It
   bounces off an edge after a third, a bit more than half, and almost three quarters of that time.
 - Doctor Strange's ring has closed when his sound is loudest, between 1.8 and 3 seconds after you've drawn it.
+- When he turns back time, the picture jumps back a bit further with every tick of the clock, and your chair is empty
+  at the last one. In your own sound, MSeeYou looks for short noises like that. If there are too few, the picture keeps
+  its own time.
 - Your voice breaks up and dies away in the call. Windows has one level per microphone, so this
   turns it down for every program for a few seconds, then puts it back. If MSeeYou is cut off in
   the middle, the level is put back the next time it starts.
@@ -298,8 +323,9 @@ MSeeYou and open it again.
 
 ## Privacy
 
-Everything runs on this PC, and no video or sound is recorded. The background picture and a small
-log are kept in `C:\Users\<you>\.mseeyou`.
+Everything runs on this PC. Nothing is recorded, except if you film yourself coming in for Doctor Strange. That film
+(`entrance.zip`, without sound), the background picture and a small log are kept in `C:\Users\<you>\.mseeyou`, and
+MSeeYou never sends them anywhere. You can delete the film whenever MSeeYou is closed.
 
 ## Files
 
@@ -309,6 +335,7 @@ log are kept in `C:\Users\<you>\.mseeyou`.
 - `characters.py`: the characters. Add new ones here
 - `snap.py`, `hands.py`: recognise a snap by sight and sound, and all other gestures
 - `effect.py`: the background, and the ways to disappear
+- `entrance.py`: films how you come in, for Doctor Strange
 - `sound.py`, `voice.py`: the sounds, and your voice breaking up
 - `sounds`: sounds from other people, with [credits](sounds/CREDITS.md). Part of Doctor Strange's was made with
   [elevenlabs.io](https://elevenlabs.io)
