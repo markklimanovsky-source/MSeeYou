@@ -9,11 +9,9 @@ import numpy as np
 
 import sound
 from effect import Bifrost, Dust, Flames, Glass, Illusion, OpticBlast, Rocks, Shrink, Stretch
-from hands import (BurstDetector, CatchDetector, CrossDetector, FlipDetector, PalmsDetector, PinchDetector,
-                   PullDetector, PunchDetector, SignDetector, TempleDetector, three_fingers, web_sign)
-from smoke import Puff
+from hands import (BurstDetector, CatchDetector, FlipDetector, PalmsDetector, PinchDetector, PullDetector,
+                   PunchDetector, TempleDetector)
 from snap import SnapConfirmer, SnapDetector, measure
-from suits import CrystalSuit, WovenSuit
 
 SOUNDS = Path(__file__).resolve().parent / "sounds"
 
@@ -322,112 +320,6 @@ class TheThing:
         return Rocks(room, person, side, self.starts, self.breaks, rest=self.rest, face=face)
 
 
-class Threadline:
-    name = "Threadline"
-    gesture = "Hold up your index and little finger, and fold the two between them"
-    farewell = "Don't lose the thread."
-    uses_face = False
-
-    def __init__(self, config):
-        self.pause, self.starts, self.shoots, self.rest = 0.0, 0.05, 1.6, 0.0
-        self.seconds = self.shoots + WovenSuit.ENDS
-        self.detector = SignDetector(web_sign)
-
-    def reset(self):
-        self.detector.reset()
-
-    def look(self, when, hands, heard, listening, face):
-        return self.detector.update(when, hands)
-
-    def sounds(self, yours):
-        """The suit comes first. The web is shot when it's loudest after that."""
-        whole = sound.yours(yours, "threadline")
-        whole = sound.load(SOUNDS / "threadline.wav") if whole is None else whole
-        level = sound.levels(whole)
-        later = level[round(1.2 / sound.STEP):]
-        if len(later) and later.max() > 0.15 * level.max():
-            self.shoots = min(1.2 + float(np.argmax(later)) * sound.STEP, 2.6)
-        self.seconds = self.shoots + WovenSuit.ENDS
-        over = min(len(whole) / sound.RATE, self.seconds + 1.0)
-        self.rest = max(0.0, over - self.seconds)
-        whole = sound.cut(whole, over, 0.5) * min(0.8 / np.abs(whole).max(), 0.25 / level.max())
-        return {1: whole, -1: whole}
-
-    def effect(self, room, person, side, face):
-        return WovenSuit(room, person, side, self.starts, self.shoots, rest=self.rest, face=face)
-
-
-class Emberstep:
-    name = "Emberstep"
-    gesture = "Hold up your thumb, index and middle finger"
-    farewell = "Gone before the smoke clears."
-    uses_face = False
-
-    LASTS = 1.5  # seconds until the smoke has cleared
-
-    def __init__(self, config):
-        self.pause, self.starts, self.rest = 0.0, 0.05, 0.0
-        self.seconds = self.starts + self.LASTS
-        self.detector = SignDetector(three_fingers)
-
-    def reset(self):
-        self.detector.reset()
-
-    def look(self, when, hands, heard, listening, face):
-        return self.detector.update(when, hands)
-
-    def sounds(self, yours):
-        """The smoke bursts out of you when it's loudest, if that's soon enough."""
-        bang = sound.yours(yours, "emberstep")
-        bang = sound.load(SOUNDS / "emberstep.wav") if bang is None else bang
-        level = sound.levels(bang)
-        self.starts = 0.05 + min(float(np.argmax(level[:round(0.5 / sound.STEP)])) * sound.STEP, 0.4)
-        self.seconds = self.starts + self.LASTS
-        over = min(len(bang) / sound.RATE, self.seconds + 1.0)
-        self.rest = max(0.0, over - self.seconds)
-        bang = sound.cut(bang, over, 0.5) * min(0.8 / np.abs(bang).max(), 0.25 / level.max())
-        return {1: bang, -1: bang}
-
-    def effect(self, room, person, side, face):
-        return Puff(room, person, side, self.starts, self.LASTS, rest=self.rest)
-
-
-class Quartzguard:
-    name = "Quartzguard"
-    gesture = "Cross your arms on your chest, with both fists up"
-    farewell = "Unbreakable. Also, gone."
-    uses_face = False
-
-    def __init__(self, config):
-        self.pause, self.starts, self.bursts, self.rest = 0.0, 0.05, 1.5, 0.0
-        self.seconds = self.bursts + CrystalSuit.ENDS
-        self.detector = CrossDetector()
-
-    def reset(self):
-        self.detector.reset()
-
-    def look(self, when, hands, heard, listening, face):
-        return self.detector.update(when, hands)
-
-    def sounds(self, yours):
-        """The crystal comes first. The ring bursts out of you when it's loudest after that."""
-        whole = sound.yours(yours, "quartzguard")
-        whole = sound.load(SOUNDS / "quartzguard.wav") if whole is None else whole
-        level = sound.levels(whole)
-        later = level[round(1.1 / sound.STEP):]
-        if len(later) and later.max() > 0.15 * level.max():
-            self.bursts = min(1.1 + float(np.argmax(later)) * sound.STEP, 2.5)
-        self.seconds = self.bursts + CrystalSuit.ENDS
-        over = min(len(whole) / sound.RATE, self.seconds + 1.0)
-        self.rest = max(0.0, over - self.seconds)
-        whole = sound.cut(whole, over, 0.5) * min(0.8 / np.abs(whole).max(), 0.25 / level.max())
-        return {1: whole, -1: whole}
-
-    def effect(self, room, person, side, face):
-        return CrystalSuit(room, person, side, self.starts, self.bursts, rest=self.rest, face=face)
-
-
 CHARACTERS = {"thanos": Thanos, "loki": Loki, "thor": Thor, "cyclops": Cyclops, "antman": AntMan,
               "torch": HumanTorch, "fantastic": MrFantastic, "invisible": InvisibleWoman,
-              "thing": TheThing, "threadline": Threadline, "emberstep": Emberstep,
-              "quartzguard": Quartzguard}
+              "thing": TheThing}
