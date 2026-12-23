@@ -18,9 +18,7 @@ class Film:
         self.file, self.recent, self.asked = zipfile.ZipFile(path), {}, 0.0
         self.names = sorted(self.file.namelist())
         self.times = np.array([int(name.removesuffix(".jpg")) for name in self.names]) / 1000
-        self.long = float(self.times[-1])
-        # Nobody's there until then. The film begins half a second before somebody has been seen in two pictures
-        self.empty = float(min(0.3, self.times[max(0, np.count_nonzero(self.times < Entrance.BEFORE + 0.04) - 4)]))
+        self.begins, self.long = float(self.times[1]), float(self.times[-1])  # before that, it's only the empty room
         self.checked = False  # whether the camera is still where it was
 
     def picture(self, at):
@@ -78,7 +76,8 @@ class Entrance:
 
     EMPTY, SEEN = 1.0, 0.02  # seconds that nobody may be seen first, and how much of the picture isn't somebody yet
     PATIENCE = 40  # seconds, until you've left, and then until you come back
-    BEFORE, AFTER = 0.5, 0.3  # seconds that it keeps from before you came in, and from when you sat still
+    CALM, LEAD = 0.02, 4.0  # how much of the picture always counts as calm, and how long you take to be seen at most
+    AFTER = 0.3  # seconds that it keeps from when you sat still
     SITS, LONGEST, SHORTEST = 1.3, 15.0, 1.0  # seconds that you sit still at the end, and of all of it
     BACK = 0.4  # seconds between two pictures that are compared, to see what moves
     QUALITY = 90
@@ -86,8 +85,8 @@ class Entrance:
     def __init__(self, now):
         self.state, self.since, self.clear = "leave", now, None  # then "come", "film" and "over"
         self.problem, self.pictures = "", []  # times and JPEGs
-        self.lately, self.waiting, self.empty = deque(), deque(), deque(maxlen=9)
-        self.still, self.here, self.odd, self.nobody, self.beeps = None, False, 0, None, False
+        self.lately, self.moved, self.waiting, self.empty = deque(), deque(), deque(), deque(maxlen=9)
+        self.still, self.here, self.seen, self.nobody, self.beeps = None, False, 0, 0.0, False
 
     @property
     def text(self):
@@ -102,39 +101,46 @@ class Entrance:
         self.lately.append((now, small))
         while now - self.lately[0][0] > self.BACK and len(self.lately) > 2:
             self.lately.popleft()
+        before = self.lately[0][1] + 4
+        light = np.median((small + 4) / before)  # that isn't a movement
+        self.moved.append((now, np.mean(np.abs(small + 4 - light * before) > 10)))
+        while now - self.moved[0][0] > 3:
+            self.moved.popleft()
         self.beeps = False
         if self.state == "leave":
-            self._leave(now, frame, small, there)
+            self._leave(now, frame, there)
         elif self.state == "come":
-            self._come(now, frame, small, there)
+            self._come(now, frame, there)
         elif self.state == "film":  # measured: up to 0.02 changes when you sit calmly, and from 0.06 when you don't
             moves = np.mean(np.abs(small - self.lately[0][1]) > 6) > max(0.01, 0.07 * there)
             self._film(now, frame, there, moves)
 
-    def _leave(self, now, frame, small, there):
+    def _leave(self, now, frame, there):
         if there > self.SEEN:
-            self.clear = None
+            self.clear, self.nobody = None, 0.0
             self.empty.clear()
+            self.moved.clear()
             if now - self.since > self.PATIENCE:
                 self._end("I could still see someone. Step out of the picture, then try it again")
             return
-        self.clear = self.clear or now
+        self.clear, self.nobody = self.clear or now, max(self.nobody, there)  # a coat on a chair looks like somebody
         self.empty.append(frame)
         if now - self.clear >= self.EMPTY:
             self.first = np.median(np.stack(self.empty), axis=0).astype(np.uint8)
             self.empty.clear()
-            self.nobody, self.state, self.since, self.beeps = small, "come", now, True
+            self.state, self.since, self.beeps = "come", now, True
 
-    def _come(self, now, frame, small, there):
+    def _come(self, now, frame, there):
+        """The film begins at the last calm moment before you're seen. Until then, you may wait beside the picture, and
+        the webcam may get used to the light without you."""
         self.waiting.append((now, self._jpeg(frame)))
-        while now - self.waiting[0][0] > 2 * self.BEFORE:
+        moved = [share for _, share in self.moved]
+        calm = moved[-1] < max(self.CALM, 1.5 * np.percentile(moved, 25))  # your chair may still turn meanwhile
+        while self.waiting[0][0] < (self.lately[0][0] if calm else now - self.LEAD):
             self.waiting.popleft()
-        # A hand or a shoulder at the edge isn't recognised as a person yet, but it changes the picture
-        new = there > self.SEEN or np.mean(np.abs(small - self.nobody) > 12) > 0.01
-        self.odd = self.odd + 1 if new else 0
-        if self.odd == 2:
-            self.pictures = [(at, jpeg) for at, jpeg in self.waiting if now - at <= self.BEFORE]
-            self.state, self.since, self.still = "film", now, now
+        self.seen = self.seen + 1 if there > self.nobody + 0.005 else 0
+        if self.seen == 2:
+            self.pictures, self.state, self.since, self.still = [*self.waiting], "film", now, now
         elif now - self.since > self.PATIENCE:
             self._end("Nobody came in. Try it again")
 
@@ -143,7 +149,7 @@ class Entrance:
         self.here = there > 2 * self.SEEN
         if moves or not self.here:
             self.still = now
-        if now - self.still >= self.SITS or now - self.since >= self.LONGEST:
+        if now - self.still >= self.SITS or now - self.pictures[0][0] >= self.LONGEST:
             self.stop(now)
 
     def stop(self, now):

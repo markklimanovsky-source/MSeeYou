@@ -2700,8 +2700,8 @@ class Rewinds(unittest.TestCase):
     TICKS = [0.02, 0.12, 0.22, 0.32, 0.44, 0.60, 0.80, 1.05, 1.35, 1.75, 2.25, 2.80]
 
     class Past:
-        """A film that gets brighter all the time, so that each picture tells when it was."""
-        long, empty = 5.0, 0.3
+        """A film that gets brighter all the time."""
+        begins, long = 0.3, 5.0
 
         def __init__(self, room, light=1.0):
             self.room, self.light, self.asked = room, light, []
@@ -2756,7 +2756,7 @@ class Rewinds(unittest.TestCase):
             when, where = np.array(when).T
             self.assertAlmostEqual(when[0], Rewind.GROWS[0], delta=0.05)
             self.assertGreater(where[0], 4.4)  # it begins at the end...
-            self.assertEqual(where[when >= 2.8].max(), self.Past.empty)  # ...until the last tick
+            self.assertEqual(where[when >= 2.8].max(), self.Past.begins)  # ...until the last tick
             speed = -np.diff(where[when < 2.8]) * FPS
             self.assertLess(np.diff(speed).max(), 0)  # ...slower and slower...
             self.assertGreater(speed.min(), 0.1)  # ...without a stop
@@ -2820,6 +2820,11 @@ class Rewinds(unittest.TestCase):
             now = (0.6 * room).astype(np.uint8)
             effect = Rewind(now, mask, 1, self.Past(then), self.TICKS, self.glyph)
             self.assertLess(np.abs(effect.room.astype(int) - now).mean(), 3, light)
+            # A webcam gets used to the light as you come in, so the film is brighter at its end than at the beginning
+            with mock.patch.object(self.glyph, "draw"):
+                at, _ = self.run_through(effect, room)
+            for when in (1.2, 2.7, 2.85):
+                self.assertLess(np.abs(at(when) - now * Rewind.TINT).mean(), 5, (light, when))
         dark = Rewind(room, mask, 1, self.Past(room // 12), self.TICKS, self.glyph)
         self.assertLess(dark.room.mean(), 0.2 * room.mean())  # noise isn't made visible
 
@@ -2839,11 +2844,12 @@ class Entrances(unittest.TestCase):
         frame = cv2.blendLinear(you, self.room, mask, 1 - mask) + self.noise[number % 8]
         return np.clip(frame, 0, 255).astype(np.uint8), mask
 
-    def filmed(self, there, fps=15, stop=None):
+    def filmed(self, there, fps=15, stop=None, room=lambda frame, now: frame, sees=lambda there: there):
         entrance, texts, beeps = Entrance(0.0), [], []
         for i in range(100 * fps):
             now = i / fps
-            entrance.look(now, *self.seen(there(now), i))
+            frame, mask = self.seen(there(now), i)
+            entrance.look(now, np.uint8(np.minimum(room(frame, now), 255)), sees(mask))
             if entrance.beeps:
                 beeps.append(now)
             if stop is not None and now >= stop:
@@ -2871,23 +2877,38 @@ class Entrances(unittest.TestCase):
             films = [cv2.imdecode(np.frombuffer(one, np.uint8), cv2.IMREAD_COLOR).astype(int) for one in films]
             self.assertEqual(times[0], 0)
             self.assertTrue((np.diff(times) > 0).all())
-            self.assertAlmostEqual(times[-1], Entrance.BEFORE + 1.8 + Entrance.AFTER, delta=0.5)
-            for empty in films[0], films[1], films[int(0.25 * fps)]:
+            self.assertAlmostEqual(times[-1], 1.8, delta=0.4)  # you can be seen from 6.6 s on
+            for empty in films[:3]:
                 self.assertLess(np.abs(empty - self.room).mean(), 5)
             self.assertLess(np.abs(films[-1] - self.you).mean(), 5)
 
-    def test_it_knows_until_when_nobody_was_there(self):
-        import entrance
-        with tempfile.TemporaryDirectory() as folder:
-            for fps, empty in ((5, 0), (8, 0.16), (10, 0.23), (15, 0.3), (30, 0.3)):
-                entrance.save(Path(folder) / "entrance.zip", self.filmed(self.came_in, fps)[0].pictures)
-                film = entrance.load(Path(folder) / "entrance.zip", 640, 360)
-                self.assertAlmostEqual(film.empty, empty, delta=0.05)
-                self.assertLessEqual(film.empty, 0.3)
-                for at in 0, film.empty / 2, film.empty:
-                    side = film.picture(at)[:, -40:].astype(int) - self.room[:, -40:]
-                    self.assertLess(np.abs(side).mean(), 5, (fps, at))
-                film.close()
+    def test_it_begins_when_you_really_come_in(self):
+        waits = lambda t: 1 - ease(t, 1.5, 1.0) + 0.3 * ease(t, 3.6, 0.2) + 0.7 * ease(t, 12.0, 2.0)
+        arm = lambda mask: mask * (np.mean(mask > 0.5) > 0.03)  # nobody's recognised if there's only a bit of them
+        coat = np.float32(np.hypot(*np.mgrid[-100:260, -300:340]) < 25)  # it's taken for somebody all the time
+
+        def light(frame, now):  # the webcam gets used to it, first quickly, then slowly
+            return frame * (1 - 0.2 * ease(now, 3.8, 0.1) - 0.1 * ease(now, 4.2, 0.5))
+
+        def chair(frame, now):  # it goes on turning after you've left
+            return cv2.ellipse(frame.copy(), (320, 240), (110, 110), 130 * now, 0, 120, (40, 40, 40), -1)
+        for fps in 30, 10, 5:
+            for there, comes, room, sees in (
+                    (self.came_in, 6.6, light, arm), (self.came_in, 6.6, chair, arm), (waits, 12.4, light, arm),
+                    (waits, 12.4, chair, arm), (self.came_in, 6.6, light, lambda mask: np.maximum(mask, coat))):
+                begun = []
+                look = Entrance._film
+                with mock.patch.object(Entrance, "_film", lambda *args: (begun.append(args[1]), look(*args))):
+                    entrance, _, beeps, _ = self.filmed(there, fps, room=room, sees=sees)
+                self.assertEqual((entrance.problem, len(beeps)), ("", 1))
+                self.assertTrue(comes < begun[0] < comes + 1, begun[0])
+                if room is not chair:  # it never stops here
+                    self.assertAlmostEqual(entrance.pictures[-1][0], 1.8, delta=0.7)
+                first, second = (cv2.imdecode(np.frombuffer(entrance.pictures[i][1], np.uint8), cv2.IMREAD_COLOR)
+                                 for i in (0, 1))
+                self.assertLess(np.abs(first.astype(int) - self.room)[:, 440:].mean(), 5)
+                same = np.abs(second.astype(int) - room(self.room, comes))
+                self.assertLess(same[:, 440:600].mean(), 6)  # you aren't in it yet, except for the edge
 
     def test_what_can_go_wrong(self):
         for there, words in ((lambda t: 1, "still see someone"), (lambda t: 1 - ease(t, 1, 1), "Nobody came"),

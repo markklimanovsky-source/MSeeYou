@@ -3682,8 +3682,9 @@ class Rewind(Vanishing):
         Your chair is empty at the last of the `ticks`. `hand` is the `TurningHand` that the glyph is in front of, and
         `bright` is how much of it can be seen already."""
         first = film.picture(0)
-        self.gain = self._gain(room, first, person)
-        super().__init__(cv2.LUT(first, self.gain), person, side, ticks[-1] + self.FADES, seed)
+        super().__init__(self._lit(first, self._gain(room, first, person)), person, side, ticks[-1] + self.FADES, seed)
+        # The webcam got used to the light again as you came in
+        self.gains = [self._gain(room, film.picture(at), person) for at in (film.begins, film.long)]
         self.film, self.ticks, self.glyph, self.hand = film, np.array(ticks), glyph, hand
         self.hours, self.bright, self.rest, self.last = hours, bright, rest, None
         if hand is None:
@@ -3700,14 +3701,17 @@ class Rewind(Vanishing):
         return float(np.clip(2.0 * hand.size, 0.17 * height, 0.45 * height))
 
     @staticmethod
-    def _gain(room, first, person):
-        """What brings the film's colours to today's light: 256 values for blue, green and red."""
+    def _gain(room, past, person):
+        """How much brighter blue, green and red have to be in a picture of the film, for today's light."""
         now, then, you = (cv2.resize(one, (80, 45), interpolation=cv2.INTER_AREA).astype(np.float32)
-                          for one in (room, first, person))
+                          for one in (room, past, person))
         clear = cv2.dilate(you, np.ones((5, 5))) < 0.1
         ratio = ((now + 4) / (then + 4))[clear if clear.mean() > 0.1 else np.ones_like(clear)]
-        gain = np.clip(np.median(ratio, axis=0), 0.6, 1.7)
-        return np.clip(np.arange(256)[:, None] * gain, 0, 255).astype(np.uint8)[None]
+        return np.clip(np.median(ratio, axis=0), 0.4, 1.7)
+
+    @staticmethod
+    def _lit(picture, gain):
+        return cv2.LUT(picture, np.clip(np.arange(256)[:, None] * gain, 0, 255).astype(np.uint8)[None])
 
     @property
     def finished(self):
@@ -3771,9 +3775,10 @@ class Rewind(Vanishing):
         """The past, inside the glyph. Outside of it, it's still now."""
         if now <= self.GROWS[0]:
             return frame.copy()
-        begins, empty = self._passed(self.GROWS[0]), self.film.empty
+        begins, film = self._passed(self.GROWS[0]), self.film
         left = max(0.0, 1 - (self._passed(now) - begins) / (1 - begins))
-        past = cv2.LUT(self.film.picture(empty + left * (self.film.long - empty)), self.gain)
+        past = self._lit(film.picture(film.begins + left * (film.long - film.begins)),
+                         self.gains[0] + left * (self.gains[1] - self.gains[0]))
         if self.last is not None and left > 0:
             past = cv2.addWeighted(past, 1 - self.TRAIL, self.last, self.TRAIL, 0)
         self.last = past
