@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 
-from hands import palm_length
+from hands import in_front, palm_length
 
 CELL = 3  # each 3x3 patch of you becomes one speck
 
@@ -127,6 +127,7 @@ class Vanishing:
 
     needs_person = True  # in each step, where you are in the picture
     needs_face = False  # ...and where your face is, with `aim`
+    needs_hands = False  # ...and your hands, with `behind`
     behind = still = None  # the picture without you, and you, once you're cut out
     hands = ()  # the pixels where your hands were, first the one that made the gesture
     fingers = ()  # the 21 points of each of them, where they're known
@@ -1316,8 +1317,9 @@ class Glass(SeeThrough):
 
 
 class Phasing(SeeThrough):
-    """You touch your forehead, and a yellow stone lights up there and shines. From there on you turn see-through.
-    Then nothing holds you anymore, and you sink straight down out of the picture. You can still move meanwhile."""
+    """You touch your forehead, and a yellow stone lights up there and shines, behind your finger. From there on you
+    turn see-through. Then nothing holds you anymore, and you sink straight down out of the picture. You can still
+    move meanwhile."""
 
     FADES = 0.60  # seconds until you start to fade
     SPREAD = 0.55  # seconds after that until all of you is see-through
@@ -1332,6 +1334,10 @@ class Phasing(SeeThrough):
     HIGH_UP = 0.72  # how far above your eyes it is, in times the distance from there to your mouth
     NOSE = 0.35  # how much further to the side it is when you turn your head, compared to the tip of your nose
     CUT = ((0, -1), (0.60, -0.42), (0.60, 0.42), (0, 1), (-0.60, 0.42), (-0.60, -0.42))  # its corners
+    BLOCKS = 0.80  # how much of the light a hand in front of it holds back
+    REACH = 2.4  # how far from the stone hands matter, in eye distances
+    KEEP, SAME = 0.6, 8.0  # seconds that a lost hand stays if the picture there still looks the same, and how much so
+    SURE = 3  # times in a row that a new hand has to be seen, because the camera can take a face for one
 
     def __init__(self, room, person, side, sinks=1.45, ends=2.7, seed=None, rest=0.0, face=None, before=None):
         """You start to sink at `sinks` seconds, and are out of the picture at `ends`. `before` is your face
@@ -1342,7 +1348,11 @@ class Phasing(SeeThrough):
         self.order = self.latest = self.seen = self.grey = None
         self.top = self.height  # of you, in the picture
         self.steps, self.lost = 0, False
+        self.hand, self.often = None, self.SURE  # what your hand covers, and how often in a row it was seen
+        self.looked, self.waited = True, False  # whether it was looked for in this picture, and not in the last one
+        self.went = np.zeros(2, np.float32)  # how far your head has moved since then
         self.stone, self.size, self.lean = self._first(person, face, before)
+        self.shift = None if face is None else self._off(face)  # because of the hand in front of your face
         self.facets = self._facets()
         self.halo, self.rays = self._lights()
         self.tones = [np.interp(np.arange(256), self.GOLD[0], levels).astype(np.uint8) for levels in self.GOLD[1]]
@@ -1356,6 +1366,10 @@ class Phasing(SeeThrough):
         return self.stone is not None and (self.lost or self.steps % 3 == 0)  # it takes time, so not always
 
     @property
+    def needs_hands(self):
+        return self.stone is not None and self.waited  # in every second picture of the webcam
+
+    @property
     def finished(self):
         return self.clock >= self.seconds + max(0.1, self.rest)
 
@@ -1367,6 +1381,7 @@ class Phasing(SeeThrough):
             return self.room.copy()
         if self.stone is not None and frame is not self.seen:
             self.lost = not self._follow(frame)
+            self._cover(frame)
         self.seen = frame
         if person is not None and person is not self.latest:
             self._notice(person)
@@ -1379,7 +1394,8 @@ class Phasing(SeeThrough):
         t = self.clock
         flare = float(smoothstep((t - 0.05) / 0.27) * (1 - 0.70 * smoothstep((t - 0.45) / 0.45)))
         picture = cv2.convertScaleAbs(picture, alpha=1 - self.DIMS * max(0.0, flare - 0.3) / 0.7)
-        self._shine(picture, self.stone + (0, down), flare, 1 - float(smoothstep((sunk - 0.75) / 0.25)))
+        solid = 1 - (1 - self.SOLID - (self.LAST - self.SOLID) * sunk) * float(smoothstep(front / self.SOFT))
+        self._shine(picture, down, flare, 1 - float(smoothstep((sunk - 0.75) / 0.25)), solid)
         return picture
 
     def _fade(self, frame, front, sunk, down):
@@ -1427,16 +1443,26 @@ class Phasing(SeeThrough):
                 stone = stone + moved
         return np.float32(stone), size, lean
 
+    def _off(self, face):
+        """How far the stone is from where it belongs on this face, how much larger, and how much more it leans."""
+        stone, size, lean = self._place(face)
+        return np.float32([*(self.stone - stone), self.size - size, self.lean - lean])
+
     def aim(self, face):
         """Your face, as the camera sees it now, or None. It isn't exact, so it only counts for a little, unless
         the stone couldn't follow you or is far off."""
-        if face is not None and self.stone is not None:
-            goal, size, lean = self._place(face)
-            off = float(np.linalg.norm(goal - self.stone)) / size
-            share = 0.5 if self.lost else 0.10 + 0.6 * float(smoothstep((off - 0.25) / 0.4))
-            self.stone += np.float32(share * (goal - self.stone))
-            self.size += 0.1 * (size - self.size)
-            self.lean += 0.25 * float(np.clip(lean - self.lean, -0.5, 0.5))
+        if face is None or self.stone is None:
+            return
+        off = self._off(face)
+        if self.hand is None and self.steps:
+            self.shift = None
+        else:
+            self.shift = off if self.shift is None else self.shift
+            off = min(off - self.shift, off, key=lambda each: np.linalg.norm(each[:2]))  # your hand may be leaving
+        far = float(np.linalg.norm(off[:2])) / self.size
+        self.stone -= (0.5 if self.lost else 0.10 + 0.6 * float(smoothstep((far - 0.25) / 0.4))) * off[:2]
+        self.size -= 0.1 * float(off[2])
+        self.lean -= 0.25 * float(np.clip(off[3], -0.5, 0.5))
 
     def _follow(self, frame):
         """The stone moves along with what the webcam sees around it: your eyebrows, your eyes and your hair.
@@ -1461,9 +1487,55 @@ class Phasing(SeeThrough):
         if turn is None or np.count_nonzero(same) < 6:  # not all of it, because your hand may move in another way
             return False
         at = x - x0, y - y0
-        self.stone += np.float32(2 * (turn @ (*at, 1) - at))
+        went = np.float32(2 * (turn @ (*at, 1) - at))
+        self.stone += went
+        self.went += went
         self.lean += float(np.arctan2(turn[1, 0], turn[0, 0]))
         return True
+
+    # -- your hand in front of it
+
+    def behind(self, hands):
+        """Your hands, as the camera sees them now. The stone is behind them."""
+        self.fingers, self.looked = [hand[3] for hand in hands.values()], True
+
+    def _cover(self, frame):
+        """What your hand covers around the stone. A finger in front of a face often gets lost, so its last shape
+        counts for a while, unless the picture there has changed."""
+        near = []
+        if self.looked:
+            near = [flat for flat in self.fingers
+                    if np.linalg.norm(flat - self.stone, axis=1).min() < self.REACH * self.size]
+            self.often = self.often + 1 if near else 0
+        self.looked, self.waited = False, not self.looked
+        same = self.hand is not None and self._same()
+        if near and (self.hand is not None or self.often >= self.SURE):
+            reach = round(self.REACH * self.size)
+            corner, wide = np.round(self.stone) - reach, 2 * reach + 1
+            shapes = [in_front(frame, flat, corner, wide, self.stone) for flat in near]
+            shape = shapes[0] if len(shapes) == 1 else cv2.max(*shapes)
+            if same:  # calmer
+                shape = cv2.addWeighted(shape, 0.6, self._covered(corner, wide), 0.4, 0)
+            self.hand, self.corner, self.since, self.then = shape, corner, self.clock, self.grey
+            self.went = np.zeros(2, np.float32)
+        elif not same or self.clock - self.since > self.KEEP:
+            self.hand = None
+
+    def _same(self):
+        """Whether the picture is still the same where your hand was."""
+        there = cv2.compare(self.hand[::2, ::2], 127, cv2.CMP_GT)
+        then, now = (cv2.warpAffine(grey, np.float32([[1, 0, x], [0, 1, y]]), there.shape,
+                                    flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
+                     for grey, (x, y) in ((self.then, self.corner / 2), (self.grey, (self.corner + self.went) / 2)))
+        return cv2.mean(cv2.absdiff(then, now), there)[0] < self.SAME
+
+    def _covered(self, corner, wide, small=None, down=0):
+        """What your hand covers of the square with this corner, as a picture that is `small` pixels wide."""
+        small = small or wide
+        scale = wide / small
+        x, y = corner - (0, down) - self.corner - self.went + (scale - 1) / 2
+        return cv2.warpAffine(self.hand, np.float32([[scale, 0, x], [0, scale, y]]), (small, small),
+                              flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
 
     def _facets(self):
         """The surfaces of the stone, each as how steep it is and its corners."""
@@ -1496,9 +1568,9 @@ class Phasing(SeeThrough):
             rays.append(light * edge)
         return cv2.convertScaleAbs(halo, alpha=255), [cv2.convertScaleAbs(light, alpha=255) for light in rays]
 
-    def _shine(self, picture, at, flare, left):
-        """The stone, and its light. `left` goes to 0 at the end."""
-        t = self.clock
+    def _shine(self, picture, down, flare, left, solid):
+        """The stone, and its light. `left` goes to 0 at the end. `solid` is how much your finger hides of it."""
+        t, at = self.clock, self.stone + (0, down)
         there = float(smoothstep(t / 0.18))
         flare *= 1 + 0.07 * np.sin(11 * t)
         around = self.halo
@@ -1507,9 +1579,17 @@ class Phasing(SeeThrough):
             around = cv2.addWeighted(around, 1, cv2.warpAffine(light, turned, (256, 256)), share * flare, 0)
         around = cv2.convertScaleAbs(around, alpha=left * there * (0.5 + 0.55 * flare))
         wide = round(self.size * (1.3 + 2.1 * flare)) * 2
+        if self.hand is not None:
+            hand = cv2.blur(self._covered(at - wide / 2, wide, 256, down), (3, 3))
+            hand = cv2.convertScaleAbs(hand, alpha=-self.BLOCKS * solid, beta=255)
+            around = cv2.multiply(around, hand, scale=1 / 255)
         colours = cv2.merge([cv2.LUT(around, table) for table in self.tones])
         self._lay(picture, *(cv2.resize(part, (wide, wide)) for part in (colours, around)), *(at - wide / 2))
-        self._lay(picture, *self._cut(at, (0.6 + 0.4 * there) * self.STONE * self.size, flare, left * there))
+        colours, covers, *corner = self._cut(at, (0.6 + 0.4 * there) * self.STONE * self.size, flare, left * there)
+        if self.hand is not None:
+            hand = self._covered(np.float32(corner), len(covers), down=down)
+            covers = cv2.multiply(covers, cv2.convertScaleAbs(hand, alpha=-solid, beta=255), scale=1 / 255)
+        self._lay(picture, colours, covers, *corner)
 
     def _cut(self, at, large, lit, there):
         """The stone itself: its colours, how much of each pixel it covers, and where that is."""

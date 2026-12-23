@@ -455,9 +455,13 @@ class MSeeYou:
         dt, self.last_step = min(0.1, now - self.last_step), now
         person = None
         if self.effect.clock < self.effect.seconds:
+            hands = None
+            if fresh and self.effect.needs_hands:  # the webcam is often slower than this
+                hands = self.eyes.hands(frame)
+                self.effect.behind(hands)
             if self.effect.needs_person:
-                if fresh:  # the webcam is often slower than this
-                    self.you = self.eyes.you(frame)
+                if fresh:
+                    self.you = self.eyes.you(frame, hands)
                 person = self.you
             if self.effect.needs_face:
                 self.effect.aim(self.eyes.face(frame))

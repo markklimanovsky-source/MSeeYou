@@ -23,7 +23,7 @@ from effect import (Bifrost, Dust, Flames, Glass, Illusion, OpticBlast, Phasing,
                     Smash, Stretch, Vanishing, Web)
 from hands import (FINGERS, BurstDetector, CatchDetector, CrossDetector, FlipDetector, ForeheadDetector, HeldHand,
                    PalmsDetector, PinchDetector, PullDetector, PunchDetector, SignDetector, SlamDetector,
-                   TempleDetector, palm_length, straightness, web_sign, with_hands)
+                   TempleDetector, in_front, palm_length, pointing, straightness, web_sign, with_hands)
 from snap import ClickDetector, SnapConfirmer, SnapDetector, measure
 from version import VERSION
 
@@ -1884,6 +1884,91 @@ class Sinking(unittest.TestCase):
                 self.assertLess(np.linalg.norm(effect.stone - goal), 0.15 * size, (turn, i))
             self.assertAlmostEqual(np.degrees(effect.lean), -turn, delta=3)
 
+    def with_finger(self, x, y, room, frame):
+        """A hand that touches this pixel, and which pixels it covers. It's drawn into `frame`."""
+        hand, real = fingertip(x, y), np.zeros(frame.shape[:2], np.uint8)
+        flat = hand[3].astype(np.int32)
+        for finger in FINGERS:
+            cv2.polylines(real, [flat[list(finger)]], False, 255, round(0.21 * np.linalg.norm(flat[9] - flat[0])))
+        cv2.fillConvexPoly(real, cv2.convexHull(flat[[0, 1, 2, 5, 9, 13, 17]]), 255)
+        frame[real > 0] = (150, 170, 225)
+        return hand, real
+
+    def test_the_stone_and_most_of_its_light_are_behind_your_finger(self):
+        room, bare, mask = scene()
+        for x, y in ((640, 212), (622, 205), (655, 225)):
+            frame, shown = bare.copy(), {}
+            hand, real = self.with_finger(x, y, room, frame)
+            for name, hands in (("behind", {"Right": hand}), ("over", {})):
+                effect = Phasing(room, mask, 1, 1.45, 2.7, seed=2, face=FACE)
+                effect.fingers = [one[3] for one in hands.values()]
+                while effect.clock < 1.7:
+                    there = effect.clock < 1.4
+                    if effect.needs_hands:
+                        effect.behind(hands if there else {})
+                    who = mask.copy() if effect.needs_person else None
+                    picture = effect.step(frame if there else bare, who, 1 / FPS)
+                    shown[name, round(effect.clock * FPS)] = picture.astype(int)
+            near, around = np.zeros_like(real), np.zeros_like(real)
+            cv2.circle(near, (640, 212), 60, 255, -1)
+            cv2.circle(around, (640, 212), 110, 255, -1)
+            inside = (cv2.erode(real, np.ones((9, 9))) > 0) & (near > 0)
+            outside = (cv2.dilate(real, np.ones((25, 25))) == 0) & (around > 0)
+            self.assertGreater(inside.sum(), 400)
+            for i in range(1, 50):
+                behind, over = shown["behind", i], shown["over", i]
+                if i < 42:
+                    self.assertLess(np.abs(behind - over)[outside].mean(), 0.5, i)  # elsewhere it's the same
+                if 3 < i < 18:
+                    dark = frame * (behind[:60, :200].mean() / frame[:60, :200].mean())  # like all the rest
+                    self.assertLess(np.abs(behind - dark)[inside].mean(), 0.45 * np.abs(over - dark)[inside].mean(), i)
+                if i > 44:  # your hand is gone
+                    np.testing.assert_array_equal(behind, over, str(i))
+            through = [np.abs(shown["behind", i] - shown["over", i])[inside].mean() for i in (17, 30)]
+            self.assertTrue(4 < through[1] < 0.6 * through[0], through)  # you can see it through your finger then
+
+    def test_a_lost_finger_and_an_imagined_one(self):
+        room, bare, mask = scene()
+        frame = bare.copy()
+        hand, _ = self.with_finger(640, 212, room, frame)
+
+        def run(effect, seconds, picture, hands):
+            """How long there was a hand in front of the stone."""
+            until, there = effect.clock + seconds, 0
+            while effect.clock < until - 1e-6:
+                if effect.needs_hands:
+                    effect.behind(hands)
+                effect.step(picture.copy(), None, 1 / FPS)
+                there += effect.hand is not None
+            return there / FPS
+        for lost, keeps in ((frame, (0.5, 0.7)), (bare, (0, 0.05))):  # the finger is still there, or it isn't
+            effect = Phasing(room, mask, 1, 9, 9.7, face=FACE)
+            effect.FADES, effect.fingers = 9, [hand[3]]
+            self.assertAlmostEqual(run(effect, 0.3, frame, {"Right": hand}), 0.3, delta=0.01)
+            self.assertTrue(keeps[0] <= run(effect, 1.2, lost, {}) <= keeps[1])
+            self.assertEqual(run(effect, 0.1, bare, {"Right": hand}), 0)  # once or twice can be a mistake...
+            self.assertEqual(run(effect, 0.2, bare, {}), 0)
+            self.assertGreater(run(effect, 0.6, frame, {"Right": hand}), 0.3)  # ...but not all the time
+            away = fingertip(200, 600)
+            self.assertLess(run(effect, 0.6, bare, {"Left": away}), 0.05)
+
+    def test_a_slow_webcam_still_shows_where_your_hand_is(self):
+        room, frame, mask = scene()
+        hand, _ = self.with_finger(640, 212, room, frame)
+        for repeats in (1, 2, 3, 4):  # how often each of its pictures is used
+            effect, looked, picture = Phasing(room, mask, 1, face=FACE), 0, frame
+            effect.fingers = [hand[3]]
+            for i in range(24):
+                fresh = i % repeats == 0
+                if fresh:
+                    picture = frame.copy()
+                    if effect.needs_hands:
+                        effect.behind({"Right": hand})
+                        looked += 1
+                effect.step(picture, mask.copy() if effect.needs_person else None, 1 / FPS)
+            self.assertAlmostEqual(looked, 12 / repeats, delta=1)
+            self.assertIsNotNone(effect.hand)
+
     def test_a_finger_shifts_where_your_face_is_seen(self):
         room, frame, mask = scene()
         where = Phasing(room, mask, 1, face=FACE)
@@ -1891,6 +1976,12 @@ class Sinking(unittest.TestCase):
         self.assertGreater(np.linalg.norm(Phasing(room, mask, 1, face=worse).stone - where.stone), 0.3 * where.size)
         both = Phasing(room, mask, 1, face=worse, before=FACE)
         self.assertLess(np.linalg.norm(both.stone - where.stone), 0.15 * where.size)
+        both.fingers = [fingertip(640, 212)[3]]
+        for i in range(40):  # and it stays there, with the finger and without it
+            both.aim(worse if i < 20 else FACE)
+            both.behind({"Right": fingertip(640, 212)} if i < 20 else {})
+            both.step(frame if i < 20 else frame[:, ::-1].copy(), None, 0.001)
+            self.assertLess(np.linalg.norm(both.stone - where.stone), 0.15 * where.size, i)
         elsewhere = Phasing(room, mask, 1, face=FACE + 300, before=FACE)  # you've moved since then
         np.testing.assert_allclose(elsewhere.stone, where.stone + 300, atol=1)
         np.testing.assert_array_equal(Phasing(room, mask, 1, before=FACE).stone, where.stone)
@@ -1952,6 +2043,40 @@ class Outlines(unittest.TestCase):
             arm[at[1] - round(0.05 * size):, :] = True
             np.testing.assert_allclose(filled[beside & ~arm], mask[beside & ~arm], atol=0.02)
         print(f"\n  a hand: {np.median(times):.1f} ms")
+
+    def test_a_finger_in_front_of_something_is_exact(self):
+        room, bare, _ = scene()
+        rng = np.random.default_rng(4)
+        for tilt in (50, 10, -50, 95):
+            for size in (700, 1100, 1700):
+                hand = fingertip(640, 212, tilt=tilt, size=size)
+                flat, frame, real = hand[3], bare.copy(), np.zeros(bare.shape[:2], np.uint8)
+                palm = np.linalg.norm(flat[9] - flat[0])
+                cv2.polylines(real, [flat[[5, 6, 7, 8]].astype(np.int32)], False, 255, round(0.21 * palm), cv2.LINE_AA)
+                frame[real > 127] = (150, 170, 225)
+                frame = np.clip(frame + rng.normal(0, 3, frame.shape), 0, 255).astype(np.uint8)
+                wide = 2 * round(0.8 * palm) + 1
+                corner = np.float32([640, 212]) - wide // 2
+                rows, columns = np.mgrid[:wide, :wide] - wide // 2
+                near = np.hypot(rows, columns) < 0.45 * palm
+                there = cv2.warpAffine(real, np.float32([[1, 0, -corner[0]], [0, 1, -corner[1]]]), (wide, wide)) > 127
+                for shift in ((0, 0), (0.05, -0.05), (-0.05, 0.03)):  # the camera isn't that exact
+                    seen = flat + np.float32(shift) * palm
+                    covers = in_front(frame, seen, corner, wide, np.float32([640, 212]))
+                    self.assertEqual((covers.shape, covers.dtype), ((wide, wide), np.uint8))
+                    wrong = ((covers > 127) != there) & near
+                    self.assertLess(wrong.sum() / there[near].sum(), 0.16, (tilt, size, shift))
+                    two = seen.copy()  # a finger that isn't there
+                    beside = np.float32([[0.8, -0.6], [0.6, 0.8]])
+                    two[[10, 11, 12]] = seen[9] + 1.1 * (seen[[6, 7, 8]] - seen[5]) @ beside
+                    if shift == (0, 0):
+                        self.assertEqual(len(pointing(two)), 2)
+                        both = in_front(frame, two, corner, wide, np.float32([640, 212]))
+                        self.assertLess((((both > 127) != there) & near).sum() / there[near].sum(), 0.3, (tilt, size))
+        for at in ((5, 300), (1275, 715), (640, -20), (-900, 300), (640, 4000)):
+            for flat in (np.float32(fingertip(*at)[3]), np.full((21, 2), at, np.float32)):
+                covers = in_front(bare, flat, np.float32(at) - 100, 201, np.float32(at))
+                self.assertEqual((covers.shape, covers.dtype), ((201, 201), np.uint8))
 
     def test_hands_at_the_edge_or_without_pixels(self):
         for at in ((5, 300), (1275, 715), (640, -20), (-900, 300), (640, 4000)):
@@ -2579,6 +2704,10 @@ class Leaving(unittest.TestCase):
             self.assertEqual((self.app.state, self.presses), (state, []))
         self.assertIsInstance(self.app.effect, Phasing)
         self.assertAlmostEqual(self.app.effect.stone[0], FACE[:2, 0].mean(), delta=3)
+        self.assertIsNotNone(self.app.effect.hand)  # the stone is behind it
+        hand[0], self.frame = None, 255 - self.frame  # you take it away
+        self.run_for(0.2)
+        self.assertIsNone(self.app.effect.hand)
         self.assertIsNone(self.app.character.detector.face)  # it's only for this time
         self.run_for(6)
         self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))

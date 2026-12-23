@@ -33,6 +33,8 @@ PINCHED = 0.20      # ...and pinched together, measured 0.06 to 0.14
 NEAR = 1.2          # a hand this close to where one just was is the same hand
 LOST = 0.30         # seconds a hand may go unseen, because it blurs as it turns
 WIDTH = 1280        # pixels, of the whole picture
+THICK = np.array((0.138, 0.122, 0.110, 0.101))  # half a finger, from its knuckle to its tip
+OUT = np.linspace(-0.55, 1.5, 42, dtype=np.float32)  # how much further out than that its edge can be, in times that
 
 Look = namedtuple("Look", "t x y size side straight up index others gap")
 Middle = namedtuple("Middle", "at size straight fingers")  # of the palm: where, how long, and where the fingers point
@@ -65,28 +67,95 @@ def _fill_in(person, frame, flat):
     scale = min(1.0, 64 / size)  # however large the hand is, this takes as long
     look = cv2.resize(frame[box], None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
     points, size = (flat - low) * scale, size * scale
-    shape = np.zeros(look.shape[:2], np.uint8)
+    shape = _shape(points, size, look.shape[:2])
+    fitted = cv2.ximgproc.guidedFilter(look, shape.astype(np.float32) / 255, max(2, round(0.1 * size)), 60.0)
+    fitted = cv2.resize(np.clip((fitted - 0.35) / 0.3, 0, 1), tuple(int(n) for n in high - low))
+    person[box] = np.maximum(person[box], fitted)
 
-    def eighths(at):  # OpenCV can place points this precisely
-        return np.round(np.float32(at) * 8).astype(np.int32)
+
+def _eighths(at):
+    """OpenCV can place points this precisely."""
+    return np.round(np.float32(at) * 8).astype(np.int32)
+
+
+def _shape(points, size, large, without=()):
+    """A hand, drawn from its points in a picture this large. The fingers with the tips `without` are left out."""
+    shape = np.zeros(large, np.uint8)
 
     def fill(corners):
-        cv2.fillConvexPoly(shape, cv2.convexHull(eighths(corners)), 255, cv2.LINE_AA, 3)
+        cv2.fillConvexPoly(shape, cv2.convexHull(_eighths(corners)), 255, cv2.LINE_AA, 3)
 
     for start, *_, tip in ((1, 4), *FINGERS):
-        for joint in range(start, tip):
-            cv2.line(shape, *(tuple(map(int, eighths(points[i]))) for i in (joint, joint + 1)), 255,
+        for joint in range(start, tip if tip not in without else start):
+            cv2.line(shape, *(tuple(map(int, _eighths(points[i]))) for i in (joint, joint + 1)), 255,
                      round(0.22 * size), cv2.LINE_AA, 3)
     arm = (points[0] - points[9]) / (np.linalg.norm(points[0] - points[9]) + 1e-6)
     across = 0.34 * size * np.array([-arm[1], arm[0]])
     wrist = points[0] + across, points[0] - across
     palm = *wrist, *points[[1, 2, 5, 9, 13, 17]]
     fill(palm)
-    cv2.polylines(shape, [cv2.convexHull(eighths(palm))], True, 255, round(0.16 * size), cv2.LINE_AA, 3)
+    cv2.polylines(shape, [cv2.convexHull(_eighths(palm))], True, 255, round(0.16 * size), cv2.LINE_AA, 3)
     fill([*wrist, *(corner + 0.5 * size * arm for corner in wrist)])  # the sleeve is in the outline
-    fitted = cv2.ximgproc.guidedFilter(look, shape.astype(np.float32) / 255, max(2, round(0.1 * size)), 60.0)
-    fitted = cv2.resize(np.clip((fitted - 0.35) / 0.3, 0, 1), tuple(int(n) for n in high - low))
-    person[box] = np.maximum(person[box], fitted)
+    return shape
+
+
+def in_front(frame, flat, corner, wide, spot):
+    """Which part of a square in the picture a hand covers, from 0 to 255. Whatever is behind the hand ends there,
+    so the fingers that point have to be exact, or else the one that's nearest to this spot."""
+    size, points = palm_length(flat), np.float32(flat - corner)
+    tips = _pointing(flat) or [min(TIPS, key=lambda tip: np.linalg.norm(flat[tip] - spot))]
+    shape = _shape(points, size, (wide, wide), tips)
+    fingers = [(tip, *_outline(frame, flat[tip - 3:tip + 1], THICK * size * (1.2 if tip == 4 else 1.0)))
+               for tip in tips]
+    clearest = max(clear for *_, clear in fingers)
+    for tip, line, clear in fingers:
+        if clear >= 0.7 * clearest:  # the camera can imagine a second one: measured up to 0.6, real ones from 0.8
+            knuckle, joint = points[tip - 3:tip - 1]
+            cv2.line(shape, *(tuple(map(int, _eighths(at))) for at in (knuckle, (knuckle + joint) / 2)), 255,
+                     round(0.25 * size), cv2.LINE_AA, 3)
+            cv2.fillPoly(shape, [_eighths(line - corner)], 255, cv2.LINE_AA, 3)
+    return shape
+
+
+def _outline(frame, joints, half):
+    """The outline of a finger, from one side of it over the tip to the other, and how clear its less clear side is,
+    from 0 to 1. It's about `half` away from the line through its joints, but each part of it moves to the clearest
+    edge nearby, together with those beside it."""
+    joints = np.concatenate([[joints[1] + 0.6 * (joints[0] - joints[1])], joints[1:]])
+    along = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(joints, axis=0), axis=1))])
+    where = np.linspace(0, along[-1], 22)
+    middle = np.stack([np.interp(where, along, joints[:, i]) for i in (0, 1)], axis=1).astype(np.float32)
+    half = np.interp(where, along, half)
+    ahead = np.gradient(cv2.blur(middle, (1, 5), borderType=cv2.BORDER_REPLICATE), axis=0)
+    ahead /= np.linalg.norm(ahead, axis=1, keepdims=True) + 1e-6
+    out = np.stack([ahead[:, 1], -ahead[:, 0]], axis=1)
+    turn = np.linspace(0, np.pi, 17)[1:-1, None]
+    out = np.concatenate([out, np.cos(turn) * out[-1] + np.sin(turn) * ahead[-1], -out[::-1]])
+    middle = np.concatenate([middle, np.repeat(middle[-1:], len(turn), axis=0), middle[::-1]])
+    half = np.concatenate([half, np.full(len(turn), half[-1]), half[::-1]])[:, None]
+
+    low = np.maximum(0, (middle - 3 * half).min(axis=0)).astype(int)
+    high = np.minimum(frame.shape[1::-1], (middle + 3 * half).max(axis=0)).astype(int)
+    if np.any(high - low < 8):
+        return middle + out * half, 0.0
+    look = cv2.GaussianBlur(frame[low[1]:high[1], low[0]:high[0]], (0, 0), max(0.8, 0.10 * half.min()))
+    at = np.float32(middle[:, None] - low + out[:, None] * (half * (1 + OUT))[..., None])
+    look = cv2.remap(look, at[..., 0], at[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    edge = np.minimum(np.abs(np.gradient(look.astype(np.float32), axis=1)).max(axis=2) / 13, 1)
+    costs = 0.15 * OUT ** 2 - edge
+    # The cheapest way along the finger, if it costs something to get further out or in on the way
+    total, ways = costs[0], []
+    for cost in costs[1:]:
+        way = total + 3 * (OUT[:, None] - OUT) ** 2
+        ways.append(way.argmin(axis=1))
+        total = way.min(axis=1) + cost
+    path = [int(total.argmin())]
+    for way in ways[::-1]:
+        path.append(int(way[path[-1]]))
+    path.reverse()
+    moved = cv2.blur(OUT[path][:, None], (1, 5), borderType=cv2.BORDER_REPLICATE)
+    clear = edge[np.arange(len(path)), path]
+    return middle + out * half * (1 + moved), float(min(clear[:22].mean(), clear[-22:].mean()))
 
 
 def straightness(points, finger):
@@ -327,14 +396,19 @@ def on_forehead(spot, face):
 
 
 def pointing(flat):
-    """The tips of the one or two fingers that a hand points with. All others have to be a lot shorter.
-    Which finger is which hardly matters, because the camera easily mixes that up in front of a face. Only a
-    thumb has to be as long as a finger, or it really is one."""
+    """The tips of the one or two fingers that a hand points with."""
+    return [flat[tip] for tip in _pointing(flat)]
+
+
+def _pointing(flat):
+    """Which ones these are. All others have to be a lot shorter. Which finger is which hardly matters, because
+    the camera easily mixes that up in front of a face. Only a thumb has to be as long as a finger, or it really
+    is one."""
     middle = flat[list(PALM)].mean(axis=0)
     palm = max(np.linalg.norm(flat[9] - flat[0]), np.linalg.norm(flat[17] - flat[5]), 1.0)
     long = np.linalg.norm(flat[list(TIPS)] - middle, axis=1) / palm
     third, second = np.sort(long)[2:4]
-    return [flat[tip] for tip, far, least in zip(TIPS, long, (1.05, 0.8, 0.8, 0.8, 0.8))
+    return [tip for tip, far, least in zip(TIPS, long, (1.05, 0.8, 0.8, 0.8, 0.8))
             if far >= second and far > least and third < 0.8 * far]
 
 
