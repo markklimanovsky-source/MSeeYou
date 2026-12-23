@@ -127,6 +127,18 @@ If leaving fails, you hear a Windows warning sound: you're still in the call and
 back on. Check the keybind in Discord. It also happens when a program that runs as administrator is in
 front, because Windows doesn't let MSeeYou press keys there.
 
+## Updating
+
+While the old version is open, a new `MSeeYou.exe` only shows the old one's window. So close the old one
+first:
+
+1. In its Settings, turn off **Start with Discord** if it's on. Then press **Quit**.
+2. Wait a few seconds and delete the old `MSeeYou.exe`. If Windows says it's in use, close Discord
+   completely and try again.
+3. Open the new `MSeeYou.exe` and turn **Start with Discord** back on.
+
+Your settings and the saved background stay. Going back to an older version works the same way.
+
 ## If something doesn't work
 
 | Problem | Try this |
