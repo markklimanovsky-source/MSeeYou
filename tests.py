@@ -2701,7 +2701,7 @@ class Rewinds(unittest.TestCase):
 
     class Past:
         """A film that gets brighter all the time, so that each picture tells when it was."""
-        long = 5.0
+        long, empty = 5.0, 0.3
 
         def __init__(self, room, light=1.0):
             self.room, self.light, self.asked = room, light, []
@@ -2756,12 +2756,30 @@ class Rewinds(unittest.TestCase):
             when, where = np.array(when).T
             self.assertAlmostEqual(when[0], Rewind.GROWS[0], delta=0.05)
             self.assertGreater(where[0], 4.4)  # it begins at the end...
-            self.assertLessEqual(np.diff(where).max(), 0)  # ...and only goes back...
-            self.assertEqual(where[when >= 2.8].max(), 0)  # ...until the last tick
-            self.assertGreater(where[when < 2.75].min(), 0)
-            back = -np.diff(np.interp(self.TICKS[3:], when, where))
-            np.testing.assert_allclose(back, back.mean(), rtol=0.35)  # each of them takes you back just as far
-            np.testing.assert_array_equal(at(3.4), room // 2)
+            self.assertEqual(where[when >= 2.8].max(), self.Past.empty)  # ...until the last tick
+            speed = -np.diff(where[when < 2.8]) * FPS
+            self.assertLess(np.diff(speed).max(), 0)  # ...slower and slower...
+            self.assertGreater(speed.min(), 0.1)  # ...without a stop
+            np.testing.assert_array_equal(at(3.45), room // 2)
+
+    def test_the_glyph_turns_smoothly_and_only_gets_slower(self):
+        from characters import DoctorStrange
+        room, frame, mask = scene()
+        for angles in (None, range(-40, 20, 6), range(20, -40, -6), (0, 0, 40)):
+            for ticks in (DoctorStrange.TICKS, self.TICKS, [0.1, 0.9, 1.0, 1.1, 2.6], np.arange(0.5, 5.2, 0.5)):
+                hand = self.turning(*angles) if angles else None
+                effect = Rewind(room, mask, 1, self.Past(room), ticks, self.glyph, hand, bright=1.0)
+                if hand:
+                    self.assertAlmostEqual(effect.turned, hand.angle)
+                turned = [effect.turned]
+                keep = mock.Mock(side_effect=lambda picture, at, radius, angle, *_: turned.append(angle))
+                with mock.patch.object(self.glyph, "draw", keep):
+                    self.run_through(effect, frame, lambda clock: knob(20 - 200 * clock))  # your hand may turn back
+                step = np.degrees(np.diff(turned)) * effect.way
+                self.assertGreater(step.min(), 0.2)  # it never stops, also while it fades away...
+                self.assertLess(np.diff(step).max(), 0)  # ...and it never gets faster
+                if len(ticks) == len(DoctorStrange.TICKS):  # at half the way to the next one of its 12 points in each
+                    self.assertLess(step[0], 0.8 * 7.5)  # picture, it'd seem to turn back, also with 15 a second
 
     def test_outside_the_glyph_it_is_still_now(self):
         room, frame, mask = scene()
@@ -2774,12 +2792,12 @@ class Rewinds(unittest.TestCase):
         np.testing.assert_array_equal(at(0.2)[far > 420], frame[far > 420])
         self.assertLess(np.abs(at(0.2) - frame)[far < 60].mean(), 40)  # your hand can be seen in the middle of it
         self.assertLess(np.abs(at(0.5) - frame)[:, :200].mean(), 12)
-        for when in (1.05, 1.6, 2.5):  # it's as large as the picture, so nothing's left of now
+        for when in (1.25, 1.7, 2.5):  # it's as large as the picture, so nothing's left of now
             stripes = at(when)[300:, :, 2] - at(when)[300:, :, 0]
             self.assertLess(np.abs(np.corrcoef(stripes[mask[300:] > 0.9], (
                 frame[300:, :, 2].astype(int) - frame[300:, :, 0])[mask[300:] > 0.9])[0, 1]), 0.4, when)
 
-    def test_the_glyph_follows_your_hand_and_turns_with_it(self):
+    def test_the_glyph_follows_your_hand(self):
         room, frame, mask = scene()
         hand = self.turning(0, 0, 0, 0, 0, 0, 0, 0, 25, 50)
         effect = Rewind(room, mask, 1, self.Past(room), self.TICKS, self.glyph, hand, bright=1.0)
@@ -2790,7 +2808,7 @@ class Rewinds(unittest.TestCase):
             effect.step(frame, None, 1 / FPS)
         effect.behind({})
         effect.behind(None)
-        self.assertAlmostEqual(np.degrees(effect.turned), 135, delta=12)
+        self.assertAlmostEqual(np.degrees(effect.turned), 50, delta=2)  # from there on, it turns by itself
         np.testing.assert_allclose(effect.at, (0.62 * 1280, 324), atol=15)
         back = Rewind(room, mask, 1, self.Past(room), self.TICKS, self.glyph, self.turning(0, 0, 0, -30, -60))
         self.assertEqual((effect.way, back.way), (1, -1))
@@ -2858,6 +2876,19 @@ class Entrances(unittest.TestCase):
                 self.assertLess(np.abs(empty - self.room).mean(), 5)
             self.assertLess(np.abs(films[-1] - self.you).mean(), 5)
 
+    def test_it_knows_until_when_nobody_was_there(self):
+        import entrance
+        with tempfile.TemporaryDirectory() as folder:
+            for fps, empty in ((5, 0), (8, 0.16), (10, 0.23), (15, 0.3), (30, 0.3)):
+                entrance.save(Path(folder) / "entrance.zip", self.filmed(self.came_in, fps)[0].pictures)
+                film = entrance.load(Path(folder) / "entrance.zip", 640, 360)
+                self.assertAlmostEqual(film.empty, empty, delta=0.05)
+                self.assertLessEqual(film.empty, 0.3)
+                for at in 0, film.empty / 2, film.empty:
+                    side = film.picture(at)[:, -40:].astype(int) - self.room[:, -40:]
+                    self.assertLess(np.abs(side).mean(), 5, (fps, at))
+                film.close()
+
     def test_what_can_go_wrong(self):
         for there, words in ((lambda t: 1, "still see someone"), (lambda t: 1 - ease(t, 1, 1), "Nobody came"),
                              (lambda t: 1 - ease(t, 1, 1) + ease(t, 5, 1) - ease(t, 7, 1), "weren't there")):
@@ -2882,8 +2913,9 @@ class Entrances(unittest.TestCase):
             entrance.save(path, pictures)
             film = entrance.load(path, 640, 360)
             self.assertAlmostEqual(film.long, 1.9)
-            for at, level in ((0, 0), (1.9, 190), (0.52, 50), (0.0, 0), (7, 190), (1.24, 120)):
-                self.assertAlmostEqual(film.picture(at).mean(), level, delta=1.5)
+            for at, level in ((0, 0), (1.9, 190), (0.52, 50), (0.0, 0), (7, 190), (1.24, 120),
+                              (1.25, 125), (1.23, 123), (1.21, 121), (1.19, 119), (1.0, 100), (-1, 0)):
+                self.assertAlmostEqual(film.picture(at).mean(), level, delta=1.5)  # in slow motion, it mixes them
             film.close()
             with self.assertLogs("mseeyou", "WARNING"):
                 self.assertIsNone(entrance.load(path, 1280, 720))  # from another version, for example
@@ -3758,7 +3790,7 @@ class Leaving(unittest.TestCase):
         leaving = self.run_for(1 / FPS)
         self.assertLess(np.abs(leaving.astype(int) - pictures[-1]).mean(), 6)  # it doesn't jump then
         self.assertEqual(app.status(self.now), "You were never here")
-        self.run_for(5)
+        self.run_for(8)
         self.assertEqual((self.presses, app.state), ([("ctrl+shift+alt+l", "gone")], "idle"))
         room = scene()[0].astype(int)
         self.assertLess(np.abs(app.character.film.picture(0) - room).mean(), 3)
@@ -3932,9 +3964,12 @@ class Leaving(unittest.TestCase):
             if ticks is None:  # the one that's built in
                 gaps = np.diff(hero.ticks)
                 self.assertGreater(len(gaps), 10)
-                self.assertTrue((gaps[1:] > gaps[:-1] - 0.011).all())  # slower and slower
-                self.assertGreater(gaps[-1], 5 * gaps[0])
-                self.assertTrue(3 < hero.ticks[-1] < 4)
+                self.assertTrue((gaps[1:] > gaps[:-1]).all())  # slower and slower
+                self.assertTrue(5 < hero.ticks[-1] < 5.5)
+                sharp = np.abs(np.diff(clock, axis=0)).max(axis=1)
+                for at in np.int32(hero.ticks * sound.RATE):  # something sharp can be heard at each of them
+                    before = sharp[max(0, at - 2400):max(0, at - 600)].max(initial=0)
+                    self.assertGreater(sharp[at:at + 1500].max(), 1.6 * before, at)
                 self.assertGreater(np.abs(clock).max(), 0.5)
             else:
                 np.testing.assert_allclose(hero.ticks, ticks, atol=0.01)

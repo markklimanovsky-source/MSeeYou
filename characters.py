@@ -525,8 +525,8 @@ class DoctorStrange:
               "path": ((0.49, 0.50), SEEDS), "red": ((0.40, 0.33), SAND), "ridge": ((0.60, 0.30), SEEDS),
               "valley": ((0.40, 0.70), SEEDS), "sunrise": ((0.27, 0.53), SEEDS),
               "terraces": ((0.50, 0.60), SEEDS), "desert": ((0.50, 0.36), SAND)}
-    # When the clock ticks if there's no sound: ten times a second at first, then slower and slower
-    TICKS = np.append(0.02, 0.02 + np.cumsum(0.1 * 1.241 ** np.maximum(0, np.arange(12) - 2)))
+    # When the clock ticks in his own sound: quickly at first, then slower and slower. It stops after 5.2 seconds
+    TICKS = 0.02 + 5.2 * (Rewind.SLOWS ** (np.arange(13) / 12) - 1) / (Rewind.SLOWS - 1)
     SHOWS = 20, 45  # degrees that your hand has to turn until the glyph can be seen, and until it's bright
     SHUTS = 4.2  # seconds until the ring has closed, if there's no sound that tells
 
@@ -599,16 +599,16 @@ class DoctorStrange:
         return now.tm_hour % 12 + now.tm_min / 60
 
     def sounds(self, yours):
-        """The ring has closed when the first one is loudest, and it can be heard from the side where you draw it. With
-        each tick of the other one, time goes back a bit, and your chair is empty at the last."""
+        """The ring has closed when the first one is loudest, and it can be heard from the side where you draw it. The
+        other one is a clock, and your chair is empty at its last tick."""
         portal = sound.yours(yours, "strange")
         portal = sound.load(SOUNDS / "strange.wav") if portal is None else portal
         self.shuts = loudest(portal, 1.8, 5.0, float(np.clip(len(portal) / sound.RATE, 1.8, self.SHUTS)))
         over = self._over("portal", portal)
         portal = sound.cut(portal, over, 0.4) * min(0.8 / np.abs(portal).max(), 0.25 / sound.levels(portal).max())
         clock = sound.yours(yours, "rewind")
-        clock = sound.load(SOUNDS / "rewind.wav") if clock is None else clock
-        ticks = sound.ticks(clock)
+        ticks = self.TICKS if clock is None else sound.ticks(clock)
+        clock = sound.load(SOUNDS / "rewind.wav", trim=False) if clock is None else clock
         self.ticks = ticks if len(ticks) > 3 and 1.5 < ticks[-1] else self.TICKS
         over = self._over("time", clock)
         # Something as short as a tick seems much quieter than it is

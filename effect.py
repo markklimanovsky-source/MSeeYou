@@ -3666,14 +3666,15 @@ class Glyph:
 
 class Rewind(Vanishing):
     """Time turns back to before you came in. A green glyph turns with your hand. Then it grows over the whole picture,
-    and in it you come in backwards, with each tick of a clock a bit slower, until your chair is empty."""
+    and in it you come in backwards, slower and slower, until your chair is empty at the last tick of a clock."""
 
     needs_person = False
-    GROWS, FADES = (0.30, 0.95), 0.50  # seconds when it starts to grow and when it's large, and how long it fades
+    GROWS, FADES = (0.30, 1.15), 0.60  # seconds when it starts to grow and when it's large, and how long it fades
     LARGE, FULL, FAINT = 0.85, 1.0, 0.45  # its radius then, in picture heights, and its light before and after that
-    LEAP, FLASH = 0.35, 0.35  # how much of each step back comes right with the tick, and how much brighter it gets
+    SLOWS = 9  # how many times slower everything is at the last tick than at the beginning
+    TURNS, BACK = np.radians(260), 2.0  # how far it turns in that time, and how many hours its hands go back
+    FLASH = 0.35  # how much brighter it gets with a tick
     TRAIL = 0.35  # how much of each picture can still be seen in the next one
-    BACK = 10 / 60  # hours that its hands go back with each tick
     TINT = np.array((0.92, 1.0, 0.82))  # blue, green and red meanwhile
 
     def __init__(self, room, person, side, film, ticks, glyph, hand=None, hours=10.2, bright=0.0, seed=None, rest=0.0):
@@ -3740,40 +3741,39 @@ class Rewind(Vanishing):
             shades = np.arange(256)[:, None] * (1 - spell * (1 - self.TINT))
             picture = cv2.LUT(picture, shades.astype(np.uint8)[None])
         passed = self._passed(now)
-        flash = np.exp(-(now - self.ticks[int(passed)]) / 0.09) if now >= self.ticks[0] else 0
         self.bright = min(1.0, self.bright + dt / 0.15)
-        light = self.bright * (self.FULL + (self.FAINT - self.FULL) * grown) * (1 + self.FLASH * flash) * (1 - over)
-        self.glyph.draw(picture, at, radius, self.turned + self.way * passed * np.pi / 6,
+        light = self.bright * (self.FULL + (self.FAINT - self.FULL) * grown) * (1 + self._flash(now)) * (1 - over)
+        self.glyph.draw(picture, at, radius, self.turned + self.way * passed * self.TURNS,
                         self.hours - passed * self.BACK, light, now)
         return picture
 
     def _move(self, now, dt):
-        """The glyph's own place and turn, before it grows."""
+        """The glyph's own place, before it grows. It goes on turning by itself, whatever your hand does now."""
         if self.hand is None:
             return
         soon = 1 - np.exp(-dt / 0.05)  # it doesn't tremble with every picture
         self.at += (self.hand.at - self.at) * soon
-        self.turned += (self.hand.angle - self.turned) * soon
         if now < self.GROWS[0]:
             self.radius += (self.around(self.hand, self.height) - self.radius) * soon
 
     def _passed(self, now):
-        """How many ticks there have been since the first one. Between two of them it's quick at first, then slow."""
+        """How much of the way back is done: 1 at the last tick. It only ever gets slower, and never stops."""
+        return float(np.log1p(now / self.ticks[-1] * (self.SLOWS - 1)) / np.log(self.SLOWS))
+
+    def _flash(self, now):
+        """How much brighter it is because of the last tick. The quick ones at the beginning don't do much."""
         i = int(np.searchsorted(self.ticks, now, "right")) - 1
-        if i < 0:
+        if i < 1:
             return 0.0
-        if i >= len(self.ticks) - 1:
-            return float(len(self.ticks) - 1)
-        share = (now - self.ticks[i]) / (self.ticks[i + 1] - self.ticks[i])
-        return i + float((1 - self.LEAP) * share + self.LEAP * smoothstep(2.5 * share))
+        return self.FLASH * min(1.0, (self.ticks[i] - self.ticks[i - 1]) / 0.4) * np.exp(-(now - self.ticks[i]) / 0.09)
 
     def _look_back(self, frame, now, at, radius, grown):
         """The past, inside the glyph. Outside of it, it's still now."""
         if now <= self.GROWS[0]:
             return frame.copy()
-        begins, ends = self._passed(self.GROWS[0]), len(self.ticks) - 1
-        left = 1 - (self._passed(now) - begins) / (ends - begins)
-        past = cv2.LUT(self.film.picture(left * self.film.long), self.gain)
+        begins, empty = self._passed(self.GROWS[0]), self.film.empty
+        left = max(0.0, 1 - (self._passed(now) - begins) / (1 - begins))
+        past = cv2.LUT(self.film.picture(empty + left * (self.film.long - empty)), self.gain)
         if self.last is not None and left > 0:
             past = cv2.addWeighted(past, 1 - self.TRAIL, self.last, self.TRAIL, 0)
         self.last = past

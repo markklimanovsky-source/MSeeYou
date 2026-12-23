@@ -21,7 +21,7 @@ Make a character's gesture, disappear the way they would, and leave the call:
 | **Vision** | Hold a fingertip to the middle of your forehead | An Infinity Stone lights up there and shines from behind your finger. From it you turn see-through, and then you sink through the floor |
 | **Captain America** | Salute, with a flat hand at your eyebrow | A shield flies in from the side and past behind you. Then it comes back, covers the camera and spins there. When it flies off, nobody's there |
 | **Doctor Strange** | Hold up two fingers, as if you wear his sling ring, and draw a circle with two fingers of your other hand | A ring of orange sparks opens where you drew it and grows until it's behind you. You leave through it, to one of ten real places, and it closes |
-| **Doctor Strange**, his other spell | Hold up an open hand, then twist it, as if you turn a doorknob | A green glyph spins with your hand and grows over the whole picture. The Time Stone turns back time to before you came in, while a clock ticks slower and slower. [You film that once](#turn-back-time) |
+| **Doctor Strange**, his other spell | Hold up an open hand, then twist it, as if you turn a doorknob | A green glyph spins with your hand and grows over the whole picture. The Time Stone turns back time to before you came in, slower and slower, like a clock that's about to stop. [You film that once](#turn-back-time) |
 
 One character is active at a time. Choose it in MSeeYou's window.
 
@@ -310,9 +310,8 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
 - Captain America's shield hits the camera when his sound is loudest, between 0.8 and 2.5 seconds after the salute. It
   passes behind you after a third of that time, and spins in front of the camera for one second.
 - Doctor Strange's ring has closed when his sound is loudest, between 1.8 and 5 seconds after you've drawn it.
-- When he turns back time, the picture jumps back a bit further with every tick of the clock, and your chair is empty
-  at the last one. In your own sound, MSeeYou looks for short noises like that. If there are too few, the picture keeps
-  its own time.
+- When he turns back time, everything gets slower and slower, and your chair is empty at the last tick of the clock. In
+  your own sound, MSeeYou looks for short noises like that. If there are too few, it takes 5.2 seconds.
 - Your voice breaks up and dies away in the call. Windows has one level per microphone, so this
   turns it down for every program for a few seconds, then puts it back. If MSeeYou is cut off in
   the middle, the level is put back the next time it starts.

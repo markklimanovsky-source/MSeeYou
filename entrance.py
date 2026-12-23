@@ -15,19 +15,32 @@ class Film:
     of memory."""
 
     def __init__(self, path):
-        self.file, self.number, self.latest = zipfile.ZipFile(path), None, None
+        self.file, self.recent, self.asked = zipfile.ZipFile(path), {}, 0.0
         self.names = sorted(self.file.namelist())
         self.times = np.array([int(name.removesuffix(".jpg")) for name in self.names]) / 1000
         self.long = float(self.times[-1])
+        # Nobody's there until then. The film begins half a second before somebody has been seen in two pictures
+        self.empty = float(min(0.3, self.times[max(0, np.count_nonzero(self.times < Entrance.BEFORE + 0.04) - 4)]))
         self.checked = False  # whether the camera is still where it was
 
     def picture(self, at):
-        """What could be seen this many seconds after it began."""
-        number = int(np.abs(self.times - at).argmin())
-        if number != self.number:
+        """What could be seen this many seconds after it began. In slow motion it's a mix of the two pictures around
+        that moment, or it would jerk."""
+        after = min(max(1, int(np.searchsorted(self.times, at))), len(self.times) - 1)
+        before = after - 1
+        share = float(np.clip((at - self.times[before]) / (self.times[after] - self.times[before]), 0, 1))
+        slow, self.asked = abs(at - self.asked) < self.times[after] - self.times[before], at
+        if not slow or not 0.1 < share < 0.9:
+            return self._read(after if share >= 0.5 else before)
+        # Time runs back, so the later one is still known from the last time
+        return cv2.addWeighted(self._read(after), share, self._read(before), 1 - share, 0)
+
+    def _read(self, number):
+        if number not in self.recent:
             data = np.frombuffer(self.file.read(self.names[number]), np.uint8)
-            self.number, self.latest = number, cv2.imdecode(data, cv2.IMREAD_COLOR)
-        return self.latest
+            self.recent = dict([*self.recent.items()][-1:])  # only two at a time
+            self.recent[number] = cv2.imdecode(data, cv2.IMREAD_COLOR)
+        return self.recent[number]
 
     def close(self):
         self.file.close()
