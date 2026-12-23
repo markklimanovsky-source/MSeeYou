@@ -19,6 +19,8 @@ project had a repository.
   itself over you. Then a web shoots at the camera, and you're gone.
 - New character: **Emberstep**, also MSeeYou's own. Hold up your thumb, index and middle finger, and you
   burst into smoke full of embers.
+- New character: **Quartzguard**, the third of MSeeYou's own. Cross your arms on your chest, and crystal
+  armour grows over you. Then a ring of light sweeps you away.
 - Gestures are measured by the size of your hand. So they work the same when you sit far from the camera or
   close to it, and with any webcam.
 - You keep your fingers while you disappear, also when you sit far from the camera.

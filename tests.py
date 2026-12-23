@@ -20,12 +20,12 @@ import voice
 import winbits
 from effect import (Bifrost, Dust, Flames, Glass, Illusion, OpticBlast, Rocks, Room, Shrink, Stretch,
                     Vanishing)
-from hands import (BurstDetector, CatchDetector, FINGERS, FlipDetector, HeldHand, PalmsDetector,
-                   PinchDetector, PullDetector, PunchDetector, SignDetector, TempleDetector, straightness,
-                   three_fingers, web_sign, with_hands)
+from hands import (BurstDetector, CatchDetector, CrossDetector, FINGERS, FlipDetector, HeldHand,
+                   PalmsDetector, PinchDetector, PullDetector, PunchDetector, SignDetector, TempleDetector,
+                   straightness, three_fingers, web_sign, with_hands)
 from smoke import Puff
 from snap import ClickDetector, SnapConfirmer, SnapDetector, measure
-from suits import WovenSuit
+from suits import CrystalSuit, WovenSuit
 
 FPS = 30
 RATES = 30, 15, 10  # pictures a second that the hands are looked for, also on a slow computer
@@ -600,6 +600,44 @@ class Signs(unittest.TestCase):
                 self.assertEqual(self.counted(lambda t: motion(t) if t > 0.5 else {}, fps), [], (what, fps))
 
 
+def crossed(tilt=40, curl=0.95, gap=0.05, y=0.75, size=1100):
+    """Two fists that lean outwards by this many degrees, with this much of the picture from the middle to each."""
+    hands = {}
+    for name, way in (("Left", -1), ("Right", 1)):
+        points = open_hand(0, curl=curl, tilt=way * tilt)
+        flat = points[:, :2] * size + (640 + way * gap * 1280, y * 720)
+        hands[name] = points, flat[0, 0] / 1280, flat[0, 1] / 720, flat
+    return hands
+
+
+class Crosses(unittest.TestCase):
+    """`motion` gives the hands at each moment."""
+
+    def counted(self, motion, fps=FPS, seconds=3.0):
+        return Pulls.counted(self, motion, fps, seconds, CrossDetector)
+
+    def test_crossed_arms_count_once(self):
+        for tilt in (20, 40, 60):
+            for size in (600, 1100, 1700):
+                for fps in RATES:
+                    def motion(t):
+                        return crossed(tilt, y=1.1 - 0.35 * ease(t, 0.5, 0.4), size=size) if t > 0.5 else {}
+                    self.assertEqual(len(self.counted(motion, fps)), 1, (tilt, size, fps))
+        self.assertEqual(len(self.counted(lambda t: {} if t < 0.5 or 0.7 < t < 0.85 else crossed())), 1)
+
+    def test_other_arms_do_nothing(self):
+        cases = {
+            "a boxer": lambda t: crossed(tilt=-25), "fists straight up": lambda t: crossed(tilt=0),
+            "open hands": lambda t: crossed(curl=0), "fists far apart": lambda t: crossed(gap=0.3, size=700),
+            "fists pointing down": lambda t: crossed(tilt=130), "one fist": lambda t: {"Left": crossed()["Left"]},
+            "only for a moment": lambda t: crossed() if t < 0.8 else {},
+            "swinging": lambda t: crossed(y=0.7 + 0.15 * np.sin(t * 2 * np.pi / 0.8)),
+        }
+        for what, motion in cases.items():
+            for fps in RATES:
+                self.assertEqual(self.counted(lambda t: motion(t) if t > 0.5 else {}, fps), [], (what, fps))
+
+
 # Pixels of the right and left eye, nose, mouth, right and left ear of the person in `scene`
 FACE = np.float32([(600, 270), (680, 270), (640, 315), (640, 350), (545, 285), (735, 285)])
 
@@ -696,7 +734,7 @@ class Distances(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
         result = unittest.TestResult()
-        for case in (Flips, Catches, Bursts, Pinches, Pulls, Punches, Palms, Temples, Signs):
+        for case in (Flips, Catches, Bursts, Pinches, Pulls, Punches, Palms, Temples, Signs, Crosses):
             unittest.defaultTestLoader.loadTestsFromTestCase(case).run(result)
         self.assertGreater(result.testsRun, 25)
         self.assertEqual([(str(test), why.splitlines()[-1]) for test, why in result.failures + result.errors], [])
@@ -1289,14 +1327,42 @@ class Suits(unittest.TestCase):
         self.assertGreater(np.median(web[mask > 0.9]), 120)  # nothing of you can be seen behind the web
         self.assertFalse(petrol(1.8, 590, 190) or petrol(1.8, 690, 190))
 
-    def test_it_also_works_without_a_face_or_hands_or_anybody(self):
+    def test_crystal_covers_you_and_then_a_ring_takes_you_away(self):
+        room, frame, mask = scene()
+        effect, times, seen = CrystalSuit(room, mask, 1, 0.1, 1.5, seed=2, rest=0.2, face=FACE), [], []
+        effect.fingers = [flat for *_, flat in crossed(y=0.85).values()]
+        effect.hands = [flat.mean(axis=0) for flat in effect.fingers]
+        self.assertIs(effect.step(frame, mask, 1 / FPS), frame)
+        while not effect.finished:
+            self.assertLess(effect.clock, 4)
+            start = time.perf_counter()
+            picture = effect.step(frame, mask.copy() if effect.needs_person else None, 1 / FPS)
+            times.append(1000 * (time.perf_counter() - start))
+            self.assertEqual((picture.shape, picture.dtype), (room.shape, np.uint8))
+            if effect.clock >= effect.seconds:
+                np.testing.assert_array_equal(picture, room)
+            seen.append((effect.clock, picture))
+        print(f"\n  crystal: {np.median(times):.1f} ms typical, {max(times):.1f} ms worst")
+
+        def of_you(when):
+            picture = min(seen, key=lambda one: abs(one[0] - when))[1]
+            return np.abs(picture.astype(int) - room).max(axis=2) > 14
+        you, outside = mask > 0.9, cv2.dilate((mask > 0.02).astype(np.uint8), np.ones((61, 61))) == 0
+        self.assertGreater(of_you(1.4)[you].mean(), 0.85)
+        self.assertLess(of_you(1.0)[outside].mean(), 0.002)
+        left = [of_you(1.5 + late)[you].mean() for late in (0.05, 0.2, 0.35)]
+        self.assertTrue(left[0] > left[1] > left[2], left)  # the ring takes more and more of you
+        self.assertLess(of_you(1.5 + CrystalSuit.SWEEPS + 0.03)[you].mean(), 0.05)
+
+    def test_they_also_work_without_a_face_or_hands_or_anybody(self):
         room, frame, mask = scene()
         nobody = np.zeros_like(mask)
-        for person, face in ((mask, None), (mask, FACE), (nobody, None), (nobody, FACE)):
-            effect = WovenSuit(room, person, -1, 0.05, 1.6, seed=1, face=face)
-            while not effect.finished:
-                picture = effect.step(frame, person.copy() if effect.needs_person else None, 0.1)
-            np.testing.assert_array_equal(picture, room)
+        for kind in (WovenSuit, CrystalSuit):
+            for person, face in ((mask, None), (mask, FACE), (nobody, None), (nobody, FACE)):
+                effect = kind(room, person, -1, 0.05, 1.6, seed=1, face=face)
+                while not effect.finished:
+                    picture = effect.step(frame, person.copy() if effect.needs_person else None, 0.1)
+                np.testing.assert_array_equal(picture, room)
 
 
 class Smokes(unittest.TestCase):
@@ -1871,19 +1937,20 @@ class Leaving(unittest.TestCase):
         self.run_for(5)
         self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
 
-    def test_threadline_and_emberstep_leave_with_their_own_signs(self):
-        eyes, bent = self.app.eyes, [None]
-        eyes.hands.side_effect = lambda frame: {} if bent[0] is None else signing(bent[0])
+    def test_the_own_heroes_leave_with_their_own_gestures(self):
+        eyes, shown = self.app.eyes, [{}]
+        eyes.hands.side_effect = lambda frame: shown[0]
         self.app.watcher.video_on = True
-        web, three = (0, 0.95, 0.95, 0), (0, 0, 0.95, 0.95)
-        for name, wrong, right, kind in (("threadline", three, web, WovenSuit), ("emberstep", web, three, Puff)):
+        web, three, arms = signing(), signing((0, 0, 0.95, 0.95)), crossed()
+        for name, wrong, right, kind in (("threadline", three, web, WovenSuit), ("emberstep", arms, three, Puff),
+                                         ("quartzguard", web, arms, CrystalSuit)):
             self.app.pick(name)
             self.presses.clear()
-            for bent[0], state in ((None, "live"), (wrong, "live"), (None, "live"), (right, "leaving")):
+            for shown[0], state in (({}, "live"), (wrong, "live"), ({}, "live"), (right, "leaving")):
                 self.run_for(0.7)
-                self.assertEqual((self.app.state, self.presses), (state, []), (name, bent[0]))
+                self.assertEqual((self.app.state, self.presses), (state, []), name)
             self.assertIsInstance(self.app.effect, kind)
-            bent[0] = None
+            shown[0] = {}
             self.run_for(6)
             self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
             self.app.watcher.video_on = False
@@ -2024,6 +2091,21 @@ class Leaving(unittest.TestCase):
             self.assertAlmostEqual(hero.starts, starts, delta=0.06)
             self.assertAlmostEqual(hero.seconds, hero.starts + hero.LASTS)
             self.assertLessEqual(len(samples) / sound.RATE, hero.seconds + 1.01)
+
+    def test_the_ring_bursts_when_its_sound_is_loudest(self):
+        from characters import Quartzguard
+        part = lambda s, level: np.full((int(s * sound.RATE), 2), level, np.float32)
+        for parts, bursts in (((part(.3, .6), part(1.1, .1), part(.5, .6)), 1.4), ((part(.5, .6), part(1, .01)), 1.5),
+                              ((part(4, .5),), 1.1), ((part(4, .1), part(.5, .6)), 2.5)):
+            hero = Quartzguard({})
+            with mock.patch.object(sound, "yours", lambda *_: np.concatenate(parts)):
+                samples = hero.sounds(Path("nowhere"))[1]
+            self.assertAlmostEqual(hero.bursts, bursts, delta=0.06)
+            self.assertAlmostEqual(hero.seconds, hero.bursts + CrystalSuit.ENDS)
+            self.assertLessEqual(len(samples) / sound.RATE, hero.seconds + 1.01)
+        hero = Quartzguard({})
+        hero.sounds(Path("nowhere"))
+        self.assertAlmostEqual(hero.bursts, 1.5, delta=0.06)  # its own sound leaves time for the crystal
 
     def test_the_flames_follow_their_sound(self):
         from characters import HumanTorch

@@ -169,7 +169,7 @@ class Suit(Covering):
             for finger in self.FINGERS:
                 line = np.ones((h, w), np.uint8)
                 cv2.polylines(line, [np.int32(flat[list(finger)] - (x, y))], False, 0)
-                away = cv2.distanceTransform(line, cv2.DIST_L2, 3) / (0.14 * palm)
+                away = np.minimum(cv2.distanceTransform(line, cv2.DIST_L2, 3) / (0.14 * palm), 9)
                 high = np.maximum(high, 0.14 + 0.18 * np.sqrt(np.maximum(1 - away * away, 0)))
             thick[y:y + h, x:x + w] = palm * high
         return hand, arm, thick, flat, palm, back
@@ -565,3 +565,103 @@ class WovenSuit(Suit):
             light, net = (cv2.blur(layer, (1, int(70 * off) + 1)) for layer in (light, net))
         cv2.multiply(picture, cv2.bitwise_not(net), picture, scale=1 / 255)
         cv2.add(picture, light, picture)
+
+
+class CrystalSuit(Suit):
+    """Crossed arms put a suit of crystal on you. Its edges light up, and a ring of light bursts out of your chest and
+    takes you with it."""
+
+    SWEEPS = 0.55  # seconds until the ring has left the picture
+    ENDS = SWEEPS + 0.20  # how long it lasts after the burst
+    ROSE, MINT, GLOW = np.float32([(112, 52, 158), (132, 150, 62), (190, 255, 150)])
+    GLOVE = 84, 34, 122
+    # The right half, in `unit`: across and down from the middle of the eyes. An eye, and half the stone on the brow
+    EYE = (0.20, 0.12), (0.95, -0.20), (1.00, 0.04), (0.42, 0.25)
+    STONE = (0, -1.15), (0.20, -0.78), (0, -0.42)
+
+    def __init__(self, room, person, side, starts=0.05, bursts=1.5, seed=None, rest=0.0, face=None):
+        """The suit starts at `starts` seconds, and the ring at `bursts`."""
+        super().__init__(room, person, side, starts, max(starts + 0.4, bursts - 0.40), bursts + self.ENDS, seed, rest,
+                         face)
+        self.bursts, self.usual, self.far = bursts, None, None
+
+    def step(self, frame, person, dt):
+        self.clock += dt
+        if not self._stopped(frame, person, self._fit, self._swell, self._paint, self._light, self._weave):
+            return frame
+        if self.clock >= self.seconds:
+            return self.room.copy()
+        late = self.clock - self.bursts
+        while self.work and late > -0.1:
+            self.work.pop(0)()
+        picture = self.frozen.copy()
+        if self.still is not None and not self.work:
+            self.usual = self.suit if self.usual is None else self.usual
+            strong = float(smoothstep((late + 0.38) / 0.34))
+            self.suit = cv2.addWeighted(self.usual, 1, self.edges, 0.75 * strong, 0) if strong else self.usual
+            self._wear(picture)
+        if late > 0:
+            self._sweep(picture, late)
+        return picture
+
+    def _paint(self):
+        w, h = self.place[2:]
+        unit, rng, (across, down) = self.unit, self.rng, self.size
+        self.paint, self.lines = np.zeros((h, w, 3), np.uint8), np.zeros((h, w), np.uint8)
+        cuts, bumps = np.zeros((h, w), np.uint8), np.zeros((down, across), np.float32)
+
+        # Every facet has its own colour, and stands out a bit more or less than the ones around it
+        many = int(np.clip(w * h / (0.62 * unit) ** 2, 30, 420))
+        plan = cv2.Subdiv2D((-9, -9, w + 18, h + 18))
+        plan.insert([(float(x), float(y)) for x, y in rng.uniform((0, 0), (w, h), (many, 2))])
+        thin = max(1, round(0.024 * unit))
+        for facet in plan.getVoronoiFacetList([])[0]:
+            facet, mix = np.clip(facet, -4000, 4000), rng.beta(0.7, 0.7)
+            colour = (self.ROSE + mix * (self.MINT - self.ROSE)) * rng.uniform(0.62, 1.12)
+            cv2.fillConvexPoly(self.paint, at(facet), np.clip(colour, 0, 255).tolist(), *PRECISE)
+            cv2.fillConvexPoly(bumps, np.int32(facet / 2), float(rng.uniform(0, 0.11 * unit)))
+            cv2.polylines(cuts, [at(facet)], True, 255, thin, *PRECISE)
+
+        shine, rims = np.zeros((h, w), np.uint8), np.zeros((h, w), np.uint8)
+        stone = np.float32([*self.STONE, (-self.STONE[1][0], self.STONE[1][1])])
+        for part in (np.float32(self.EYE), np.float32(self.EYE) * (-1, 1), stone):
+            part = [at(self._on_face(part))]
+            cv2.polylines(rims, part, True, 255, max(2, round(0.16 * unit)), *PRECISE)
+            cv2.fillPoly(rims, part, 255, *PRECISE)
+            cv2.fillPoly(shine, part, 255, *PRECISE)
+        for hand, arm, *_ in self.gloves:  # smooth and darker, so that you can see your arms on your chest
+            over = cv2.resize(cv2.max(hand, arm), (w, h), interpolation=cv2.INTER_LINEAR)
+            plain = cv2.addWeighted(self.paint, 0.25, np.full_like(self.paint, self.GLOVE), 0.75, 0)
+            self.paint, bumps = blend(self.paint, plain, three(over)), np.where(hand > 127, 0.04 * unit, bumps)
+            shine, rims, cuts = (cv2.min(part, cv2.bitwise_not(over)) for part in (shine, rims, cuts))
+            cv2.polylines(cuts, [at(2 * edge.astype(np.float32)) for edge in
+                                 cv2.findContours(hand, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]], True, 255,
+                          thin, *PRECISE)
+        self.paint = blend(self.paint, np.full_like(self.paint, (44, 34, 40)), three(rims))
+        cuts = cv2.subtract(cuts, rims)
+        small = cv2.resize(rims, self.size, interpolation=cv2.INTER_AREA).astype(np.float32) / 255
+        self.bumps = bumps * (1 - small) + 0.05 * unit * small
+        self.glows = tinted(cv2.max(cv2.convertScaleAbs(cuts, alpha=0.22), shine), 0.8 * self.lit * self.GLOW)
+        self.edges = tinted(cv2.max(cv2.max(cuts, shine), cv2.blur(cuts, (int(0.16 * unit) + 1,) * 2)), self.GLOW)
+
+    def _sweep(self, picture, late):
+        """A ring of light grows from your chest. Behind it, the room is empty, and it bends what's in front."""
+        if self.far is None:
+            self.heart = self.neck + (0, 1.5 * self.unit) if self.still is not None \
+                else np.float32([0.5 * self.width, 0.6 * self.height])
+            across, down = (np.arange(n, dtype=np.float32) - middle for n, middle in
+                            zip((self.width, self.height), self.heart))
+            far = np.hypot(across[None], down[:, None])
+            self.far = cv2.convertScaleAbs(far, alpha=255 / float(far.max()))
+        now = 1.12 * (late / self.SWEEPS) ** 0.85
+        inside = np.clip((now - self.LEVELS) / 0.05, 0, 1)
+        ring = np.exp(-((self.LEVELS - now) / 0.045) ** 2)
+        settle = float(smoothstep(late / self.ENDS))
+        empty = cv2.addWeighted(self.behind, 1 - settle, self.room, settle, 0)
+        gone, band, bright = (cv2.LUT(self.far, (255 * share).astype(np.uint8)) for share in
+                              (inside, ring, ring ** 3 * min(1.0, 1.6 - 1.2 * now)))
+        picture[:] = blend(picture, empty, three(gone))
+        x, y = self.heart
+        larger = cv2.warpAffine(picture, np.float32([[1.06, 0, -0.06 * x], [0, 1.06, -0.06 * y]]),
+                                (self.width, self.height), borderMode=cv2.BORDER_REPLICATE)
+        picture[:] = cv2.add(blend(picture, larger, three(band)), tinted(bright, 0.85 * self.GLOW))

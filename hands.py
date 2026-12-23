@@ -485,7 +485,7 @@ class SignDetector:
 
     def update(self, t, hands):
         """Returns the name of the hand, or None."""
-        looks = {name: look_at(t, *hand) for name, hand in hands.items() if self.sign(hand[0])}
+        looks = self._showing(t, hands)
         if not looks:
             self.away = t if self.away is None else self.away  # a frame or two can be a mistake
             if t - self.away >= self.AWAY:
@@ -499,3 +499,28 @@ class SignDetector:
             self.reset()
             return name
         return None
+
+    def _showing(self, t, hands):
+        return {name: look_at(t, *hand) for name, hand in hands.items() if self.sign(hand[0])}
+
+
+class CrossDetector(SignDetector):
+    """Your arms are crossed on your chest for a moment, with both fists up."""
+
+    LEAN, UP, NEAR = 0.20, 0.30, 4.5  # palm lengths: how far a fist leans outwards and up, and how near they are
+
+    def __init__(self):
+        super().__init__(None)
+
+    def _showing(self, t, hands):
+        if len(hands) != 2 or any(len(hand) < 4 for hand in hands.values()):
+            return {}
+        fists = sorted(hands.values(), key=lambda hand: hand[3][9][0])
+        for way, (points, _, _, flat) in zip((-1, 1), fists):
+            right, down = (flat[9] - flat[0]) / palm_length(flat)
+            bent = np.mean([straightness(points, finger) for finger in FINGERS])
+            # Crossed arms lean away from each other. A boxer's fists lean towards each other
+            if way * right < self.LEAN or down > -self.UP or bent > 0.78:
+                return {}
+        looks = {name: look_at(t, *hand) for name, hand in hands.items()}
+        return looks if apart(*looks.values()) < self.NEAR else {}
