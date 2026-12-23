@@ -5,6 +5,8 @@ project had a repository.
 
 ## Unreleased
 
+## 0.5.1
+
 - Spider-Man's web used to be over in a blink. Now you can see it shoot out of your wrist on a strand, fly to
   the middle and open up over the whole picture.
 
