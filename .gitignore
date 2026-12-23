@@ -13,6 +13,7 @@ dist/
 /torch.*
 /fantastic.*
 /invisible.*
+/thing.*
 # Personal recordings
 test-recording.csv
 trace-*.csv

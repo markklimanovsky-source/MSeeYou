@@ -186,8 +186,11 @@ class Vanishing:
         nobody's there. Its colours already have the share that they cover."""
         hole = grow(person, 22)
         self.behind = cv2.blendLinear(frame, self.room, 1 - hole, hole)
-        # Only what's near a part that's surely you, or bits of your chair would come along
-        sure = cv2.resize((person > 0.9).astype(np.uint8), None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA)
+        # Only what's near a part that's surely you, or bits of your chair would come along. For this everyone is
+        # made equally large, or people further away would lose their fingers
+        sure = (person > 0.9).astype(np.uint8)
+        scale = float(np.clip(140 / (np.sqrt(np.count_nonzero(sure)) + 1), 0.2, 1))
+        sure = cv2.resize(sure, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
         sure = cv2.dilate(cv2.erode(sure, np.ones((3, 3), np.uint8)), np.ones((7, 7), np.uint8))
         sure = cv2.GaussianBlur(sure.astype(np.float32), (3, 3), 0)
         solid = smoothstep((person - 0.45) / 0.45) * cv2.resize(sure, person.shape[::-1])
@@ -1299,3 +1302,320 @@ class Glass(Vanishing):
                            for b, l in zip(self.BLUE, self.LIGHT)])
         picture[box] = cv2.add(cv2.multiply(seen, cv2.cvtColor(keep, cv2.COLOR_GRAY2BGR), scale=1 / 255),
                                cv2.resize(added, size))
+
+
+class Rocks(Vanishing):
+    """The punch stops you in place. Orange plates of rock spread over you from your hands, until they crack
+    and all of it comes down, out of the picture."""
+
+    SPREAD = 0.50  # seconds until all of you is rock
+    FALL = 1.0  # seconds from when it breaks until the last piece is out of the picture
+    WEIGHT = 2600.0  # pixels a second that a falling piece gets faster, each second
+    PIECES = 64
+    MARGIN = 10  # pixels that the rock can be larger than you
+    DARK, BRIGHT = np.float32([30, 74, 160]), np.float32([84, 158, 240])
+    DUST = 150, 178, 204
+
+    def __init__(self, room, person, side, starts=0.05, breaks=0.9, seed=None, rest=0.0, face=None):
+        """The rock starts to spread at `starts` seconds and breaks at `breaks`. `face` has the pixels of the
+        eyes, nose, mouth and ears."""
+        super().__init__(room, person, side, breaks + self.FALL, seed)
+        self.starts, self.breaks, self.rest, self.person, self.face = starts, breaks, rest, person, face
+        self.work, self.pieces, self.stones, self.rock = [], [], (), None
+        self.waits = np.full(256, np.inf, np.float32)  # how long after it breaks each piece starts to fall
+
+    @property
+    def finished(self):
+        return self.clock >= self.seconds + max(0.1, self.rest)
+
+    def step(self, frame, person, dt):
+        """The next picture. `person` is only needed until the rock starts to spread."""
+        self.clock += dt
+        if self.clock < self.starts:
+            self.person = self.person if person is None else person
+            return frame
+        if self.needs_person:
+            self._cut_out(frame, self.person if person is None else person)
+            self.needs_person, self.frozen = False, frame
+            self.lit = float(np.clip(0.5 + frame[::8, ::8].mean() / 220, 0.6, 1.0))  # darker in a dark room
+            if self.still is not None:
+                self.work = [self._carve, self._break_up, self._stir]
+        elif self.work:  # one after the other, so the picture doesn't stop for long
+            self.work.pop(0)()
+        if self.clock >= self.seconds:
+            return self.room.copy()
+        while self.work and self.clock > self.breaks - 0.2:
+            self.work.pop(0)()
+        spread = (self.clock - self.starts) / self.SPREAD
+        settle = float(smoothstep(1.2 * (self.clock - self.breaks) / self.FALL))
+        around = float(smoothstep((spread - 0.3) / 0.7))  # where your edges stick out of the rock
+        picture = cv2.addWeighted(self.frozen, 1 - around, self.behind, around, 0) if around < 1 \
+            else cv2.addWeighted(self.behind, 1 - settle, self.room, settle, 0)
+        if self.rock is not None:
+            self._stand(picture, spread)
+            for piece in self.pieces:
+                self._drop(picture, piece, self.clock - self.breaks - piece[-1])
+            self._pebbles(picture)
+            self._dusty(picture)
+        return picture
+
+    def _carve(self):
+        """Divide you into plates, and work out how they look."""
+        x, y, w, h = self.box
+        left, top = max(0, x - self.MARGIN), max(0, y - self.MARGIN)
+        w, h = min(self.width, x + w + self.MARGIN) - left, min(self.height, y + h + self.MARGIN) - top
+        solid = np.zeros((h, w), np.float32)
+        solid[y - top:y - top + self.box[3], x - left:x - left + self.box[2]] = self.still[1]
+        w, h = w // 2 * 2, h // 2 * 2
+        self.place = left, top, w, h
+        size = w // 2, h // 2  # it's worked out at half the size
+        solid = cv2.resize(solid[:h, :w], size, interpolation=cv2.INTER_AREA)
+        body = cv2.dilate((solid > 0.5).astype(np.uint8), np.ones((5, 5), np.uint8))
+        gap = float(np.clip(np.sqrt(np.count_nonzero(body)) / 13, 9, 30))  # from plate to plate
+        seeds = self._seeds(size, gap)
+        spots = np.ones(size[::-1], np.uint8)
+        spots[seeds[:, 1], seeds[:, 0]] = 0
+        plates = cv2.distanceTransformWithLabels(spots, cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)[1]
+        self.seeds = np.zeros((len(seeds) + 1, 2), np.float32)
+        self.seeds[plates[seeds[:, 1], seeds[:, 0]]] = seeds
+        rows, columns = np.mgrid[:size[1], :size[0]].astype(np.float32)
+        wobble = [cv2.resize(self.rng.uniform(-1, 1, (round(size[1] / gap * 2) + 2, round(size[0] / gap * 2) + 2))
+                             .astype(np.float32), size, interpolation=cv2.INTER_CUBIC) for _ in range(2)]
+        plates = cv2.remap(plates.astype(np.uint16), columns + 0.16 * gap * wobble[0],
+                           rows + 0.16 * gap * wobble[1], cv2.INTER_NEAREST, borderMode=cv2.BORDER_REPLICATE)
+        self.plates = cv2.medianBlur(plates, 5)  # each spot goes to whichever plate has most around it
+
+        crack = np.zeros(size[::-1], np.uint8)
+        crack[:, 1:] |= self.plates[:, 1:] != self.plates[:, :-1]
+        crack[1:] |= self.plates[1:] != self.plates[:-1]
+        deep = cv2.GaussianBlur(cv2.distanceTransform(1 - crack, cv2.DIST_L2, 3), (0, 0), 0.8)
+        grain = cv2.GaussianBlur(self.rng.normal(0, 1, size[::-1]).astype(np.float32), (0, 0), 1.1)
+        height = 1 - (1 - np.clip(deep / (0.30 * gap), 0, 1)) ** 2 + 0.22 * grain
+        right, below = (cv2.Sobel(height, cv2.CV_32F, *way, ksize=3, scale=1 / 8) for way in ((1, 0), (0, 1)))
+        light = 0.52 + 0.42 * np.clip(0.30 * gap * (0.55 * right + 0.83 * below), -1, 1)  # from the top left
+        light += self.rng.normal(0, 0.085, len(self.seeds)).astype(np.float32)[self.plates]
+        light = light * self._features(self.frozen[top:top + h, left:left + w], solid, size)
+        edge = cv2.distanceTransform(body, cv2.DIST_L2, 3)
+        light *= 0.62 + 0.38 * np.clip(edge / (0.45 * gap), 0, 1)  # you're round
+        if self.face is not None:
+            around, eyes, there = self._look(size)
+            light *= around
+
+        shades = np.linspace(0, 1.6, 256)[:, None]
+        shades = self.DARK * shades * 1.7 + (self.BRIGHT - self.DARK) * np.clip(shades * 1.5 - 0.35, 0, 1.25)
+        shades = np.clip(self.lit * shades, 0, 255).astype(np.uint8)[:, None]
+
+        def rock(width):
+            shade = light * (0.12 + 0.88 * smoothstep(deep / width))
+            colour = cv2.applyColorMap(cv2.convertScaleAbs(shade, alpha=255 / 1.6), shades)
+            return cv2.resize(colour, (w, h), interpolation=cv2.INTER_CUBIC)
+        self.rock, self.cracked = rock(0.07 * gap + 0.6), rock(0.24 * gap + 1.2)
+        if self.face is not None:  # they close when it cracks
+            there = cv2.cvtColor(there, cv2.COLOR_GRAY2BGR)
+            self.rock = cv2.add(cv2.multiply(self.rock, cv2.bitwise_not(there), scale=1 / 255),
+                                cv2.multiply(eyes, there, scale=1 / 255))
+        self.shape = cv2.resize(cv2.GaussianBlur(body * 255, (3, 3), 0), (w, h), interpolation=cv2.INTER_LINEAR)
+
+        # The nearer a plate is to your hands, the sooner it's there
+        starts = (np.float32(self.hands) - (left, top)) / 2 if len(self.hands) else np.float32([(size[0] / 2, size[1])])
+        away = np.min([np.hypot(*(self.seeds - start).T) for start in starts], axis=0)
+        inside = np.zeros(len(self.seeds), bool)
+        inside[np.unique(self.plates[body > 0])] = True
+        self.turns = 0.85 * away / max(1.0, away[inside].max()) + self.rng.uniform(0, 0.12, len(away))
+        self.inside = inside
+
+    def _seeds(self, size, gap):
+        """The middles of the plates: about as far from each other everywhere, but smaller ones in your face."""
+        fine = 0.8 * gap
+        spots = np.stack(np.meshgrid(np.arange(0, size[0] / fine + 1), np.arange(0, size[1] / fine + 1)), -1)
+        spots = fine * (spots.reshape(-1, 2) + self.rng.uniform(-0.5, 0.5, (spots.shape[0] * spots.shape[1], 2)))
+        spots = np.unique(np.round(spots).astype(int), axis=0)
+        spots = spots[np.all((spots >= 0) & (spots < size), axis=1)]
+        spots = self.rng.permutation(spots) if len(spots) else np.int64([(size[0] // 2, size[1] // 2)])
+        space = np.full(len(spots), 1.15 * gap)
+        if self.face is not None:
+            middle = (self.face[:4].mean(axis=0) - self.place[:2]) / 2
+            wide = 0.75 * np.linalg.norm(self.face[4] - self.face[5]) / 2
+            space[np.hypot(*(spots - middle).T) < wide] = 0.75 * gap
+        kept, places, near = [0], np.full(len(spots), np.inf, np.complex64), spots @ np.complex64([1, 1j])
+        for i, spot in enumerate(near):
+            if i and np.abs(places[:len(kept)] - spot).min() > space[i]:
+                kept.append(i)
+            places[len(kept) - 1] = near[kept[-1]]
+        return spots[kept]
+
+    def _look(self, size):
+        """The Thing's blue eyes, under a brow of rock. Returns how light it is around them, their picture, and how
+        much of it covers the rock."""
+        left, top, w, h = self.place
+        across = self.face[1] - self.face[0]
+        wide = max(np.linalg.norm(across), 0.42 * np.linalg.norm(self.face[4] - self.face[5]))
+        tilt = float(np.degrees(np.arctan2(across[1], across[0])))
+        up = np.float32([across[1], -across[0]]) / max(1e-3, np.linalg.norm(across))
+
+        def oval(picture, middle, high, tall, tone=255, shrink=1):
+            middle, axes = (middle - (left, top)) / shrink, wide * np.float32([high, tall]) / shrink
+            cv2.ellipse(picture, [int(16 * v) for v in middle], [max(1, int(16 * v)) for v in axes], tilt, 0, 360,
+                        tone, -1, cv2.LINE_AA, 4)
+        eyes, there = np.zeros((h, w, 3), np.uint8), np.zeros((h, w), np.uint8)
+        dark, bright = np.zeros(size[::-1], np.uint8), np.zeros(size[::-1], np.uint8)
+        for eye in self.face[:2]:
+            oval(there, eye, 0.21, 0.10)
+            for high, tall, tone, higher in ((0.3, 0.3, (150, 172, 190), 0), (0.115, 0.115, (92, 58, 26), 0),
+                                             (0.095, 0.095, (222, 150, 66), 0), (0.045, 0.045, (18, 14, 12), 0),
+                                             (0.022, 0.022, (255, 255, 255), 0.035)):
+                oval(eyes, eye + higher * wide * up, high, tall, tone)
+            oval(dark, eye + 0.05 * wide * up, 0.36, 0.23, shrink=2)
+            oval(bright, eye + 0.42 * wide * up, 0.48, 0.13, shrink=2)
+        if not len(self.hands) or min(np.linalg.norm(hand - self.face[3]) for hand in self.hands) > 1.4 * wide:
+            oval(dark, self.face[3], 0.44, 0.07, shrink=2)  # your mouth, unless your hands are in front of it
+        there = cv2.GaussianBlur(there, (0, 0), 0.012 * wide + 0.4)
+        dark, bright = (cv2.GaussianBlur(part, (0, 0), 0.03 * wide + 0.4) / np.float32(255)
+                        for part in (dark, bright))
+        return (1 - 0.88 * dark) * (1 + 0.30 * bright), eyes, there
+
+    @staticmethod
+    def _features(frame, solid, size):
+        """How light each part of you is compared to the rest, whatever you wear, and your eyes, nose and
+        mouth. So it's still you."""
+        grey = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), size, interpolation=cv2.INTER_AREA) \
+            .astype(np.float32)
+
+        def smooth(blur, smaller=1):
+            parts = cv2.merge([grey * solid, solid])
+            parts = cv2.resize(parts, None, fx=1 / smaller, fy=1 / smaller, interpolation=cv2.INTER_AREA)
+            parts = cv2.GaussianBlur(parts, (0, 0), blur / smaller)
+            return cv2.resize(parts[..., 0] / (parts[..., 1] + 0.02), size, interpolation=cv2.INTER_LINEAR)
+        fine, coarse = smooth(1.3), smooth(11, 4)
+        you = solid > 0.6
+        low, high = np.percentile(coarse[you], (4, 96)) if np.any(you) else (0, 255)
+        detail = fine - coarse
+        detail = np.clip(detail / (2.2 * float(np.std(detail[you])) + 6), -1, 1) if np.any(you) else detail
+        return 0.80 + 0.34 * np.clip((coarse - low) / (high - low + 25), 0, 1) + 0.36 * detail
+
+    def _break_up(self):
+        """Which plates stay together when it breaks, and where each piece goes."""
+        left, top, w, h = self.place
+        inside = np.nonzero(self.inside)[0]
+        middles = self.seeds[self.rng.permutation(inside)[:self.PIECES]]
+        nearest = np.argmin(np.linalg.norm(self.seeds[:, None] - middles[None], axis=2), axis=1).astype(np.uint8)
+        self.parts = nearest[self.plates]
+        whole = cv2.merge([*cv2.split(self.cracked), np.full((h, w), 255, np.uint8)])
+        for number in range(len(middles)):
+            part = cv2.compare(self.parts, number, cv2.CMP_EQ)
+            x, y, wide, high = cv2.boundingRect(part)
+            if not wide:
+                continue
+            part = cv2.copyMakeBorder(part[y:y + high, x:x + wide], 1, 1, 1, 1, cv2.BORDER_REPLICATE)
+            part = cv2.resize(part, None, fx=2, fy=2, interpolation=cv2.INTER_LINEAR)[2:-2, 2:-2]
+            box = np.s_[2 * y:2 * (y + high), 2 * x:2 * (x + wide)]
+            mask = cv2.multiply(part, self.shape[box][:2 * high, :2 * wide], scale=1 / 255)
+            a, b, wide, high = cv2.boundingRect(mask)
+            if wide < 3 or high < 3:
+                continue
+            x, y, mask = 2 * x + a, 2 * y + b, mask[b:b + high, a:a + wide]
+            tile = cv2.multiply(whole[y:y + high, x:x + wide], cv2.merge([mask] * 4), scale=1 / 255)
+            tile = cv2.copyMakeBorder(tile, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
+            at = np.float32([left + x + wide / 2, top + y + high / 2])
+            reach = 0.5 * np.hypot(wide, high) + 2
+            low = (self.height - at[1]) / max(1, self.height - top)  # 0 at the bottom, 1 at the top of you
+            speed = np.float32([self.rng.normal(0, 55) + 90 * (at[0] - left - w / 2) / w, -self.rng.uniform(0, 90)])
+            down = max(0.0, self.height + reach - at[1])  # how far until it's gone, and how long that takes
+            takes = (-speed[1] + np.sqrt(speed[1] ** 2 + 2 * self.WEIGHT * down)) / self.WEIGHT
+            wait = float(np.clip(0.20 * low + self.rng.uniform(0, 0.09), 0, max(0.0, self.FALL - 0.03 - takes)))
+            self.waits[number] = wait
+            self.pieces.append((tile, at, reach, speed, self.rng.normal(0, 130), wait))
+        self.pieces.sort(key=lambda piece: -piece[1][1])  # those from higher up fall in front of the others
+
+    def _stand(self, picture, spread):
+        """Draw the plates that are there already, and haven't fallen yet."""
+        left, top, w, h = self.place
+        late = self.clock - self.breaks
+        if late > self.waits[np.isfinite(self.waits)].max(initial=0):
+            return
+        shape = self.shape
+        if spread < 1.15:
+            there = np.clip((spread * 1.05 - self.turns) / 0.05, 0, 1)
+            shown = cv2.resize((255 * there).astype(np.uint8)[self.plates], (w, h), interpolation=cv2.INTER_LINEAR)
+            shape = cv2.multiply(shape, shown, scale=1 / 255)
+        if late > 0:
+            still = cv2.LUT(self.parts, np.where(self.waits > late, 255, 0).astype(np.uint8))
+            shape = cv2.multiply(shape, cv2.resize(still, (w, h), interpolation=cv2.INTER_LINEAR), scale=1 / 255)
+        wide = float(smoothstep((late + 0.30) / 0.28))  # the cracks get wider
+        rock = self.rock if wide <= 0 else cv2.addWeighted(self.rock, 1 - wide, self.cracked, wide, 0)
+        if spread < 1.4:  # each plate is brighter when it has just appeared
+            fresh = 90 * np.exp(-np.maximum(0, spread - self.turns) / 0.13) * (self.turns < spread)
+            fresh = cv2.resize(fresh.astype(np.uint8)[self.plates], (w, h), interpolation=cv2.INTER_LINEAR)
+            rock = cv2.add(rock, cv2.cvtColor(fresh, cv2.COLOR_GRAY2BGR))
+        shake = np.zeros(2, int) if late < -0.22 or late > 0 else np.round(self.rng.normal(0, 1.3, 2)).astype(int)
+        x, y = np.clip((left, top) + shake, 0, (self.width - w, self.height - h))
+        box = np.s_[y:y + h, x:x + w]
+        shape = cv2.cvtColor(shape, cv2.COLOR_GRAY2BGR)
+        picture[box] = cv2.add(cv2.multiply(rock, shape, scale=1 / 255),
+                               cv2.multiply(picture[box], cv2.bitwise_not(shape), scale=1 / 255))
+
+    def _drop(self, picture, piece, t):
+        """Draw a piece that has been falling for `t` seconds."""
+        tile, at, reach, speed, spin, _ = piece
+        x, y = at + speed * max(0.0, t)
+        y += 0.5 * self.WEIGHT * max(0.0, t) ** 2
+        x0, x1 = max(0, int(x - reach)), min(self.width, int(x + reach) + 1)
+        y0, y1 = max(0, int(y - reach)), min(self.height, int(y + reach) + 1)
+        if t <= 0 or x0 >= x1 or y0 >= y1:
+            return
+        middle = tile.shape[1] / 2 - 0.5, tile.shape[0] / 2 - 0.5
+        turn = cv2.getRotationMatrix2D(middle, spin * t, 1.0)
+        turn[:, 2] += x - middle[0] - x0, y - middle[1] - y0
+        tile = cv2.warpAffine(tile, turn, (x1 - x0, y1 - y0), flags=cv2.INTER_LINEAR, borderValue=0)
+        around = cv2.cvtColor(cv2.bitwise_not(cv2.extractChannel(tile, 3)), cv2.COLOR_GRAY2BGR)
+        part = picture[y0:y1, x0:x1]
+        picture[y0:y1, x0:x1] = cv2.add(cv2.multiply(part, around, scale=1 / 255),
+                                        cv2.cvtColor(tile, cv2.COLOR_BGRA2BGR))
+
+    def _stir(self):
+        """The small stones, and the cloud of dust."""
+        left, top, w, h = self.place
+        starts = np.float32(self.hands) if len(self.hands) else np.float32([(left + w / 2, top + 0.8 * h)])
+        inside = self.seeds[np.nonzero(self.inside)[0]] * 2 + (left, top)
+        first, later = 36, 90
+        at = np.concatenate([starts[self.rng.integers(0, len(starts), first)],
+                             inside[self.rng.integers(0, len(inside), later)]])
+        way = self.rng.uniform(0, 2 * np.pi, first + later)
+        fast = np.concatenate([self.rng.uniform(150, 620, first), self.rng.uniform(20, 260, later)])
+        self.stones = np.stack([*at.T, fast * np.cos(way), fast * np.sin(way) - 120, np.concatenate([
+            np.full(first, self.starts), self.breaks + self.rng.uniform(0, 0.25, later)]),
+            self.rng.uniform(1.0, 3.6, first + later), self.rng.uniform(0.35, 1.0, first + later)], 1)
+        small = cv2.resize(self.shape, None, fx=0.125, fy=0.125, interpolation=cv2.INTER_AREA)
+        cloud = np.zeros((self.height // 8, self.width // 8), np.float32)
+        y, x = top // 8, left // 8
+        small = small[:cloud.shape[0] - y, :cloud.shape[1] - x]
+        cloud[y:y + small.shape[0], x:x + small.shape[1]] = small / 255
+        self.cloud = [cv2.GaussianBlur(cloud, (0, 0), blur) for blur in (4, 11)]
+        self.swirl = ripples(self.rng, 256, self.width // 8, 14, 18)
+
+    def _pebbles(self, picture):
+        for x, y, vx, vy, since, size, tone in self.stones:
+            t = self.clock - since
+            y += vy * t + 0.5 * self.WEIGHT * t * t
+            x += vx * t
+            if t > 0 and -4 < x < self.width + 4 and -4 < y < self.height + 4:
+                colour = self.lit * (self.DARK * 0.5 + (self.BRIGHT - self.DARK * 0.5) * tone)
+                colour = tuple(float(c) for c in colour)
+                cv2.circle(picture, (int(8 * x), int(8 * y)), int(8 * size), colour, -1, cv2.LINE_AA, 3)
+
+    def _dusty(self, picture):
+        late = self.clock - self.breaks
+        if late <= -0.1:
+            return
+        thick = float(smoothstep((late + 0.1) / 0.35) * (1 - smoothstep((late - 0.25) / (self.FALL - 0.27))))
+        wider = float(smoothstep(late / 0.7))
+        at = int(self.clock * 60) + np.arange(self.cloud[0].shape[0])
+        dust = (self.cloud[0] * (1 - wider) + 1.5 * self.cloud[1] * wider) * (1.5 * self.swirl[at % 256] - 0.15)
+        dust = np.clip(190 * thick * dust, 0, 200).astype(np.uint8)
+        x, y, w, h = cv2.boundingRect(dust)
+        if w and h:
+            box = np.s_[8 * y:8 * (y + h), 8 * x:8 * (x + w)]
+            dust = cv2.resize(dust[y:y + h, x:x + w], (8 * w, 8 * h), interpolation=cv2.INTER_LINEAR)
+            dust = cv2.cvtColor(dust, cv2.COLOR_GRAY2BGR)
+            picture[box] = cv2.add(cv2.multiply(picture[box], cv2.bitwise_not(dust), scale=1 / 255),
+                                   cv2.multiply(dust, np.array([*self.DUST, 0]) * self.lit, scale=1 / 255))

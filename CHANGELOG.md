@@ -13,6 +13,12 @@ project had a repository.
 - New character: **Mr. Fantastic**. Pinch with both hands and pull them apart, and you stretch across the
   picture and snap out of it.
 - New character: **Invisible Woman**. Hold both palms up to the camera, and you turn to glass.
+- New character: **The Thing**. Punch your fist into your open palm, and you turn to rock and crumble.
+- Gestures are measured by the size of your hand. So they work the same when you sit far from the camera or
+  close to it, and with any webcam.
+- You keep your fingers while you disappear, also when you sit far from the camera.
+- Webcams with a 4:3 picture no longer make you look wide. A bit is cut off above and below you instead.
+- Effects are smoother on slower computers.
 - Open hands beside your body now disappear with you. They were often left out.
 - While your webcam is on, MSeeYou asks Windows not to slow it down, which can happen to programs whose
   window is hidden.

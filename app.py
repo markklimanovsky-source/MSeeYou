@@ -46,6 +46,15 @@ YOURS = DATA if winbits.PACKED else HERE
 log = logging.getLogger("mseeyou")
 
 
+def fill(frame):
+    """A webcam's picture as large as ours. If it has another shape, parts are cut off, because stretching
+    it would make you look wide."""
+    h, w = frame.shape[:2]
+    high, wide = min(h, round(w * HEIGHT / WIDTH)), min(w, round(h * WIDTH / HEIGHT))
+    top, left = (h - high) // 3, (w - wide) // 2  # there's more to spare below you than above your head
+    return cv2.resize(frame[top:top + high, left:left + wide], (WIDTH, HEIGHT))
+
+
 class Webcam(threading.Thread):
     """Reads the real camera in the background and keeps only the newest frame."""
 
@@ -76,7 +85,7 @@ class Webcam(threading.Thread):
                 now = time.perf_counter()
                 if ok:
                     if frame.shape[:2] != (HEIGHT, WIDTH):
-                        frame = cv2.resize(frame, (WIDTH, HEIGHT))
+                        frame = fill(frame)
                     number, last_good = number + 1, now
                     self.latest = (number, now, frame)
                 elif now - last_good > 3:
@@ -129,7 +138,6 @@ class Eyes:
     """The MediaPipe models: where the person, the hands and the face are."""
 
     KEEP = 0.2  # seconds that a hand stays part of you when it's lost, because it can blur as it moves
-    LOOK = 0.05  # seconds between looks at the hands, which is what takes longest
 
     def __init__(self):
         def model(name):
@@ -146,7 +154,7 @@ class Eyes:
             base_options=model("blaze_face_short_range.tflite"),
             running_mode=vision.RunningMode.VIDEO, min_detection_confidence=0.5))
         self.stamp = 0
-        self.lately, self.looked = [], 0.0  # (when it was last seen, hand), and when they were looked for
+        self.lately, self.look = [], 0.0  # (when it was last seen, hand), and when to look for them again
 
     def _image(self, frame):
         self.stamp = max(self.stamp + 1, int(time.perf_counter() * 1000))
@@ -157,9 +165,10 @@ class Eyes:
         """Where you are in the picture, from 0 to 1, with your hands filled in. Pass them if you've
         already looked for them."""
         person, now = self.person(frame), time.perf_counter()
-        if hands is None and now - self.looked >= self.LOOK:
+        if hands is None and now >= self.look:
             hands = self.hands(frame)
-        self.looked = self.looked if hands is None else now
+        if hands is not None:  # that's what takes longest, above all on a slow computer
+            self.look = now + max(0.05, 3 * (time.perf_counter() - now))
         seen = [(now, hand) for hand in (hands or {}).values()]
         lost = [(when, hand) for when, hand in self.lately if now - when < self.KEEP]
         for _, hand in seen:  # each of these is the one that was nearest to it

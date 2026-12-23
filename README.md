@@ -14,6 +14,7 @@ Make a character's gesture, disappear the way they would, and leave the call:
 | **Human Torch** | Hold up a fist, then burst it open | Flame on! Fire spreads from that hand over your whole body, then goes out, and nobody's there |
 | **Mr. Fantastic** | Pinch with both hands, then pull them apart, as if you stretch a rubber band | You stretch all the way across the picture, let go, and snap out of it |
 | **Invisible Woman** | Hold both open palms up to the camera, like her force field | You turn to glass that bends the room behind you. A faint blue outline stays for a moment, then fades |
+| **The Thing** | Punch your fist into your open palm | Orange rock spreads over you from your hands. Then it cracks, and all of it comes crashing down |
 
 One character is active at a time. Choose it in MSeeYou's window.
 
@@ -185,6 +186,12 @@ front, because Windows doesn't let MSeeYou press keys there.
 - Both must be in the picture. To do it again, put your hands down first.
 - One hand, the backs of your hands, or waving doesn't count.
 
+**The Thing**
+
+- Hold up a fist and an open hand, well apart and both in the picture.
+- Then punch your fist into your palm, and leave it there for a moment.
+- Clapping, or putting your fist in your palm slowly, doesn't count.
+
 **Thanos**
 
 - Keep your hand in view and snap so that it can be heard. The click has to match the movement.
@@ -197,13 +204,14 @@ front, because Windows doesn't let MSeeYou press keys there.
   `pause_seconds`.
 - To use your own sound, save it in `C:\Users\<you>\.mseeyou` as `snap.mp3` for Thanos, `loki.mp3`
   for Loki, `thor.mp3` for Thor, `cyclops.mp3` for Cyclops, `antman.mp3` for Ant-Man, `torch.mp3` for the Human
-  Torch, `fantastic.mp3` for Mr. Fantastic or `invisible.mp3` for the Invisible Woman. WAV and M4A work
-  too. The first 6 seconds are used. Then quit MSeeYou and open it again.
+  Torch, `fantastic.mp3` for Mr. Fantastic, `invisible.mp3` for the Invisible Woman or `thing.mp3` for the
+  Thing. WAV and M4A work too. The first 6 seconds are used. Then quit MSeeYou and open it again.
 - Thor's and Cyclops' beams start when their sound gets loud, and end when it stops being loud.
 - Ant-Man starts to shrink when his sound gets loud, and is gone about half a second later.
 - The Human Torch burns for as long as his sound is loud, between 1.7 and 3 seconds.
 - Mr. Fantastic lets go when his sound is loudest, at most 1.5 seconds after he starts to stretch.
 - The Invisible Woman is glass for as long as her sound is loud, between 1 and 2.5 seconds.
+- The Thing breaks when his sound is loudest, between 0.6 and 2 seconds after the punch.
 - Your voice breaks up and dies away in the call. Windows has one level per microphone, so this
   turns it down for every program for a few seconds, then puts it back. If MSeeYou is cut off in
   the middle, the level is put back the next time it starts.

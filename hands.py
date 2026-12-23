@@ -4,6 +4,9 @@ an eye. And with both hands: something invisible that's pulled apart, or two ope
 
 There's no click to back these up, so they're strict: a wave moves the hand and keeps the same side
 to the camera, and hands that move while you talk are rarely open, still and square to it first.
+
+Distances are in palm lengths, from the wrist to the middle knuckle, so that it doesn't matter how far away
+you sit or how wide the webcam's view is.
 """
 from collections import deque, namedtuple
 
@@ -15,19 +18,21 @@ STRAIGHT = 0.85     # how straight the fingers must be: 1 is perfectly, a fist i
 SQUARE = 0.65       # how squarely the hand faces the camera while it's held up: 1 is exactly
 TURNED = 0.50       # ...and how squarely the other side does afterwards
 HOLD = 0.45         # seconds it must be held up first
-STILL = 0.05        # how far the wrist may drift meanwhile, in picture widths
+STILL = 0.5         # how far the wrist may drift meanwhile
 TURN = 0.38         # seconds from the last look at one side to the first at the other
 CURLED = 0.65       # fingers less straight than this make a fist
 CLOSE = 0.31        # seconds from the last look at it open to the first at it closed
 GRIP = 0.30         # seconds that the fist must last, or waving with your fingers would count
-GRAB = 0.09         # how far the wrist may move meanwhile
+GRAB = 0.9          # how far the wrist may move meanwhile
 BENT = 0.88         # measured beside a head: loosely bent fingers are up to 0.85, straight ones from 0.95
-GAP = 0.40          # palm lengths between the tips of thumb and index finger: apart, measured 0.45 to 1.1
+GAP = 0.40          # between the tips of thumb and index finger: apart, measured 0.45 to 1.1
 PINCHED = 0.20      # ...and pinched together, measured 0.06 to 0.14
-NEAR = 0.12         # a hand this close to where one just was is the same hand
+NEAR = 1.2          # a hand this close to where one just was is the same hand
 LOST = 0.30         # seconds a hand may go unseen, because it blurs as it turns
+RATE = 15           # pictures a second. With fewer, a movement seems to take longer than it does
+WIDTH = 1280        # pixels, of the whole picture
 
-Look = namedtuple("Look", "t x y side straight up index others gap")
+Look = namedtuple("Look", "t x y size side straight up index others gap")
 
 
 def with_hands(person, frame, hands):
@@ -95,7 +100,8 @@ def look_at(t, points, x, y, flat=None):
     up = points[12][1] < points[0][1]  # fingers above the wrist
     seen = points if flat is None else flat  # the depth of the tips is too rough for a pinch
     gap = np.linalg.norm(seen[4][:2] - seen[8][:2]) / (np.linalg.norm(seen[9][:2] - seen[0][:2]) + 1e-9)
-    return Look(t, x, y * 9 / 16, side, (index + 3 * others) / 4, bool(up), index, others, float(gap))
+    size = 0.1 if flat is None else float(palm_length(flat)) / WIDTH  # in picture widths, like x and y
+    return Look(t, x, y * 9 / 16, size, side, (index + 3 * others) / 4, bool(up), index, others, float(gap))
 
 
 class HeldHand:
@@ -106,6 +112,7 @@ class HeldHand:
 
     def reset(self):
         self.past = deque()  # (time, hands seen then)
+        self.late = 0.0  # how many seconds longer a quick movement can seem to take
 
     def update(self, t, hands):
         """`hands` maps a hand's name to (landmarks, wrist x, wrist y, ...). Returns a name or None."""
@@ -113,6 +120,9 @@ class HeldHand:
         self.past.append((t, list(looks.values())))
         while t - self.past[0][0] > HOLD + CLOSE + GRIP + 2 * LOST:
             self.past.popleft()
+        steps = np.diff([when for when, _ in self.past])
+        # Up to two pictures' worth, but with very few it's better to miss a gesture than to imagine one
+        self.late = float(np.clip(2 * (np.median(steps) - 1 / RATE), 0, 0.06)) if len(steps) else 0.0
         for name, look in looks.items():
             if self._done(self._follow(look)):
                 self.reset()
@@ -125,9 +135,8 @@ class HeldHand:
         for t, others in list(self.past)[-2::-1]:
             if path[-1].t - t > LOST:
                 break
-            near = [(np.hypot(o.x - path[-1].x, o.y - path[-1].y), o) for o in others]
-            distance, other = min(near, key=lambda n: n[0], default=(9, None))
-            if distance < NEAR:
+            other = min(others, key=lambda o: apart(o, path[-1]), default=None)
+            if other is not None and apart(other, path[-1]) < NEAR:
                 path.append(other)
         return path
 
@@ -148,7 +157,7 @@ def shows(look, side, squarely):
 
 
 def apart(one, other):
-    return np.hypot(one.x - other.x, one.y - other.y)
+    return 2 * np.hypot(one.x - other.x, one.y - other.y) / (one.size + other.size)
 
 
 class FlipDetector(HeldHand):
@@ -160,7 +169,7 @@ class FlipDetector(HeldHand):
         if len(path) < 3 or not all(shows(look, way, TURNED) for look in path[:2]):
             return False
         held = next((i for i, look in enumerate(path) if look.side * -way > SQUARE), None)
-        return held is not None and now.t - path[held].t <= TURN and self._held(path[held:], -way)
+        return held is not None and now.t - path[held].t <= TURN + self.late and self._held(path[held:], -way)
 
 
 class CatchDetector(HeldHand):
@@ -174,7 +183,7 @@ class CatchDetector(HeldHand):
         closed = path[fist - 1]
         held = next((i for i in range(fist, len(path))
                      if path[i].straight > STRAIGHT and abs(path[i].side) > SQUARE), None)
-        return held is not None and closed.t - path[held].t <= CLOSE \
+        return held is not None and closed.t - path[held].t <= CLOSE + self.late \
             and apart(closed, path[held]) < GRAB \
             and self._held(path[held:], 1 if path[held].side > 0 else -1)
 
@@ -186,7 +195,7 @@ class BurstDetector(HeldHand):
     TIGHT = 0.62  # ...which is this tight for a moment: measured 0.34 to 0.43, but relaxed hands aren't
     HOLD, OPEN, GRIP = 0.20, 0.38, 0.20  # seconds it's a still fist, opens, and stays open
     BEFORE = 0.50  # seconds that it wasn't open before
-    STILL, THROWN = 0.07, 0.15  # how far it may drift until it opens, and then: measured 0.06 and 0.11
+    STILL, THROWN = 0.7, 1.5  # how far it may drift until it opens, and then: measured 0.6 and 1.1
     FACING = 0.65  # how squarely the open hand faces the camera
 
     def _done(self, path):
@@ -197,7 +206,7 @@ class BurstDetector(HeldHand):
             return False
         opened = path[first - 1]  # it can blur just before, so look for the fist a bit further back too
         return any(self._was_fist(path[i:], opened.t) and apart(path[i], now) < self.THROWN
-                   for i in range(first, len(path)) if opened.t - path[i].t <= self.OPEN)
+                   for i in range(first, len(path)) if opened.t - path[i].t <= self.OPEN + self.late)
 
     def _was_fist(self, path, opened):
         """Whether the newest look at this path is the end of a tight fist held still, that opened quickly."""
@@ -214,7 +223,7 @@ class BurstDetector(HeldHand):
             return False  # you're waving with your fingers, or talking with your hands
         tightest = min(look.straight for look in lately)
         began = next(look for look in lately if look.straight < tightest + 0.1)
-        return tightest < self.TIGHT and opened - began.t <= self.OPEN
+        return tightest < self.TIGHT and opened - began.t <= self.OPEN + self.late
 
 
 class PinchDetector(HeldHand):
@@ -222,7 +231,7 @@ class PinchDetector(HeldHand):
     then pinch. The other fingers are bent, or picking something up would count."""
 
     HOLD, CLOSE, GRIP = 0.20, 0.35, 0.20  # seconds they're apart, move, and stay together
-    DRIFT = 0.10  # how far the hand may move until they pinch, because you're still raising it
+    DRIFT = 1.0  # how far the hand may move until they pinch, because you're still raising it
 
     def _done(self, path):
         now = path[0]
@@ -233,7 +242,7 @@ class PinchDetector(HeldHand):
         if first == 0 or now.t - path[first - 1].t < self.GRIP:
             return False
         opened = next((i for i in range(first, len(path)) if path[i].gap > GAP), None)
-        if opened is None or path[first - 1].t - path[opened].t > self.CLOSE \
+        if opened is None or path[first - 1].t - path[opened].t > self.CLOSE + self.late \
                 or apart(path[opened], now) > self.DRIFT:
             return False
         for look in path[opened:]:
@@ -305,8 +314,8 @@ class TempleDetector:
 class PullDetector:
     """Both hands pinch right beside each other, as if they hold a rubber band, and pull it apart."""
 
-    PINCHED = 0.30  # palm lengths between the tips of thumb and index finger: measured up to 0.21
-    CLOSE, APART = 0.8, 2.2  # palm lengths between the hands: held together 0.2 to 0.4, pulled 3.6 to 5.4
+    PINCHED = 0.30  # between the tips of thumb and index finger: measured up to 0.21
+    CLOSE, APART = 0.8, 2.2  # between the hands: held together 0.2 to 0.4, pulled 3.6 to 5.4
     HOLD, PULL = 0.25, 1.0  # seconds they're together first, and then take to get apart
 
     def __init__(self):
@@ -350,10 +359,77 @@ class PullDetector:
         return None
 
 
+class PunchDetector:
+    """A fist punches into the palm of the other hand, and stays there."""
+
+    FIST, OPEN, DIFFERENT = 0.76, 0.80, 0.15  # how straight the fingers are: measured 0.5 to 0.73, and from 0.87
+    APART, TOGETHER = 2.0, 1.3  # between the middles of the hands: measured from 2.3, and up to 1.1
+    HOLD, HIT, STAY = 0.10, 0.45, 0.10  # seconds it's a fist and a palm, until they meet, and that they stay
+    FAST = 5.0  # palm lengths a second: measured from 7, and up to 4 when a fist is only put down in a palm
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.past = deque()  # (time, how far apart, whether it's a fist and a palm)
+        self.seen = deque(maxlen=12)  # (time, how far apart, from which hand to which), when both were there
+
+    def update(self, t, hands):
+        """Returns the name of one of the hands, the fist if it's seen, or None."""
+        while self.past and t - self.past[0][0] > 1.2:
+            self.past.popleft()
+        if len(hands) not in (1, 2):
+            return None
+        straight = {name: look_at(t, *hand).straight for name, hand in hands.items()}
+        if len(hands) == 2:
+            names = sorted(hands)
+            one, other = (hands[name][3][[0, 5, 9, 13, 17]].mean(axis=0) for name in names)
+            way = 2 * (other - one) / sum(palm_length(hand[3]) for hand in hands.values())
+            distance = float(np.linalg.norm(way))
+            fist, palm = sorted(straight.values())
+            self.past.append((t, distance, fist < min(self.FIST, palm - self.DIFFERENT) and palm > self.OPEN))
+            self.seen.append((t, distance, way, names))
+        elif self._expected(t) < self.TOGETHER:
+            self.past.append((t, max(0.5, self._expected(t)), False))
+        if not self._hit(t) or not self._stopped(t):
+            return None
+        self.reset()
+        return min(straight, key=straight.get)
+
+    def _expected(self, t):
+        """How far apart they'd be now if one of them is only hidden behind the other, or blurred by its speed."""
+        if not self.seen or t - self.seen[-1][0] > LOST + self.STAY:
+            return np.inf
+        last, distance, *_ = self.seen[-1]
+        first, before = next((look[:2] for look in reversed(self.seen) if last - look[0] > 0.06), (0, distance))
+        return distance - max(0.0, before - distance) / (last - first + 1e-6) * (t - last)
+
+    def _stopped(self, t):
+        """Whether neither hand goes on past the other."""
+        _, _, now, names = self.seen[-1]
+        return all(np.linalg.norm(way - now) < 0.5 for when, _, way, those in self.seen
+                   if t - when <= self.STAY and those == names)
+
+    def _hit(self, t):
+        met = apart = None
+        for when, distance, _ in reversed(self.past):
+            if distance < self.TOGETHER:
+                met, end = when, distance
+            elif met is None:
+                return False
+            elif distance > self.APART:
+                apart, start = when, distance
+                break
+        if apart is None or t - met < self.STAY or met - apart > min(self.HIT, (start - end) / self.FAST):
+            return False
+        before = [(when, ready) for when, _, ready in self.past if apart - 0.3 < when <= apart]
+        return apart - before[0][0] >= self.HOLD and np.mean([ready for _, ready in before]) >= 0.6
+
+
 class PalmsDetector:
     """Both open palms are held up to the camera for a moment. They must have been away first."""
 
-    HOLD, AWAY, STILL = 0.55, 0.25, 0.06  # seconds, seconds, picture widths
+    HOLD, AWAY, STILL = 0.55, 0.25, 0.6  # seconds, seconds, palm lengths
 
     def __init__(self):
         self.reset()
@@ -368,7 +444,7 @@ class PalmsDetector:
         looks = [look_at(t, *hands[name]) for name in names]
         # A palm has its thumb towards the other hand, and the back of a hand has it on the outside
         if len(looks) != 2 or not all(shows(look, side, SQUARE) for look, side in zip(looks, (-1, 1))) \
-                or apart(*looks) < 0.12:
+                or apart(*looks) < NEAR:
             self.away = t if self.away is None else self.away  # a frame or two can be a mistake
             if t - self.away >= self.AWAY:
                 self.since, self.ready = None, True

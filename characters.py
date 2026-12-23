@@ -8,9 +8,9 @@ from pathlib import Path
 import numpy as np
 
 import sound
-from effect import Bifrost, Dust, Flames, Glass, Illusion, OpticBlast, Shrink, Stretch
+from effect import Bifrost, Dust, Flames, Glass, Illusion, OpticBlast, Rocks, Shrink, Stretch
 from hands import (BurstDetector, CatchDetector, FlipDetector, PalmsDetector, PinchDetector, PullDetector,
-                   TempleDetector)
+                   PunchDetector, TempleDetector)
 from snap import SnapConfirmer, SnapDetector, measure
 
 SOUNDS = Path(__file__).resolve().parent / "sounds"
@@ -285,5 +285,41 @@ class InvisibleWoman:
         return Glass(room, person, side, self.starts, self.clears, rest=self.rest)
 
 
+class TheThing:
+    name = "The Thing"
+    gesture = "Punch your fist into your open palm"
+    farewell = "It's clobberin' time!"
+    uses_face = False
+
+    def __init__(self, config):
+        self.pause, self.starts, self.breaks, self.rest = 0.0, 0.05, 0.9, 0.0
+        self.seconds = self.breaks + Rocks.FALL
+        self.detector = PunchDetector()
+
+    def reset(self):
+        self.detector.reset()
+
+    def look(self, when, hands, heard, listening, face):
+        return self.detector.update(when, hands)
+
+    def sounds(self, yours):
+        """It starts with the punch. You break when it's loudest after that."""
+        rumble = sound.yours(yours, "thing")
+        rumble = sound.load(SOUNDS / "thing.wav") if rumble is None else rumble
+        level = sound.levels(rumble)
+        later = level[round(0.6 / sound.STEP):]
+        if len(later) and later.max() > 0.15 * level.max():
+            self.breaks = min(0.6 + float(np.argmax(later)) * sound.STEP, 2.0)
+        self.seconds = self.breaks + Rocks.FALL
+        over = min(len(rumble) / sound.RATE, self.seconds + 1.0)
+        self.rest = max(0.0, over - self.seconds)
+        rumble = sound.cut(rumble, over, 0.6) * min(0.8 / np.abs(rumble).max(), 0.25 / level.max())
+        return {1: rumble, -1: rumble}
+
+    def effect(self, room, person, side, face):
+        return Rocks(room, person, side, self.starts, self.breaks, rest=self.rest, face=face)
+
+
 CHARACTERS = {"thanos": Thanos, "loki": Loki, "thor": Thor, "cyclops": Cyclops, "antman": AntMan,
-              "torch": HumanTorch, "fantastic": MrFantastic, "invisible": InvisibleWoman}
+              "torch": HumanTorch, "fantastic": MrFantastic, "invisible": InvisibleWoman,
+              "thing": TheThing}
