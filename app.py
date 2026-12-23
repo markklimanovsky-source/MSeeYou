@@ -41,6 +41,7 @@ from window import Window
 HERE = Path(__file__).resolve().parent
 DATA = Path.home() / ".mseeyou"  # not in this folder, which may be synced or shared
 WIDTH, HEIGHT, FPS = 1280, 720, 30
+DARK = 100  # a picture that's darker than this on average, from 0 to 255, makes it hard to find hands and faces
 SHOW_KEY = "ctrl+shift+alt+m"  # until you choose another one
 # Your settings and sounds: beside the code, or with the other data when it's a single .exe
 YOURS = DATA if winbits.PACKED else HERE
@@ -54,6 +55,17 @@ def fill(frame):
     high, wide = min(h, round(w * HEIGHT / WIDTH)), min(w, round(h * WIDTH / HEIGHT))
     top, left = (h - high) // 3, (w - wide) // 2  # there's more to spare below you than above your head
     return cv2.resize(frame[top:top + high, left:left + wide], (WIDTH, HEIGHT))
+
+
+def brighter(frame):
+    """A picture of a dark room as hands and faces are found in it most often: brighter, and half as large and
+    blurred, because it's full of noise. Other pictures stay as they are."""
+    bright = frame[::8, ::8].mean()
+    if bright >= DARK:
+        return frame
+    half = cv2.GaussianBlur(cv2.resize(frame, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA), (0, 0), 2)
+    power = np.log(DARK / 255) / np.log(max(bright, 4) / 255)
+    return cv2.LUT(half, np.uint8(255 * (np.arange(256) / 255) ** power))
 
 
 class Webcam(threading.Thread):
@@ -197,7 +209,7 @@ class Eyes:
 
     def hands(self, frame):
         """{name: (21x3 landmarks in metres, wrist x and y as 0..1 of the picture, 21x2 pixels)}"""
-        found = self.hand_model.detect_for_video(*self._image(frame))
+        found = self.hand_model.detect_for_video(*self._image(brighter(frame)))
         result = {}
         for i, (label, world, flat) in enumerate(zip(
                 found.handedness, found.hand_world_landmarks, found.hand_landmarks)):
@@ -210,7 +222,7 @@ class Eyes:
 
     def face(self, frame):
         """Pixels of the right and left eye, nose, mouth, right and left ear of the nearest face."""
-        found = self.face_model.detect_for_video(*self._image(frame)).detections
+        found = self.face_model.detect_for_video(*self._image(brighter(frame))).detections
         if not found:
             return None
         nearest = max(found, key=lambda face: face.bounding_box.width)

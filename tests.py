@@ -2498,6 +2498,41 @@ class Outlines(unittest.TestCase):
             models.append(eyes.hand_model)
         self.assertEqual([one is other for one, other in zip(models, models[1:])], [False, True, False])
 
+    def test_a_dark_picture_is_brightened_to_find_hands_in_it(self):
+        from app import DARK, HEIGHT, WIDTH, brighter
+        _, frame, _ = scene()
+        self.assertGreater(frame.mean(), DARK)
+        self.assertIs(brighter(frame), frame)
+        rng, last = np.random.default_rng(3), 0
+        for light in (0.05, 0.15, 0.3, 0.45, 0.6):
+            dark = np.uint8(frame * light)
+            self.assertLess(dark.mean(), DARK)
+            seen = brighter(np.uint8(np.clip(dark + rng.normal(0, 6, frame.shape), 0, 255)))
+            self.assertEqual(seen.shape, (HEIGHT // 2, WIDTH // 2, 3))
+            self.assertTrue(0.6 * DARK < seen.mean() < 1.4 * DARK, (light, seen.mean()))
+            clean = cv2.resize(frame, (WIDTH // 2, HEIGHT // 2), interpolation=cv2.INTER_AREA)
+            alike = np.corrcoef(cv2.GaussianBlur(clean, (0, 0), 2).ravel(), seen.ravel())[0, 1]  # nothing has moved
+            self.assertGreater(alike, last)
+            last = alike
+        self.assertGreater(last, 0.97)
+        self.assertFalse(brighter(np.zeros_like(frame)).any())
+
+    def test_hands_and_faces_are_where_they_are_in_the_dark_too(self):
+        import app
+        from app import HEIGHT, WIDTH
+        eyes, given = app.Eyes.__new__(app.Eyes), []
+        eyes.stamp, eyes.hand_model, eyes.face_model = 0, mock.Mock(), mock.Mock()
+        spot = [mock.Mock(x=0.25, y=0.5, z=0.0)] * 21
+        eyes.face_model.detect_for_video.side_effect = lambda image, stamp: given.append(image) or mock.Mock(
+            detections=[mock.Mock(keypoints=spot[:6])])
+        eyes.hand_model.detect_for_video.side_effect = lambda image, stamp: given.append(image) or mock.Mock(
+            handedness=[[mock.Mock(category_name="Right")]], hand_world_landmarks=[spot], hand_landmarks=[spot])
+        for light, wide in ((200, WIDTH), (30, WIDTH // 2)):
+            frame = np.full((HEIGHT, WIDTH, 3), light, np.uint8)
+            for found in eyes.hands(frame)["Right"][3], eyes.face(frame):
+                np.testing.assert_allclose(found, [(WIDTH / 4, HEIGHT / 2)] * len(found))
+                self.assertEqual(given[-1].width, wide)
+
     def test_it_looks_for_hands_less_often_when_that_takes_long(self):
         import app
         frame, mask, hand, _ = self.with_hand((1100, 420))
