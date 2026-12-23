@@ -237,8 +237,9 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
 
 **Captain America**
 
-- Put the fingertips of one flat hand to the outer end of your eyebrow, with your elbow out to the side, and hold still
-  for half a second. A hand right beside your head is fine too.
+- Put the fingertips of one flat hand to the outer end of your eyebrow and hold still for half a second. A hand right
+  beside your head is fine too.
+- Your elbow should be out to the side, and lower than your hand. The camera often misses a level arm.
 - Keep your fingers straight. Your eyes and that whole hand must be in the picture.
 - To do it again, take your hand down first.
 - Resting your head on your hand, or a hand at your headphones or in your hair, doesn't count.
