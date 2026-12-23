@@ -43,11 +43,11 @@ def hand(gap, palm):
     return points
 
 
-def play(frames, fps=FPS):
+def play(frames, fps=FPS, places=lambda i: None):
     """Feeds (gap, palm) pairs, or None for a lost hand. Returns [(frame, saw the touch)]."""
     detector, found = SnapDetector(), []
     for i, f in enumerate(frames):
-        seen = detector.update(i / fps, {} if f is None else {"Right": measure(hand(*f))})
+        seen = detector.update(i / fps, {} if f is None else {"Right": measure(hand(*f))}, places(i))
         if seen:
             found.append((i, seen[1]))
     return found
@@ -80,6 +80,33 @@ class Snaps(unittest.TestCase):
         self.assertEqual(play(closing(0.7) + [LANDED] * 20), [])           # making a fist
         self.assertEqual(play([PRESS] * 40), [])                           # OK sign
         self.assertEqual(play([PRESS] * 6 + [None] * 20 + [LANDED] * 5), [])  # hand left view
+
+    def test_a_hand_that_rushes_about_does_nothing(self):
+        snap = [UNSURE] * 8 + [LANDED] * 5
+        for pixels, counts in ((0, True), (8, True), (40, False), (90, False)):  # in each picture
+            self.assertEqual(play(snap, places=lambda i: {"Right": (np.array([300 + pixels * i, 400]), 100),
+                                                          "Left": (np.array([1000, 60]), 100)}),
+                             [(8, False)] if counts else [], pixels)
+        self.assertEqual(play(snap, places=lambda i: {  # another hand may do that
+            "Right": (np.array([300, 400]), 100), "Left": (np.array([600 + 60 * i, 400]), 100)}), [(8, False)])
+
+    def test_again_and_again(self):
+        """You may snap once more right away. But when you talk with your hands, their fingers seem to whip here
+        and there."""
+        often = [UNSURE] * 8 + ([LANDED] * 4 + [UNSURE] * 8) * 3
+        for pixels, times in ((0, [8, 20, 32]), (3, [8, 20, 32]), (12, [8])):  # in each picture
+            found = play(often, places=lambda i: {"Right": (np.array([300 + pixels * i, 400]), 100)})
+            self.assertEqual([i for i, _ in found], times, pixels)
+
+    def test_thanos_sees_where_your_hand_is(self):
+        from characters import Thanos
+        for pixels, snaps in ((0, 1), (40, 0)):  # in each picture
+            thanos, made = Thanos({"pause_seconds": 0.35, "dust_seconds": 2.5}), 0
+            for i, f in enumerate([UNSURE] * 8 + [LANDED] * 5):
+                points = hand(*f)
+                flat = points[:, :2] * 100 + (300 + pixels * i, 300)
+                made += thanos.look(i / FPS, {"Right": (points, 0.5, 0.5, flat)}, [8 / FPS], True, None) is not None
+            self.assertEqual(made, snaps, pixels)
 
     def confirm(self, touched, clicks, need=True):
         """A snap seen at 5 seconds, with clicks at these times."""
@@ -169,6 +196,19 @@ class Flips(unittest.TestCase):
                         return first + (last - first) * ease(t, 1.0, seconds), 0.7, 0.5
                     self.assertEqual(self.times(motion, fps), 1, (seconds, first, last, fps))
 
+    def test_you_may_be_quick_and_move_your_arm(self):
+        for fps in RATES:
+            for way in (1, -1):
+                def moves(t):  # it's a tenth of the picture wide
+                    return 180 * ease(t, 1, 0.3), 0.7 + way * 0.09 * ease(t, 0.85, 0.35), 0.5
+
+                def quick(t):  # only still for a moment
+                    return 180 * ease(t, 1, 0.3), 0.7, 0.9 - 0.4 * ease(t, 0.3, 0.35)
+
+                def too_quick(t):
+                    return 180 * ease(t, 1, 0.3), 0.7, 0.9 - 0.4 * ease(t, 0.5, 0.5)
+                self.assertEqual([self.times(motion, fps) for motion in (moves, quick, too_quick)], [1, 1, 0], fps)
+
     def test_blurred_or_renamed_during_the_turn(self):
         def motion(t):
             return None if 1.08 < t < 1.28 else (180 * ease(t, 1.0, 0.35), 0.7 + 0.03 * ease(t, 1, .35), 0.5)
@@ -181,7 +221,7 @@ class Flips(unittest.TestCase):
             "waving": lambda t: (25 * np.sin(t * 9), 0.7 + 0.08 * np.sin(t * 9), 0.5),
             "waving with a twist": lambda t: (55 * np.sin(t * 12), 0.7 + 0.03 * np.sin(t * 12), 0.5),
             "turning it slowly": lambda t: (180 * ease(t, 0.8, 1.6), 0.7, 0.5),
-            "turning without holding it up": lambda t: (180 * ease(t, 0.2, 0.3), 0.7, 0.5),
+            "turning without holding it up": lambda t: (180 * ease(t, 0.1, 0.3), 0.7, 0.5),
             "turning back and forth": lambda t: (90 - 90 * np.cos(t * 2 * np.pi / 0.7), 0.7, 0.5),
             "turning while it moves": lambda t: (180 * ease(t, 1, 0.3), 0.4 + 0.3 * t, 0.5),
             "only half a turn": lambda t: (100 * ease(t, 1, 0.3), 0.7, 0.5),
@@ -3273,13 +3313,14 @@ class Leaving(unittest.TestCase):
     def hands(self):
         if self.snap_at is None or self.now < self.snap_at:
             return {}
+        x, size = 0.8, 1500  # `size` makes pixels of its points
         if self.catching:  # held up for 0.7 s, then closed in 0.2 s
-            closed = np.clip((self.now - self.snap_at - 0.7) / 0.2, 0, 1)
-            return {"Right": (open_hand(0, curl=0.95 * closed), 0.8, 0.5)}
-        if self.flipping:  # held up for 0.7 s, then turned around in 0.3 s
-            turned = np.clip((self.now - self.snap_at - 0.7) / 0.3, 0, 1)
-            return {"Right": (open_hand(180 * turned), 0.8, 0.5)}
-        return {"Right": (hand(*(PRESS if self.now < self.snap_at + 0.2 else LANDED)), 0.9, 0.5)}
+            points = open_hand(0, curl=0.95 * np.clip((self.now - self.snap_at - 0.7) / 0.2, 0, 1))
+        elif self.flipping:  # held up for 0.7 s, then turned around in 0.3 s
+            points = open_hand(180 * np.clip((self.now - self.snap_at - 0.7) / 0.3, 0, 1))
+        else:
+            points, x, size = hand(*(PRESS if self.now < self.snap_at + 0.2 else LANDED)), 0.9, 100
+        return {"Right": (points, x, 0.5, np.float32(points[:, :2] * size + (x * 1280, 360)))}
 
     def run_for(self, seconds):
         for _ in range(round(seconds * FPS)):

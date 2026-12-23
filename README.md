@@ -174,7 +174,7 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
 
 **Loki**
 
-- Hold your open hand up, fingers pointing up and palm to the camera. Keep it still for half a second.
+- Hold your open hand up, fingers pointing up and palm to the camera. Keep it still for a moment.
 - Then turn it around quickly, so that the back faces the camera. Keep your fingers open.
 - Waving, or turning your hand slowly, doesn't count.
 
@@ -277,7 +277,8 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
 
 **Thanos**
 
-- Keep your hand in view and snap so that it can be heard. The click has to match the movement.
+- Keep your hand in view and in one place, and snap so that it can be heard. The click has to match
+  the movement.
 - While you're typing or talking, the app also needs to see your thumb and middle finger touch
   first. That works best with your palm facing the camera.
 - He does nothing while no microphone works, and MSeeYou's window tells you so. Windows can block it: check

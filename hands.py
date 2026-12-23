@@ -220,12 +220,12 @@ class HeldHand:
         return path
 
     @staticmethod
-    def _held(path, side):
+    def _held(path, side, hold=HOLD):
         """Whether the newest look at this path is the end of an open hand held up and still."""
         for look in path:
             if not shows(look, side, SQUARE) or apart(look, path[0]) > STILL:
                 return False
-            if path[0].t - look.t >= HOLD:
+            if path[0].t - look.t >= hold:
                 return True
         return False
 
@@ -240,15 +240,15 @@ def apart(one, other):
 
 
 class FlipDetector(HeldHand):
-    """The open hand turns around."""
+    """The open hand turns around. Your arm may already move as it begins to turn."""
+
+    HOLD = 0.30  # seconds it must be held up first. Many people don't wait any longer
 
     def _done(self, path):
         now = path[0]
         way = 1 if now.side > 0 else -1
-        if len(path) < 3 or not all(shows(look, way, TURNED) for look in path[:2]):
-            return False
-        held = next((i for i, look in enumerate(path) if look.side * -way > SQUARE), None)
-        return held is not None and now.t - path[held].t <= TURN and self._held(path[held:], -way)
+        return len(path) > 2 and all(shows(look, way, TURNED) for look in path[:2]) and any(
+            self._held(path[i:], -way, self.HOLD) for i, look in enumerate(path) if now.t - look.t <= TURN)
 
 
 class CatchDetector(HeldHand):

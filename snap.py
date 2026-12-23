@@ -19,6 +19,11 @@ WHIP_TIME = 0.15      # ...within this many seconds...
 WHIP_LANDED = 0.60    # ...and ends up this close
 WHIP_FROM = 1.30      # starting further out than this is an open hand closing, not a snap
 
+# A hand that moves about blurs. The camera guesses where its fingers are, so they seem to whip.
+RUSHES = 0.7          # palm lengths that such a hand moves in WHIP_TIME: up to 0.23 in real snaps
+ELSEWHERE = 1.0       # ...or a finger seemed to whip this many palm lengths away from here...
+LATELY = 1.0          # ...in the last so many seconds
+
 
 def measure(hand):
     """(thumb-to-middle gap, middle-tip-to-palm distance), both in hand lengths."""
@@ -40,9 +45,15 @@ class SnapDetector:
 
     def reset(self):
         self.touch_start, self.touch_last, self.path = {}, {}, {}
+        self.spots, self.whips = [], []  # where the hands were lately, and where fingers whipped
 
-    def update(self, t, hands):
-        """`hands` maps a hand's name to its `measure`. Returns (name, saw the touch) or None."""
+    def update(self, t, hands, places=None):
+        """`hands` maps a hand's name to its `measure`, and `places` to where the middle of its palm
+        is and to its length, in pixels. Returns (name, saw the touch) or None."""
+        places = places or {}
+        self.whips = [(when, spot) for when, spot in self.whips if t - when <= LATELY]
+        self.spots = [(when, spots) for when, spots in self.spots if t - when <= WHIP_TIME]
+        self.spots.append((t, [spot for spot, _ in places.values()]))
         for name in list(self.touch_last):
             if t - self.touch_last[name] > MAX_FLICK:
                 del self.touch_last[name], self.touch_start[name]
@@ -63,8 +74,26 @@ class SnapDetector:
                     del self.touch_last[name], self.touch_start[name]
             if whipped:
                 self.path[name] = []
-                return name, touched
+                if not self._moves_about(t, name, places):
+                    return name, touched
         return None
+
+    def _moves_about(self, t, name, places):
+        """Whether this hand moves too much for the camera to see its fingers well."""
+        if name not in places:
+            return False
+
+        def away(spot, hand):
+            return np.linalg.norm(spot - places[hand][0]) / places[hand][1]
+
+        elsewhere = any(away(spot, name) > ELSEWHERE for _, spot in self.whips)
+        self.whips.append((t, places[name][0]))
+        for _, spots in self.spots:
+            ways = [away(spot, name) for spot in spots
+                    if name == min(places, key=lambda hand: away(spot, hand))]
+            if ways and min(ways) > RUSHES:
+                return True
+        return elsewhere
 
 
 class ClickDetector:

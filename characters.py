@@ -17,8 +17,8 @@ from effect import (Bifrost, Dust, Flames, Glass, Glyph, Illusion, OpticBlast, P
                     Rocks, Shockwave, Shrink, Smash, Stretch, Web, smoothstep)
 from hands import (BurstDetector, CatchDetector, CrossDetector, FlipDetector, ForeheadDetector, PalmsDetector,
                    PinchDetector, PullDetector, PunchDetector, RingDetector, SaluteDetector, SignDetector,
-                   SlamDetector, TempleDetector, TwistDetector, sling_ring, web_sign)
-from snap import SnapConfirmer, SnapDetector, measure
+                   SlamDetector, TempleDetector, TwistDetector, palm_length, sling_ring, web_sign)
+from snap import PALM, SnapConfirmer, SnapDetector, measure
 
 SOUNDS = Path(__file__).resolve().parent / "sounds"
 PICTURES = SOUNDS.with_name("pictures")
@@ -48,7 +48,8 @@ class Thanos:
 
     def look(self, when, hands, heard, listening, face):
         """The name of the hand that made the gesture, or None. `heard` are the times of clicks."""
-        seen = self.detector.update(when, {name: measure(h[0]) for name, h in hands.items()})
+        places = {name: (h[3][PALM].mean(axis=0), palm_length(h[3])) for name, h in hands.items()}
+        seen = self.detector.update(when, {name: measure(h[0]) for name, h in hands.items()}, places)
         return self.confirmer.update(when, seen, heard, listening)
 
     def sounds(self, yours):

@@ -14,6 +14,8 @@ project had a repository.
 - **Vision** doesn't react any more when you wipe your forehead, and he works with slow webcams.
 - **The Thing** recognises more punches, also when your fist is only a blur or covers your open hand. He doesn't react
   to clapping any more.
+- **Loki** doesn't make you wait as long before you turn your hand, and your arm may move as you turn it.
+- **Thanos** makes fewer mistakes. Something clicked while you talk with your hands? He stays calm now.
 - **Captain America** recognises far more salutes. Until now your hand had to be in one line with your forearm, but
   most people bend it at the knuckles. Holding your head or putting on headphones doesn't count any more.
 - **Black Panther** makes fewer mistakes. It no longer reacts when you hug yourself or put on headphones.
