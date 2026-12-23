@@ -19,11 +19,11 @@ import numpy as np
 import sound
 import voice
 import winbits
-from effect import (Bifrost, Dust, Flames, Glass, Illusion, OpticBlast, Rocks, Room, Shrink, Skin, Smash, Stretch,
-                    Vanishing, Web)
-from hands import (FINGERS, BurstDetector, CatchDetector, FlipDetector, HeldHand, PalmsDetector, PinchDetector,
-                   PullDetector, PunchDetector, SignDetector, SlamDetector, TempleDetector, palm_length, straightness,
-                   web_sign, with_hands)
+from effect import (Bifrost, Dust, Flames, Glass, Illusion, OpticBlast, Rocks, Room, Shockwave, Shrink, Skin, Smash,
+                    Stretch, Vanishing, Web)
+from hands import (FINGERS, BurstDetector, CatchDetector, CrossDetector, FlipDetector, HeldHand, PalmsDetector,
+                   PinchDetector, PullDetector, PunchDetector, SignDetector, SlamDetector, TempleDetector, palm_length,
+                   straightness, web_sign, with_hands)
 from snap import ClickDetector, SnapConfirmer, SnapDetector, measure
 from version import VERSION
 
@@ -657,6 +657,70 @@ class Palms(unittest.TestCase):
                                               detector=PalmsDetector), [], (what, fps))
 
 
+def crossing(lean=38, apart=4.2, x=0.5, y=0.6, curl=(0.8, 0.8), size=(900, 900), higher=0.0):
+    """Arms that are crossed in front of the chest: two fists this many palm lengths apart, each leaning outwards by
+    this many degrees."""
+    hands = {}
+    for way, name in ((-1, "Left"), (1, "Right")):
+        one = max(0, way)
+        points = open_hand((20, 160)[one], curl[one], way * (np.broadcast_to(lean, 2)[one] - 6))  # as the knuckle does
+        flat, palm = points[:, :2] * size[one], 0.09 * size[one]
+        flat += np.array([x * 1280 + way * apart * palm / 2, y * 720 - higher * palm * one]) - flat[9]
+        hands[name] = points, flat[0, 0] / 1280, flat[0, 1] / 720, np.float32(flat)
+    return hands
+
+
+class Crosses(unittest.TestCase):
+    """`motion` gives the hands at each moment."""
+
+    def counted(self, motion, fps=FPS, seconds=3.0):
+        return Pulls.counted(self, motion, fps, seconds, CrossDetector)
+
+    def test_crossed_arms_count_once(self):
+        for lean, apart, size in ((38, 4.2, 900), (55, 3, 900), (25, 3.5, 900), (40, 2.5, 500), (35, 5, 1400),
+                                  ((30, 50), 4, 900)):
+            for fps in RATES:
+                def motion(t):
+                    return crossing(lean, apart, y=1 - 0.4 * ease(t, 0.6, 0.3), size=(size, 0.8 * size)
+                                    ) if t > 0.6 else {}
+                self.assertEqual(len(self.counted(motion, fps)), 1, (lean, apart, size, fps))
+
+    def test_it_is_enough_to_see_each_fist_now_and_then(self):
+        for fps, one, other in ((30, 3, 1), (30, 4, 3), (30, 5, 4), (15, 2, 3), (10, 2, 1), (10, 2, 2)):
+            def motion(t):
+                look = round(t * fps)
+                return {name: hand for name, hand in crossing().items()
+                        if t > 0.6 and look % (one if name == "Left" else other) == 0}
+            self.assertEqual(len(self.counted(motion, fps)), 1, (fps, one, other))
+
+    def test_they_must_have_been_away_before_it_counts_again(self):
+        for gap, times in ((0.2, 1), (1.2, 2)):
+            def motion(t):
+                return {} if t < 0.6 or 2 < t < 2 + gap else crossing()
+            for fps in RATES:
+                self.assertEqual(len(self.counted(motion, fps, 4.5)), times, (gap, fps))
+
+    def test_other_hands_do_nothing(self):
+        cases = {
+            "a boxer's fists": lambda t: crossing(-15, 2.5),
+            "fists straight up": lambda t: crossing(3),
+            "cheering": lambda t: crossing(25, 9, y=0.3),
+            "arms spread wide": lambda t: crossing(60, 11),
+            "fists that point down": lambda t: crossing(130),
+            "open hands on your shoulders": lambda t: crossing(curl=(0, 0)),
+            "leaning the same way": lambda t: crossing((-38, 38)),
+            "one fist": lambda t: {"Left": crossing()["Left"]},
+            "one much higher": lambda t: crossing(higher=2.5),
+            "one much nearer": lambda t: crossing(size=(500, 1300)),
+            "moving": lambda t: crossing(x=0.5 + 0.12 * np.sin(t * 2 * np.pi / 0.8)),
+            "spreading your arms": lambda t: crossing(40, 1.5 + 7 * ease(t, 1, 0.7)) if t > 1 else {},
+            "only for a moment": lambda t: crossing() if t < 0.78 else {},
+        }
+        for what, motion in cases.items():
+            for fps in RATES:
+                self.assertEqual(self.counted(lambda t: motion(t) if t > 0.55 else {}, fps), [], (what, fps))
+
+
 def signing(bent=(0, 0.95, 0.95, 0), x=0.7, y=0.5, **how):
     """One hand with its index, middle, ring and little finger bent this much."""
     return {"Right": pinching(0.6, x, y, bent=bent, **how)}
@@ -795,12 +859,13 @@ class Distances(unittest.TestCase):
         def update(old):
             return lambda self, t, hands, *face: old(self, t, {name: moved(hand) for name, hand in hands.items()}, *(
                 None if part is None else np.float32((part - middle) * nearer + middle) for part in face))
-        for detector in (HeldHand, PullDetector, PunchDetector, PalmsDetector, TempleDetector, SignDetector):
+        for detector in (HeldHand, PullDetector, PunchDetector, PalmsDetector, TempleDetector, SignDetector,
+                         CrossDetector):
             patch = mock.patch.object(detector, "update", update(detector.update))
             patch.start()
             self.addCleanup(patch.stop)
         result = unittest.TestResult()
-        for case in (Flips, Catches, Bursts, Pinches, Pulls, Punches, Palms, Temples, Signs):
+        for case in (Flips, Catches, Bursts, Pinches, Pulls, Punches, Palms, Temples, Signs, Crosses):
             unittest.defaultTestLoader.loadTestsFromTestCase(case).run(result)
         self.assertGreater(result.testsRun, 25)
         self.assertEqual([(str(test), why.splitlines()[-1]) for test, why in result.failures + result.errors], [])
@@ -1525,6 +1590,58 @@ class Smashes(unittest.TestCase):
                 np.testing.assert_array_equal(picture, room)
 
 
+class Waves(unittest.TestCase):
+    def run_through(self, effect, frame, mask, dt=1 / FPS):
+        """Every picture by when it's shown, and how long each took."""
+        shown, times = {}, []
+        with np.errstate(invalid="raise", divide="raise", over="raise"):
+            while not effect.finished:
+                self.assertLess(effect.clock, 6)
+                start = time.perf_counter()
+                picture = effect.step(frame, mask.copy() if effect.needs_person else None, dt)
+                times.append(1000 * (time.perf_counter() - start))
+                self.assertEqual((picture.shape, picture.dtype), (effect.room.shape, np.uint8))
+                self.assertEqual(effect.needs_person, effect.clock < effect.bursts - effect.HOLD)
+                if effect.clock >= effect.seconds:
+                    np.testing.assert_array_equal(picture, effect.room)
+                shown[effect.clock - effect.bursts] = picture
+        return shown, times
+
+    def test_light_gathers_and_then_a_wave_carries_you_off(self):
+        room, frame, mask = scene()
+        before = frame.copy()
+        pictures, times = self.run_through(Shockwave(room, mask, 1, 1.4, 2, 0.2, (640, 560)), frame, mask)
+        np.testing.assert_array_equal(frame, before)
+        print(f"\n  wave: {np.median(times):.1f} ms typical, {max(times):.1f} ms worst")
+        nobody, _ = self.run_through(Shockwave(room, 0 * mask, 1, 1.4, 2, 0.2, (640, 560)), room, 0 * mask)
+
+        def at(late, pictures=pictures):
+            return pictures[min(pictures, key=lambda when: abs(when - late))].astype(int)
+
+        def you(late):  # how much of you there is
+            return np.abs(at(late) - at(late, nobody))[mask > 0.95].mean()
+        self.assertLess(np.abs(at(-1.3) - before).mean(), 14)  # it starts gently
+        self.assertGreater(at(-0.4)[540:580, 620:660].mean(), 230)  # light where your arms cross...
+        self.assertLess(at(-0.4)[:60].mean(), 0.85 * room[:60].mean())  # ...and everything else gets darker
+        self.assertGreater(you(-0.5), 20)
+        for late in (0.6, 0.7, 0.8):
+            self.assertLess(you(late), 3, late)  # only the sparks are left
+        light = at(0.6) - room  # in violet: more blue than red than green
+        self.assertTrue(light[..., 0].mean() > light[..., 2].mean() + 3 > light[..., 1].mean() + 6)
+        far = [560 - int(np.argmax(at(late)[:, 640].min(axis=1))) for late in (0.07, 0.13, 0.2)]
+        self.assertGreater(min(np.diff(far)), 60)  # it runs away from there
+
+    def test_slow_steps_and_anyone_anywhere(self):
+        room, frame, mask = scene()
+        corner, tiny = np.zeros_like(mask), np.zeros_like(mask)
+        corner[400:, :200] = 1
+        tiny[300:312, 700:709] = 1
+        for i, who in enumerate((0 * mask, np.ones_like(mask), corner, corner[:, ::-1].copy(), tiny, mask)):
+            for j, heart in enumerate((None, (640, 560), (-300, 5000), np.float32([1270, 3]))):
+                effect = Shockwave(room, who, (-1) ** j, 0.8 + 0.55 * j, seed=i + 7 * j, heart=heart)
+                self.run_through(effect, frame, who, (0.1, 1 / 12, 0.4, 1 / FPS)[(i + j) % 4])
+
+
 class Webcams(unittest.TestCase):
     def test_other_shapes_are_cut_and_not_stretched(self):
         from app import fill
@@ -1598,6 +1715,15 @@ class Outlines(unittest.TestCase):
             self.assertEqual(fingers({"a": right}, 1.60), [False, False, True])  # it doesn't look that often
             self.assertEqual(fingers({"a": right}, 1.63), [False, True, False])
 
+
+    def test_how_sure_it_must_be_that_something_is_a_hand_can_change(self):
+        import app
+        eyes, models = app.Eyes(), []
+        for sure in (0.5, 0.1, 0.1, 0.5):
+            eyes.look_for_hands(sure)
+            self.assertEqual(eyes.hands(np.zeros((720, 1280, 3), np.uint8)), {})
+            models.append(eyes.hand_model)
+        self.assertEqual([one is other for one, other in zip(models, models[1:])], [False, True, False])
 
     def test_it_looks_for_hands_less_often_when_that_takes_long(self):
         import app
@@ -2148,6 +2274,27 @@ class Leaving(unittest.TestCase):
         self.run_for(6)
         self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
 
+    def test_black_panther_leaves_with_crossed_arms(self):
+        eyes, crossed = self.app.eyes, [False]
+        eyes.hands.side_effect = lambda frame: crossing(y=0.5) if crossed[0] else {}
+        self.app.watcher.video_on = True
+        for name, state, sure in (("thing", "live", 0.5), ("hulk", "live", 0.5), ("panther", "leaving", 0.1)):
+            self.app.pick(name)
+            eyes.look_for_hands.assert_called_with(sure)
+            crossed[0] = False
+            self.run_for(1.2)
+            crossed[0] = True
+            self.run_for(0.3)
+            self.assertEqual((self.app.state, self.presses), ("live", []))
+            self.run_for(0.4)
+            self.assertEqual((self.app.state, self.presses), (state, []))
+        self.assertIsInstance(self.app.effect, Shockwave)
+        below = 2.1 * 81 / np.tan(np.radians(38))  # a palm has 81 pixels
+        np.testing.assert_allclose(self.app.effect.heart, (640, 360 + below), atol=12)  # where the arms cross
+        self.assertIsNone(self.app.character.detector.heart)  # it's only for this time
+        self.run_for(6)
+        self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
+
     def test_you_stretch_to_the_side_of_the_hand_that_moves(self):
         eyes, shown = self.app.eyes, [{}]
         eyes.hands.side_effect = lambda frame: shown[0]
@@ -2216,20 +2363,23 @@ class Leaving(unittest.TestCase):
         thing.sounds(Path("nowhere"))
         self.assertGreater(thing.breaks - thing.starts, Rocks.SPREAD + 0.2)  # long enough to see him
 
-    def test_the_camera_breaks_when_its_sound_is_loudest(self):
-        from characters import Hulk
+    def test_the_hulk_and_black_panther_wait_until_their_sounds_are_loudest(self):
+        from characters import BlackPanther, Hulk
         part = lambda s, level: np.full((int(s * sound.RATE), 2), level, np.float32)
-        for parts, breaks in (((part(.3, .6), part(1, .1), part(.5, .6)), 1.3), ((part(.5, .6), part(1, .01)), 1.5),
-                              ((part(4, .5),), 0.8), ((part(4, .1), part(.5, .6)), 2.5), ((part(.2, .5),), 1.5)):
-            hulk = Hulk({})
-            with mock.patch.object(sound, "yours", lambda *_: np.concatenate(parts)):
-                samples = hulk.sounds(Path("nowhere"))[1]
-            self.assertAlmostEqual(hulk.breaks, breaks, delta=0.06)
-            self.assertAlmostEqual(hulk.seconds, hulk.breaks + Smash.FALL)
-            self.assertLessEqual(len(samples) / sound.RATE, hulk.seconds + 1.01)
-        hulk = Hulk({})
-        hulk.sounds(Path("nowhere"))
-        self.assertAlmostEqual(hulk.breaks, 1.5, delta=0.06)  # you're green for a while
+        for kind, moment, ends, usual in ((Hulk, "breaks", Smash.FALL, 1.5),
+                                          (BlackPanther, "bursts", Shockwave.ENDS, 1.4)):
+            for parts, when in (((part(.3, .6), part(1, .1), part(.5, .6)), 1.3),
+                                ((part(.5, .6), part(1, .01)), usual), ((part(4, .5),), 0.8),
+                                ((part(4, .1), part(.5, .6)), 2.5), ((part(.2, .5),), usual)):
+                hero = kind({})
+                with mock.patch.object(sound, "yours", lambda *_: np.concatenate(parts)):
+                    samples = hero.sounds(Path("nowhere"))[1]
+                self.assertAlmostEqual(getattr(hero, moment), when, delta=0.06)
+                self.assertAlmostEqual(hero.seconds, getattr(hero, moment) + ends)
+                self.assertLessEqual(len(samples) / sound.RATE, hero.seconds + 1.01)
+            hero = kind({})
+            hero.sounds(Path("nowhere"))  # the built-in one: you're green, or light gathers, for a while
+            self.assertAlmostEqual(getattr(hero, moment), usual, delta=0.06)
 
     def test_the_web_is_shot_when_its_sound_gets_loud(self):
         from characters import SpiderMan

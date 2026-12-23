@@ -2,19 +2,28 @@
 
 To add one, write a class like these and put it in CHARACTERS. With `uses_face`, `look` is also told
 where your face is, and with `uses_frame` it gets the picture instead. With `hears`, the gesture has to be
-heard too.
+heard too. `sure` is for hands that are hard to recognise: how sure it has to be that something is one.
 """
 from pathlib import Path
 
 import numpy as np
 
 import sound
-from effect import Bifrost, Dust, Flames, Glass, Illusion, OpticBlast, Rocks, Shrink, Smash, Stretch, Web
-from hands import (BurstDetector, CatchDetector, FlipDetector, PalmsDetector, PinchDetector, PullDetector,
-                   PunchDetector, SignDetector, SlamDetector, TempleDetector, web_sign)
+from effect import Bifrost, Dust, Flames, Glass, Illusion, OpticBlast, Rocks, Shockwave, Shrink, Smash, Stretch, Web
+from hands import (BurstDetector, CatchDetector, CrossDetector, FlipDetector, PalmsDetector, PinchDetector,
+                   PullDetector, PunchDetector, SignDetector, SlamDetector, TempleDetector, web_sign)
 from snap import SnapConfirmer, SnapDetector, measure
 
 SOUNDS = Path(__file__).resolve().parent / "sounds"
+
+
+def loudest(samples, first, last, otherwise):
+    """When it's loudest from `first` seconds on, and at most `last`. Or `otherwise`, if it's almost silent then."""
+    level = sound.levels(samples)
+    later = level[round(first / sound.STEP):]
+    if len(later) and later.max() > 0.15 * level.max():
+        return min(first + float(np.argmax(later)) * sound.STEP, last)
+    return otherwise
 
 
 class Thanos:
@@ -307,14 +316,11 @@ class TheThing:
         """It starts with the punch. You break when it's loudest after that."""
         rumble = sound.yours(yours, "thing")
         rumble = sound.load(SOUNDS / "thing.wav") if rumble is None else rumble
-        level = sound.levels(rumble)
-        later = level[round(0.6 / sound.STEP):]
-        if len(later) and later.max() > 0.15 * level.max():
-            self.breaks = min(0.6 + float(np.argmax(later)) * sound.STEP, 2.0)
+        self.breaks = loudest(rumble, 0.6, 2.0, self.breaks)
         self.seconds = self.breaks + Rocks.FALL
         over = min(len(rumble) / sound.RATE, self.seconds + 1.0)
         self.rest = max(0.0, over - self.seconds)
-        rumble = sound.cut(rumble, over, 0.6) * min(0.8 / np.abs(rumble).max(), 0.25 / level.max())
+        rumble = sound.cut(rumble, over, 0.6) * min(0.8 / np.abs(rumble).max(), 0.25 / sound.levels(rumble).max())
         return {1: rumble, -1: rumble}
 
     def effect(self, room, person, side, face):
@@ -378,20 +384,51 @@ class Hulk:
         """It starts with the slam. The camera breaks when it's loudest after that."""
         roar = sound.yours(yours, "hulk")
         roar = sound.load(SOUNDS / "hulk.wav") if roar is None else roar
-        level = sound.levels(roar)
-        later = level[round(0.8 / sound.STEP):]
-        if len(later) and later.max() > 0.15 * level.max():
-            self.breaks = min(0.8 + float(np.argmax(later)) * sound.STEP, 2.5)
+        self.breaks = loudest(roar, 0.8, 2.5, self.breaks)
         self.seconds = self.breaks + Smash.FALL
         over = min(len(roar) / sound.RATE, self.seconds + 1.0)
         self.rest = max(0.0, over - self.seconds)
-        roar = sound.cut(roar, over, 0.5) * min(0.8 / np.abs(roar).max(), 0.25 / level.max())
+        roar = sound.cut(roar, over, 0.5) * min(0.8 / np.abs(roar).max(), 0.25 / sound.levels(roar).max())
         return {1: roar, -1: roar}
 
     def effect(self, room, person, side, face):
         return Smash(room, person, side, self.breaks, rest=self.rest, face=face)
 
 
+class BlackPanther:
+    name = "Black Panther"
+    gesture = "Cross your arms on your chest, fists up"
+    farewell = "Wakanda forever!"
+    uses_face = False
+    sure = 0.1  # the camera sees these fists from an odd side
+
+    def __init__(self, config):
+        self.pause, self.bursts, self.rest = 0.0, 1.4, 0.0
+        self.seconds = self.bursts + Shockwave.ENDS
+        self.detector = CrossDetector()
+
+    def reset(self):
+        self.detector.reset()
+
+    def look(self, when, hands, heard, listening, face):
+        return self.detector.update(when, hands)
+
+    def sounds(self, yours):
+        """It starts when your arms have crossed. The shock wave bursts out when it's loudest after that."""
+        boom = sound.yours(yours, "panther")
+        boom = sound.load(SOUNDS / "panther.wav") if boom is None else boom
+        self.bursts = loudest(boom, 0.8, 2.5, self.bursts)
+        self.seconds = self.bursts + Shockwave.ENDS
+        over = min(len(boom) / sound.RATE, self.seconds + 1.0)
+        self.rest = max(0.0, over - self.seconds)
+        boom = sound.cut(boom, over, 0.6) * min(0.8 / np.abs(boom).max(), 0.25 / sound.levels(boom).max())
+        return {1: boom, -1: boom}
+
+    def effect(self, room, person, side, face):
+        heart, self.detector.heart = self.detector.heart, None
+        return Shockwave(room, person, side, self.bursts, rest=self.rest, heart=heart)
+
+
 CHARACTERS = {"thanos": Thanos, "loki": Loki, "thor": Thor, "cyclops": Cyclops, "antman": AntMan,
               "torch": HumanTorch, "fantastic": MrFantastic, "invisible": InvisibleWoman,
-              "thing": TheThing, "spiderman": SpiderMan, "hulk": Hulk}
+              "thing": TheThing, "spiderman": SpiderMan, "hulk": Hulk, "panther": BlackPanther}

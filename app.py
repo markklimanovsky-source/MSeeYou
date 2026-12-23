@@ -141,21 +141,33 @@ class Eyes:
     KEEP = 0.2  # seconds that a hand stays part of you when it's lost, because it can blur as it moves
 
     def __init__(self):
-        def model(name):
-            # Loaded as bytes, because MediaPipe can fail on non-English folder names
-            return tasks.BaseOptions(model_asset_buffer=(HERE / "models" / name).read_bytes())
-
-        self.hand_model = vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
-            base_options=model("hand_landmarker.task"), running_mode=vision.RunningMode.VIDEO,
-            num_hands=2, min_tracking_confidence=0.4))
+        self.hand_model = self.sure = None
+        self.look_for_hands()
         self.person_model = vision.ImageSegmenter.create_from_options(vision.ImageSegmenterOptions(
-            base_options=model("selfie_segmenter_landscape.tflite"),
+            base_options=self._model("selfie_segmenter_landscape.tflite"),
             running_mode=vision.RunningMode.VIDEO, output_confidence_masks=True))
         self.face_model = vision.FaceDetector.create_from_options(vision.FaceDetectorOptions(
-            base_options=model("blaze_face_short_range.tflite"),
+            base_options=self._model("blaze_face_short_range.tflite"),
             running_mode=vision.RunningMode.VIDEO, min_detection_confidence=0.5))
         self.stamp = 0
         self.lately, self.look = [], 0.0  # (when it was last seen, hand), and when to look for them again
+
+    @staticmethod
+    def _model(name):
+        # Loaded as bytes, because MediaPipe can fail on non-English folder names
+        return tasks.BaseOptions(model_asset_buffer=(HERE / "models" / name).read_bytes())
+
+    def look_for_hands(self, sure=0.5):
+        """From now on it has to be this sure that something is a hand, from 0 to 1."""
+        if sure == self.sure:
+            return
+        if self.hand_model:
+            self.hand_model.close()
+        self.sure = sure
+        self.hand_model = vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
+            base_options=self._model("hand_landmarker.task"), running_mode=vision.RunningMode.VIDEO, num_hands=2,
+            min_hand_detection_confidence=sure, min_hand_presence_confidence=sure,
+            min_tracking_confidence=min(0.4, sure)))
 
     def _image(self, frame):
         self.stamp = max(self.stamp + 1, int(time.perf_counter() * 1000))
@@ -266,6 +278,7 @@ class MSeeYou:
         """Switch to another character."""
         self.choice, self.character, self.sounds = name, self.characters[name], self.all_sounds[name]
         self.character.reset()
+        self.eyes.look_for_hands(getattr(self.character, "sure", 0.5))
 
     def enter(self, state, now):
         log.info("%s -> %s", self.state, state)

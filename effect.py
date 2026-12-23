@@ -1,5 +1,6 @@
 """The visuals: remembering the empty room, and the ways a person can disappear into it."""
 from functools import partial
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -2441,3 +2442,199 @@ class Smash(Vanishing):
             way = turned[i] + np.float32([0, 2.2, 4.0])
             corners = np.stack([x[i] + size[i] * np.cos(way), y[i] + size[i] * np.sin(way) * np.cos(3 * way[0])], 1)
             cv2.fillConvexPoly(picture, eighths(corners), tuple(float(c * tone[i]) for c in self.edge), cv2.LINE_AA, 3)
+
+
+class Shockwave(Vanishing):
+    """Rings of violet light fall into the spot where your arms cross, faster and faster, and light you up. Then it
+    all bursts out in a shock wave that carries you off as light, and behind it the room is empty."""
+
+    PULSES = 0.09, 0.39, 0.59, 0.77, 0.91  # when a ring arrives, in shares of the time until it bursts
+    FALL = 0.42  # seconds that each of them takes
+    HOLD = 0.10  # seconds before the burst that you stand still, to get everything ready
+    SWEEP = 0.55  # seconds after it until the wave has left the picture...
+    ENDS = 0.95  # ...and until all of it is over
+    TRAIL = 90.0  # pixels behind the wave where you can still be seen, as light
+    SPARKS = 420
+    LIGHT = np.float32([235, 80, 158])  # its colour, in BGR...
+    GLOW = shades((0, 0, 0, 0, 0), (0.30, 118, 22, 62, 0), (0.60, 250, 92, 172, 0), (0.80, 255, 178, 224, 0),
+                  (1, 255, 250, 255, 0))[:, None, :3].astype(np.uint8)  # ...and from dark to bright
+    GLOW = GLOW[np.round(255 * (1 - np.exp(-6 * Vanishing.LEVELS ** 2))).astype(int)]
+
+    def __init__(self, room, person, side, bursts=1.4, seed=None, rest=0.0, heart=None):
+        """It bursts at `bursts` seconds. `heart` has the pixels where your arms cross, if that's known."""
+        super().__init__(room, person, side, bursts + self.ENDS, seed)
+        self.bursts, self.rest, self.person, self.frozen = bursts, rest, person, None
+        _, x0, x1, y0, y1 = self._extent(person)
+        heart = ((x0 + x1) / 2, y0 + 0.62 * (y1 - y0)) if heart is None else heart
+        size = np.float32([self.width, self.height])
+        self.heart = np.float32(np.clip(heart, size * (0.1, 0.2), size * (0.9, 0.95)))
+        streaks = ripples(self.rng, 128, 1024, 40, 11)
+        self.streaks = np.concatenate([streaks, streaks]).ravel()  # by the distance, and then the direction
+        uneven = ripples(self.rng, 1, 1024, 1, 60) - 0.5, ripples(self.rng, 1, 1024, 1, 9) - 0.5
+        self.uneven = 1 + 0.07 * uneven[0][0] + 0.02 * uneven[1][0]  # so that no ring is quite round
+        self.half, self.quarter = self._around(2), self._around(4)
+        self.away = np.arange(self.half.spots.max() + 1, dtype=np.float32)  # every distance from the heart, in pixels
+        self.reach = 1.06 * float(self.away[-1])
+        self.work = [self._cut, self._scatter]  # for just before it bursts
+
+    def _around(self, scale):
+        """For each spot of a picture that's this much smaller: its pixels in the big one, the direction from the
+        heart, how far it's away from there, and where it is in the streaks."""
+        x, y = np.meshgrid(*(np.arange(scale / 2, length, scale, dtype=np.float32)
+                             for length in (self.width, self.height)))
+        right, down = x - self.heart[0], y - self.heart[1]
+        far = cv2.magnitude(right, down) + 1e-3
+        turn = (np.arctan2(down, right) * (1024 / (2 * np.pi))).astype(np.int32) & 1023
+        spots = (far * self.uneven[turn]).astype(np.int32)
+        return SimpleNamespace(x=x, y=y, right=right / far, down=down / far, spots=spots,
+                               streaks=(spots // 9 & 127) * 1024 + turn)
+
+    @property
+    def finished(self):
+        return self.clock >= self.seconds + max(0.1, self.rest)
+
+    def step(self, frame, person, dt):
+        """The next picture. `person` is only needed until just before it bursts, and until then you can move."""
+        self.clock += dt
+        if self.clock >= self.seconds:
+            return self.room.copy()
+        if self.frozen is None:
+            self.person = self.person if person is None else person
+            if self.clock >= self.bursts - self.HOLD:
+                self.frozen, self.needs_person = frame.copy(), False
+        elif self.work:
+            self.work.pop(0)()  # one at a time, so that no picture takes long
+        if self.clock < self.bursts:
+            return self._gather(frame if self.frozen is None else self.frozen)
+        while self.work:
+            self.work.pop(0)()
+        return self._sweep(self.clock - self.bursts, dt)
+
+    def _streaks(self, size, along):
+        """Streaks that run towards the heart, or away from it, from 0 to 1."""
+        return self.streaks[size.streaks + (int(along) & 127) * 1024]
+
+    def _shine(self, bright):
+        """The colour of this much light."""
+        return cv2.applyColorMap(cv2.convertScaleAbs(cv2.sqrt(cv2.max(bright, 0)), alpha=127.5), self.GLOW)
+
+    # -- until it bursts
+
+    def _gather(self, frame):
+        now, full, spots, away = self.clock, (self.width, self.height), self.quarter.spots, self.away
+        strong = float(smoothstep(1.15 * now / self.bursts))
+        gone = float(np.clip(1 - (self.bursts - now) / 0.07, 0, 1))  # just before the end, it shrinks to a point
+        beat = 0.0  # it flares up whenever a ring arrives
+        steady = np.zeros_like(away)
+        for arrives in self.PULSES:
+            fallen = 1 + (now - arrives * self.bursts) / self.FALL
+            if 0 < fallen < 1:
+                radius, thick = 780 * (1 - fallen) ** 1.25, 6 + 18 * (1 - fallen)
+                steady += (0.2 + 1.3 * fallen) * np.exp(-((away - radius) / thick) ** 2)
+            elif fallen >= 1:
+                beat = max(beat, float(np.exp((1 - fallen) * self.FALL / 0.10)))
+        core = (0.25 + 0.75 * strong) * (0.7 + 0.5 * beat)
+        size = (8 + 22 * strong + 14 * beat) * (1 - 0.6 * gone)
+        steady += 2.2 * core * np.exp(-(away / size) ** 2) + 0.75 * core * (1 - gone) * np.exp(-away / (3.6 * size))
+        beams = 0.9 * strong * (1 - gone) * np.exp(-((away - 230) / 210) ** 2)
+        streaks = self._streaks(self.quarter, 34 * now + 26 * now * now)
+        bright = steady[spots] + beams[spots] * np.clip(2.6 * streaks - 1.5, 0, 1)
+
+        you = cv2.resize(self.person, spots.shape[::-1], interpolation=cv2.INTER_AREA)
+        soft = cv2.GaussianBlur(you, (0, 0), 3.5)
+        rim = (1 - gone) * strong * (0.5 + 0.5 * beat) * np.exp(-away / 420)
+        bright += 4 * soft * (1 - soft) * (0.35 + 0.9 * streaks) * rim[spots]
+        light = (1 - gone) * strong * (0.5 + 0.4 * beat) * np.exp(-(away / (150 + 130 * strong)) ** 1.3)
+        light = you * light[spots]
+        light = cv2.resize(cv2.merge([cv2.convertScaleAbs(light, alpha=float(tone)) for tone in self.LIGHT]), full)
+        picture = cv2.convertScaleAbs(frame, alpha=1 - 0.40 * strong - 0.25 * gone)
+        cv2.add(picture, cv2.multiply(frame, light, scale=1 / 105), picture)
+        cv2.add(picture, cv2.resize(self._shine(bright), full), picture)
+        dx, dy = self.rng.uniform(-1, 1, 2) * (0.4 + 5.5 * (now / self.bursts) ** 3)
+        zoom, (x, y) = 1.014 + 0.02 * gone, self.heart
+        move = np.float32([[zoom, 0, x * (1 - zoom) + dx], [0, zoom, y * (1 - zoom) + dy]])
+        return cv2.warpAffine(picture, move, full, borderMode=cv2.BORDER_REPLICATE)
+
+    def _cut(self):
+        """You as light, half as large."""
+        self._cut_out(self.frozen, self.person)
+        self.you, self.ends = None, 0.0  # and how far you reach from the heart
+        if self.still is not None:
+            (you, solid), (x, y, w, h) = self.still, self.box
+            whole = np.zeros((self.height, self.width, 4), np.uint8)
+            whole[y:y + h, x:x + w] = cv2.merge([*cv2.split(you), cv2.convertScaleAbs(solid, alpha=255)])
+            whole = cv2.resize(whole, (self.width // 2, self.height // 2), interpolation=cv2.INTER_AREA)
+            self.solid = whole[..., 3]
+            grey = cv2.cvtColor(whole, cv2.COLOR_BGRA2GRAY) * np.float32(0.9) + self.solid * np.float32(0.22)
+            violet = cv2.merge([cv2.convertScaleAbs(grey, alpha=float(tone) / 250) for tone in self.LIGHT])
+            glow = cv2.addWeighted(cv2.cvtColor(whole, cv2.COLOR_BGRA2BGR), 0.3, violet, 1, 0)
+            self.you = cv2.GaussianBlur(glow, (0, 0), 5)  # so that no torn face can be made out
+            self.ends = float(self.half.spots[self.solid > 40].max(initial=0))
+
+    def _scatter(self):
+        """The sparks that fly off you when the wave reaches them: when, and then what `_add_sparks` needs."""
+        self.waiting = np.zeros((0, 10), np.float32)
+        ys, xs = np.nonzero(self.solid[::3, ::3] > 128) if self.you is not None else ((), ())
+        if not len(xs):
+            return
+        pick = self.rng.integers(0, len(xs), self.SPARKS)
+        at = 3 * ys[pick], 3 * xs[pick]
+
+        def between(low, high):
+            return self.rng.uniform(low, high, self.SPARKS)
+        when = self.SWEEP * (self.half.spots[at] / self.reach) ** (1 / 0.72)
+        speed, aside, right, down = between(300, 1150), between(-90, 90), self.half.right[at], self.half.down[at]
+        tones = np.clip(0.5 * self.you[at] + 0.5 * self.LIGHT + between(0, 90)[:, None], 0, 255)
+        self.waiting = np.column_stack([
+            when, self.half.x[at] + between(-3, 3), self.half.y[at] + between(-3, 3), right * speed - down * aside,
+            down * speed + right * aside, between(0.3, 0.85), tones, between(0.5, 1.3)]).astype(np.float32)
+
+    # -- and then
+
+    def _sweep(self, late, dt):
+        half, full, part = self.half, (self.width, self.height), late / self.SWEEP
+        front = self.reach * min(1.3, part) ** 0.72  # it slows down a little
+        away, past = self.away, front - self.away  # how far the wave is past each distance
+        fade = 1 - float(smoothstep((late - 0.45 * self.SWEEP) / (self.ENDS - 0.45 * self.SWEEP)))
+        streaks = self._streaks(half, -95 * late)
+
+        picture = self.room
+        if part < 1:
+            shake = 13 * float(np.exp(-late / 0.13))
+            bend = 30 * (1 - 0.4 * part) * np.exp(-((past - 8) / 46) ** 2) + away * shake / 420  # as glass would
+            empty = np.where(past > bend[np.abs(past).argmin()], 255, 0).astype(np.uint8)[half.spots]
+            picture = cv2.copyTo(cv2.addWeighted(self.behind, 1 - part, self.room, part, 0),
+                                 cv2.resize(empty, full, interpolation=cv2.INTER_NEAREST), self.frozen.copy())
+            near, (dx, dy) = self.quarter, self.rng.uniform(-shake, shake, 2) - 0.5
+            bend = bend[near.spots]
+            picture = cv2.remap(picture, cv2.resize(near.x - near.right * bend + float(dx), full),
+                                cv2.resize(near.y - near.down * bend + float(dy), full), cv2.INTER_LINEAR,
+                                borderMode=cv2.BORDER_REPLICATE)
+        picture = cv2.convertScaleAbs(picture, alpha=1 - 0.4 * fade)
+
+        lit = min(1.0, 3.2 * fade)
+        glow = lit * (0.35 + 0.65 * fade) * (past > 0) * np.exp(-np.maximum(past, 0) / (52 + 140 * late))
+        steady = 2.3 * lit * (0.35 + 0.65 * fade) * np.exp(-((past - 2) / (6 + 10 * late)) ** 2) + 0.12 * glow
+        steady += 0.34 * lit * fade * np.exp(-((past - 92 - 240 * late) / 12) ** 2)
+        steady += 2.2 * float(np.exp(-late / 0.045)) * np.exp(-away / 480)
+        beams = 0.75 * glow + 0.17 * lit * fade * float(1 - np.exp(-late / 0.08)) * np.minimum(1, away / 90)
+        light = self._shine(steady[half.spots] + beams[half.spots] * streaks)
+        if self.you is not None and front - self.TRAIL < self.ends:
+            # The wave sweeps you up: what it has passed is squeezed together right behind it
+            push = 1.5 * np.clip(past, 0, self.TRAIL)[half.spots]
+            taken = cv2.remap(self.you, (half.x - half.right * push - 1) / 2, (half.y - half.down * push - 1) / 2,
+                              cv2.INTER_LINEAR)
+            left = np.where(past > 0, np.clip(1 - past / self.TRAIL, 0, 1), 0)[half.spots]
+            left = np.clip(1.9 * left - 1.1 * streaks, 0, 1)
+            cv2.add(light, cv2.multiply(taken, cv2.merge([left] * 3), dtype=cv2.CV_8U), light)
+        cv2.add(picture, cv2.resize(light, full), picture)
+
+        now = self.waiting[:, 0] <= late
+        if now.any():
+            _, x, y, vx, vy, life, *tones, bright = self.waiting[now].T
+            self._add_sparks(x, y, vx, vy, life, np.stack(tones, 1), bright)
+            self.waiting = self.waiting[~now]
+        self._move_sparks(dt, 500)
+        self.sparks[:, 2:4] *= 0.08 ** dt
+        self._glow(picture, np.zeros((self.height // 4, self.width // 4, 3), np.float32))
+        return picture

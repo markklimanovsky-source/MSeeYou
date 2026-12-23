@@ -1,7 +1,7 @@
 """Recognising a hand that's held up open and still, and what it quickly does next: turn around, or
 close into a fist. A fist that bursts open. A thumb and index finger that pinch. Two fingers held beside
 an eye. And with both hands: something invisible that's pulled apart, two open palms, a fist that's punched
-into a palm, or two fists that are slammed down.
+into a palm, two fists that are slammed down, or two crossed forearms.
 
 There's no click to back these up, so they're strict: a wave moves the hand and keeps the same side
 to the camera, and hands that move while you talk are rarely open, still and square to it first.
@@ -504,6 +504,84 @@ class SignDetector:
             self.reset()
             return name
         return None
+
+
+class CrossDetector:
+    """Both fists are held up with the forearms crossed in front of your chest, like an X. From the front, fists are
+    hard to recognise, and often only one of them is. So it's enough that both have been seen in the last moments,
+    and that they lean away from each other just as much as they do when the forearms cross."""
+
+    LEAN, UP = 0.25, 0.10  # palm lengths to the side and up, from the wrist to the middle knuckle
+    HOLD, LAST = 0.35, 0.60  # seconds that each must be held still, and how far back to look for it
+    SEEN = 0.25  # seconds between the first and the last time that it was seen meanwhile
+    SHARE = 0.15  # of the pictures since then that show it: often it's more than half, but not always
+    STILL, MOSTLY = 0.7, 0.7  # how far it may drift meanwhile, and how often that must be true
+    APART = 1.0, 6.8  # between the knuckles of both: measured from 1.9 to 6.5, because fists look too small
+    MEET = -0.2, 4.2  # how far behind the wrists the forearms cross: from 1.3 to 3.6, but from 8 when you cheer
+    LEVEL = 1.6  # how much higher one may be
+    OPEN = 0.90  # how straight the fingers are at most: up to 0.85, and 0.98 for open hands on your shoulders
+    AWAY = 0.50  # seconds that they weren't crossed before
+
+    def __init__(self):
+        self.heart = None  # where the forearms crossed when it counted, in pixels
+        self.reset()
+
+    def reset(self):
+        self.past = deque()  # (time, hands that lean to the left, those to the right)
+        self.since, self.ready = None, False
+
+    def update(self, t, hands):
+        """Returns the name of one of the hands, or None."""
+        while self.past and t - self.past[0][0] > self.LAST:
+            self.past.popleft()
+        leaning = [], []
+        for points, _, _, flat in hands.values():
+            size = palm_length(flat)
+            right, down = (flat[9] - flat[0]) / size
+            if abs(right) >= self.LEAN and down <= -self.UP:
+                bent = np.mean([straightness(points, finger) for finger in FINGERS])
+                leaning[int(right > 0)].append((t, flat[0], flat[9], size, bent))
+        self.past.append((t, *leaning))
+        crossing = self._crossing(t)
+        if crossing is None:
+            self.since = t if self.since is None else self.since
+            self.ready = self.ready or t - self.since >= self.AWAY
+            return None
+        self.since = None
+        if not self.ready:
+            return None
+        self.reset()
+        self.heart = crossing
+        return next(iter(hands), "Right")
+
+    def _held(self, t, side):
+        """The wrist, knuckle, size and straightness of the fist that leans to this side and is held still, or None."""
+        seen = [look for entry in self.past for look in entry[side]]
+        if not seen:
+            return None
+        size = np.median([look[3] for look in seen])
+        last = np.median([look[2] for look in seen[-3:]], axis=0)
+        still = [look for look in seen if np.linalg.norm(look[2] - last) < self.STILL * size]
+        since = sum(look[0] >= still[0][0] for look in seen) if still else 0
+        if (len(still) < max(2, self.SHARE * len(self.past), self.MOSTLY * since)
+                or t - still[0][0] < self.HOLD or still[-1][0] - still[0][0] < self.SEEN):
+            return None
+        return [np.median(values, axis=0) for values in list(zip(*still))[1:]]
+
+    def _crossing(self, t):
+        """Where the forearms cross, in pixels, or None."""
+        one, other = self._held(t, 1), self._held(t, 2)
+        if one is None or other is None or one[1][0] > other[1][0]:
+            return None
+        (wrist, knuckle, size, straight), (wrist2, knuckle2, size2, straight2) = one, other
+        ways = [(end - start) / np.linalg.norm(end - start) for start, end in ((wrist, knuckle), (wrist2, knuckle2))]
+        palm = (size + size2) / 2
+        meet = np.linalg.solve(np.transpose([-ways[0], ways[1]]), wrist2 - wrist) / palm
+        fits = (self.APART[0] < np.linalg.norm(knuckle2 - knuckle) / palm < self.APART[1]
+                and self.MEET[0] < meet.min() and meet.max() < self.MEET[1]
+                and abs(knuckle2[1] - knuckle[1]) < self.LEVEL * palm
+                and min(size, size2) > 0.5 * max(size, size2) and min(straight, straight2) < self.OPEN)
+        return wrist - ways[0] * meet[0] * palm if fits else None
 
 
 class SlamDetector:
