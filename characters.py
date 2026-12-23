@@ -13,9 +13,9 @@ import numpy as np
 import sound
 from effect import (Bifrost, Dust, Flames, Glass, Illusion, OpticBlast, Phasing, Portal, Ricochet, Rocks, Shockwave,
                     Shrink, Smash, Stretch, Web)
-from hands import (BurstDetector, CatchDetector, CircleDetector, CrossDetector, FlipDetector, ForeheadDetector,
-                   PalmsDetector, PinchDetector, PullDetector, PunchDetector, SaluteDetector, SignDetector,
-                   SlamDetector, TempleDetector, web_sign)
+from hands import (BurstDetector, CatchDetector, CrossDetector, FlipDetector, ForeheadDetector, PalmsDetector,
+                   PinchDetector, PullDetector, PunchDetector, SaluteDetector, SignDetector, SlamDetector,
+                   TempleDetector, palm_length, ring_sign, web_sign)
 from snap import SnapConfirmer, SnapDetector, measure
 
 SOUNDS = Path(__file__).resolve().parent / "sounds"
@@ -507,10 +507,9 @@ class CaptainAmerica:
 
 class DoctorStrange:
     name = "Doctor Strange"
-    gesture = "Draw circles in the air with your finger"
+    gesture = "Hold up two fingers, close together"
     farewell = "The doctor is out"
     uses_face = False
-    sure = 0.1  # a finger that points at the camera is hard to recognise
 
     SNOW, SEEDS, SAND, LEAVES = (240, 238, 232), (205, 232, 236), (150, 188, 214), (45, 135, 225)
     # Where the ring can lead: which point of that picture is furthest away, and what the wind blows out of it
@@ -522,17 +521,21 @@ class DoctorStrange:
     def __init__(self, config):
         self.pause, self.shuts, self.rest = 0.0, 2.2, 0.0
         self.seconds = self.shuts + Portal.FALL
-        self.detector = CircleDetector()
-        self.place, self.next = None, []
+        self.detector = SignDetector(ring_sign)
+        self.circle, self.place, self.next = None, None, []
 
     def reset(self):
         self.detector.reset()
 
     def look(self, when, hands, heard, listening, face):
-        return self.detector.update(when, hands)
+        name = self.detector.update(when, hands)
+        if name:  # the ring opens around the tips of those two fingers
+            flat = hands[name][3]
+            self.circle = *flat[[8, 12]].mean(axis=0), 1.4 * palm_length(flat)
+        return name
 
     def sounds(self, yours):
-        """The ring has closed when it's loudest. It can be heard from the side where you draw it."""
+        """The ring has closed when it's loudest. It can be heard from the side where it opens."""
         portal = sound.yours(yours, "strange")
         portal = sound.load(SOUNDS / "strange.wav") if portal is None else portal
         self.shuts = loudest(portal, 1.8, 3.0, self.shuts)
@@ -550,7 +553,7 @@ class DoctorStrange:
                 self.next.reverse()
         self.place = self.next.pop()
         picture = cv2.imdecode(np.fromfile(PICTURES / f"{self.place}.jpg", np.uint8), cv2.IMREAD_COLOR)
-        circle, self.detector.circle = self.detector.circle, None
+        circle, self.circle = self.circle, None
         return Portal(room, person, side, picture, *self.PLACES[self.place], self.shuts, rest=self.rest, circle=circle)
 
 

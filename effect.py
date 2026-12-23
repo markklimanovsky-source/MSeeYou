@@ -3267,8 +3267,8 @@ class Ricochet(Vanishing):
 
 
 class Portal(Vanishing):
-    """A ring of orange sparks opens where you drew it, and it's a way to another place. It grows until it's behind all
-    of you. Then you're on the other side, you walk away, and it closes."""
+    """A ring of orange sparks opens around your fingers, and it's a way to another place. It grows until it's behind
+    all of you. Then you're on the other side, you walk away, and it closes."""
 
     DRAWN, OPENS, BEHIND = 0.28, 0.45, 1.10  # seconds until it's a whole ring, until it grows, and until you're in it
     CLOSES, FALL = 0.80, 0.75  # seconds that it takes to close, and in which the last sparks fall
@@ -3286,8 +3286,8 @@ class Portal(Vanishing):
     def __init__(self, room, person, side, place, far=(0.5, 0.45), air=(240, 238, 232), shuts=2.2, seed=None,
                  rest=0.0, circle=None):
         """`place` is a picture of where it goes, `far` is the point in it that's furthest away, in shares of its size,
-        and `air` is the colour of what's in the wind there. It has closed after `shuts` seconds. `circle` is what you
-        drew: its middle and radius in pixels, 1 if it went clockwise or else -1, and at which angle your finger is."""
+        and `air` is the colour of what's in the wind there. It has closed after `shuts` seconds. `circle` is where it
+        opens: its middle and radius in pixels."""
         super().__init__(room, person, side, shuts + self.FALL, seed)
         self.shuts, self.rest, self.person, self.burst = shuts, rest, person, False
         self.waves = self.rng.uniform(0, 2 * np.pi, (len(self.THREADS), 3))
@@ -3341,9 +3341,7 @@ class Portal(Vanishing):
         w, h = self.width, self.height
         solid, x0, x1, y0, _ = self._extent(person)
         middle = float(x0 + x1) / 2
-        if circle is None:
-            circle = middle + self.side * 0.27 * w, 0.40 * h, 0.15 * h, self.side, -np.pi / 2
-        x, y, radius, self.turn, self.first = circle
+        x, y, radius = circle or (middle + self.side * 0.27 * w, 0.40 * h, 0.15 * h)
         self.small = np.array([np.clip(x, 0.08 * w, 0.92 * w), np.clip(y, 0.1 * h, 0.9 * h),
                                np.clip(radius, 0.10 * h, 0.30 * h)])
         ys, xs = (axis * 8 for axis in np.nonzero(solid[::8, ::8]))
@@ -3476,9 +3474,9 @@ class Portal(Vanishing):
         now, (x, y, radius) = self.clock, self._ring(self.clock)
         if now < self.shuts:
             many, drawn = self.rng.poisson(self.SPARKS * dt), min(1.0, now / self.DRAWN)
-            ways = self.first + self.turn * 2 * np.pi * drawn * self.rng.random(many) ** (1 if drawn == 1 else 0.4)
+            ways = self.side * 2 * np.pi * drawn * self.rng.random(many) ** (1 if drawn == 1 else 0.4) - np.pi / 2
             fast = 120 + self.rng.gamma(2.0, 230, many)
-            out, along = fast * self.rng.normal(0.22, 0.30, many), self.turn * fast
+            out, along = fast * self.rng.normal(0.22, 0.30, many), self.side * fast
             moves = np.subtract((x, y), self._ring(now - 0.02)[:2]) / 0.02
             vx = out * np.cos(ways) - along * np.sin(ways) + 0.4 * moves[0]
             vy = out * np.sin(ways) + along * np.cos(ways) + 0.4 * moves[1]
@@ -3498,10 +3496,10 @@ class Portal(Vanishing):
         """The ring itself: burning threads that waver, with gaps that are never in the same place."""
         now, (x, y, radius) = self.clock, self._ring(self.clock)
         drawn = min(1.0, now / self.DRAWN)
-        ways = self.first + self.turn * np.linspace(0, 2 * np.pi * drawn, 129)
+        ways = self.side * np.linspace(0, 2 * np.pi * drawn, 129) - np.pi / 2  # it starts at the top
         for (colour, thick, far), (one, two, three) in zip(self.THREADS, self.waves):
-            wave = (np.sin(5 * ways + one - 11 * self.turn * now) + 0.6 * np.sin(11 * ways + two + 17 * now)
-                    + 0.5 * np.sin(24 * ways + three - 31 * self.turn * now))
+            wave = (np.sin(5 * ways + one - 11 * self.side * now) + 0.6 * np.sin(11 * ways + two + 17 * now)
+                    + 0.5 * np.sin(24 * ways + three - 31 * self.side * now))
             out = radius + far * min(1.0, radius / 80) * wave
             line = np.round(16 * np.stack([x + out * np.cos(ways), y + out * np.sin(ways)], axis=1)).astype(np.int32)
             pieces = [line[i:i + 5] for i in range(0, 128, 4)]

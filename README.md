@@ -20,7 +20,7 @@ Make a character's gesture, disappear the way they would, and leave the call:
 | **Black Panther** | Cross your arms on your chest, with both fists up | Purple light rushes into your arms, faster and faster. Then a shock wave bursts out, carries you off, and leaves an empty room |
 | **Vision** | Hold a fingertip to the middle of your forehead | An Infinity Stone lights up there and shines from behind your finger. From it you turn see-through, and then you sink through the floor |
 | **Captain America** | Salute, with a flat hand at your eyebrow | A shield flies past behind you and bounces off the edges of the picture. Then it hits the camera, and when it flies off, nobody's there |
-| **Doctor Strange** | Draw circles in the air with your finger | A ring of orange sparks opens where you drew it and grows until it's behind you. You leave through it, to one of ten real places, and it closes |
+| **Doctor Strange** | Hold up two fingers, close together, as if you wear his sling ring | A ring of orange sparks opens around them and grows until it's behind you. You leave through it, to one of ten real places, and it closes |
 
 One character is active at a time. Choose it in MSeeYou's window.
 
@@ -247,12 +247,11 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
 
 **Doctor Strange**
 
-- Point with your index finger, or with that and your middle finger, and draw one circle after another in the same
-  place until the sparks fly. That's after about one and a half.
-- Make them about as large as your face, and take half a second to two seconds for each. Which hand and which way round
-  doesn't matter.
-- The ring opens right where you draw, so do it beside your head, with your whole hand in the picture.
-- Only one circle, an open hand, waving, or rolling both hands while you talk doesn't count.
+- Hold up one hand with only your index and middle finger, close together, like a hand that wears his sling ring. Fold
+  the other two. Your thumb can be anywhere, and it doesn't matter which side of your hand faces the camera.
+- Hold still for almost half a second. To do it again, put your hand down first.
+- The ring opens around those two fingers, so hold them up beside your head, with your whole hand in the picture.
+- A peace sign doesn't count, because its fingers are apart.
 
 **Thanos**
 

@@ -5,6 +5,8 @@ project had a repository.
 
 ## Unreleased
 
+- **Doctor Strange** opens his portal with two fingers now, held up close together like a hand with a sling ring. You
+  don't have to draw circles any more. The ring opens around those fingers.
 - **Captain America** recognises far more salutes. Until now your hand had to be in one line with your forearm, but
   most people bend it at the knuckles. Holding your head or putting on headphones doesn't count any more.
 - **Black Panther** makes fewer mistakes. It no longer reacts when you hug yourself or put on headphones.

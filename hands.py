@@ -1,6 +1,6 @@
 """Recognising a hand that's held up open and still, and what it quickly does next: turn around, or
 close into a fist. A fist that bursts open. A thumb and index finger that pinch. Two fingers held beside
-an eye, or a fingertip that rests on the forehead. A finger that draws circles. And with both hands: something
+an eye, or a fingertip that rests on the forehead. Fingers that make a sign. And with both hands: something
 invisible that's pulled apart, two open palms, a fist that's punched into a palm, two fists that are slammed
 down, or two crossed forearms.
 
@@ -778,7 +778,7 @@ def past_knuckles(points):
     return [(points[finger[-1]] - points[finger[0]]) @ palm / (palm @ palm) for finger in FINGERS]
 
 
-def web_sign(points):
+def web_sign(points, *_):
     """The middle two fingers are folded onto the palm, and the index and little finger aren't. The thumb can be
     anywhere."""
     index, middle, ring, little = past_knuckles(points)
@@ -786,9 +786,18 @@ def web_sign(points):
     return folded < -0.10 and min(index, little) - folded > 0.30  # measured: 0.39 or more, and up to 0.20 for others
 
 
+def ring_sign(points, x, y, flat):
+    """The index and middle finger are held up close together, like a hand that wears a sling ring, and the other two
+    are folded. How close they are is easiest to see in the picture."""
+    index, middle, ring, little = past_knuckles(points)
+    one, other = (flat[finger[-1]] - flat[finger[0]] for finger in FINGERS[:2])
+    along = one + other
+    beside = one @ other > 0.978 * np.linalg.norm(one) * np.linalg.norm(other)  # 12 degrees: a peace sign has from 15
+    return min(index, middle) > 0.55 and (ring + little) / 2 < 0.10 and beside and -along[1] > abs(along[0])
+
+
 class SignDetector:
-    """One hand holds a sign for a moment. It must have been away first. `sign` tells whether a hand's points
-    show it."""
+    """One hand holds a sign for a moment. It must have been away first. `sign` tells whether a hand shows it."""
 
     HOLD, AWAY, STILL = 0.40, 0.25, 0.8  # seconds, seconds, palm lengths
 
@@ -802,7 +811,7 @@ class SignDetector:
 
     def update(self, t, hands):
         """Returns the name of the hand, or None."""
-        looks = {name: look_at(t, *hand) for name, hand in hands.items() if self.sign(hand[0])}
+        looks = {name: look_at(t, *hand) for name, hand in hands.items() if self.sign(*hand)}
         if not looks:
             self.away = t if self.away is None else self.away  # a frame or two can be a mistake
             if t - self.away >= self.AWAY:
@@ -1042,110 +1051,3 @@ class SlamDetector:
             return None
         i = below[-1]
         return times[i] + (level - values[i]) / (values[i + 1] - values[i]) * (times[i + 1] - times[i])
-
-
-class CircleDetector:
-    """A finger that goes round and round in the air. While they talk, people draw one circle now and then, or roll
-    their hands. So it takes more than one round, and neither an open hand counts nor two that move at once."""
-
-    ROUNDS = 1.25, 1.6  # how often it has to go round: when it's surely a finger, and when that's hard to see
-    SMALLEST = 0.55, 0.72  # ...the radius, in palm lengths
-    UNEVEN = 0.20, 0.13  # ...and how much that may vary, in shares of it
-    LARGEST, FLAT = 5.0, 2.0  # palm lengths, and how many times as wide as high it may be
-    TIMES = np.geomspace(3.2, 0.6, 10)  # seconds that it may take
-    LOST, FAR = 0.28, 2.6  # seconds a hand may go unseen, and palm lengths that it may move meanwhile
-    LOOKS = 7  # it has to be seen this often
-    BOTH = 0.4  # how much another hand may move, compared to this one
-
-    def __init__(self):
-        self.circle = None  # what was drawn: its middle, its radius, 1 if clockwise or else -1, the finger's angle
-        self.reset()
-
-    def reset(self):
-        self.paths = []  # for each hand: when, fingertip, its knuckle, which way the hand points, palm length, `_kind`
-
-    def update(self, t, hands):
-        """Returns the name of the hand that drew a circle. It's then in `circle`, in pixels."""
-        self.paths = [path for path in self.paths if t - path[-1][0] < self.LOST]
-        free, drawn = list(self.paths), None
-        for name, hand in hands.items():
-            flat, palm = hand[3], palm_length(hand[3])
-            away = [np.linalg.norm(flat[8] - path[-1][1:3]) / palm for path in free]
-            if away and min(away) < self.FAR:
-                path = free.pop(int(np.argmin(away)))
-            else:
-                path = deque()
-                self.paths.append(path)
-            path.append(np.array([t, *flat[8], *flat[5], *(flat[9] - flat[0]) / palm, palm, self._kind(hand[0])]))
-            while t - path[0][0] > self.TIMES[0]:
-                path.popleft()
-            circle = self._circle(np.array(path)) if drawn is None else None
-            if circle is not None:
-                drawn = name, circle, path
-        if drawn is None:
-            return None
-        name, circle, path = drawn
-        most = self.BOTH * self._way(np.array(path))[-1]
-        if any(self._way(np.array(other))[-1] > most for other in self.paths if other is not path):
-            return None
-        self.reset()
-        self.circle = circle
-        return name
-
-    @staticmethod
-    def _kind(points):
-        """2 if the index finger is out, alone or with the middle finger. 0 if the hand is open. Else 1, for example
-        when the finger points at the camera, because then nobody can see how straight it is."""
-        index, middle, ring, little = (straightness(points, finger) for finger in FINGERS)
-        if index > 0.80 and min(ring, little) < 0.80 and index > max(ring, little) + 0.08:
-            return 2
-        return 0 if min(middle, ring) > 0.80 else 1
-
-    @staticmethod
-    def _way(path):
-        """How far the fingertip has moved until each look."""
-        return np.append(0, np.cumsum(np.linalg.norm(np.diff(path[:, 1:3], axis=0), axis=1)))
-
-    def _circle(self, path):
-        times, way, palm, last = path[:, 0], self._way(path), np.median(path[:, 7]), None
-        for seconds in self.TIMES:
-            first = int(np.searchsorted(times, times[-1] - seconds))
-            part = path[first:]
-            if len(part) < self.LOOKS or way[-1] - way[first] < 5 * self.ROUNDS[0] * self.SMALLEST[0] * palm:
-                return None  # it can't have gone round
-            unsure = int(np.mean(part[:, 8] == 2) <= 0.5)
-            across, down = part[:, 5:7].mean(axis=0)
-            if first == last or np.mean(part[:, 8] == 0) > 0.35 or (unsure and abs(across) > 0.5 and down > -0.15):
-                continue  # a hand that lies on its side is rolling
-            last = first
-            for spots in part[:, 1:3], part[:, 3:5]:  # the knuckle is easier to see, but it can move less
-                circle = self._fit(spots, palm, unsure)
-                if circle is not None:
-                    x, y = np.add(circle[:2], (part[:, 1:3] - spots).mean(axis=0))
-                    return x, y, *circle[2:]
-        return None
-
-    def _fit(self, spots, palm, unsure):
-        """The circle that goes through these spots, or None. It may look like an oval, because you see it from the
-        side."""
-        middle = spots.mean(axis=0)
-        wide, ways = np.linalg.eigh(np.cov((spots - middle).T))
-        wide = np.sqrt(np.maximum(wide, 1e-6))
-        if wide[1] > self.FLAT * wide[0]:
-            return None
-        round_ = (spots - middle) @ ways / wide
-        near = np.column_stack([2 * round_, np.ones(len(round_))])
-        off = np.linalg.lstsq(near, (round_ ** 2).sum(axis=1), rcond=None)[0][:2]  # most looks can be on one side
-        round_, middle = round_ - off, middle + ways @ (off * wide)
-        far = np.linalg.norm(round_, axis=1)
-        radius = far.mean() * np.sqrt(wide.prod())
-        if (not self.SMALLEST[unsure] * palm < radius < self.LARGEST * palm
-                or far.std() > self.UNEVEN[unsure] * far.mean()):
-            return None
-        angles = np.arctan2(round_[:, 1], round_[:, 0]) * np.sign(np.linalg.det(ways))
-        turns = (np.diff(angles) + np.pi) % (2 * np.pi) - np.pi
-        turned, most = abs(turns.sum()), np.abs(turns).max()
-        if turned < self.ROUNDS[unsure] * 2 * np.pi or turned < 0.85 * np.abs(turns).sum() or most > 2.6:
-            return None
-        x, y = spots[-1] - middle
-        return *middle, radius, int(np.sign(turns.sum())), float(np.arctan2(y, x))

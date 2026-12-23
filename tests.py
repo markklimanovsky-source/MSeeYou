@@ -21,10 +21,10 @@ import voice
 import winbits
 from effect import (Bifrost, Dust, Flames, Glass, Illusion, OpticBlast, Phasing, Portal, Ricochet, Rocks, Room,
                     Shield, Shockwave, Shrink, Skin, Smash, Stretch, Vanishing, Web)
-from hands import (FINGERS, BurstDetector, CatchDetector, CircleDetector, CrossDetector, FlipDetector,
-                   ForeheadDetector, HeldHand, PalmsDetector, PinchDetector, PullDetector, PunchDetector,
-                   SaluteDetector, SignDetector, SlamDetector, TempleDetector, in_front, palm_length, pointing,
-                   straightness, web_sign, with_hands)
+from hands import (FINGERS, BurstDetector, CatchDetector, CrossDetector, FlipDetector, ForeheadDetector, HeldHand,
+                   PalmsDetector, PinchDetector, PullDetector, PunchDetector, SaluteDetector, SignDetector,
+                   SlamDetector, TempleDetector, in_front, palm_length, pointing, ring_sign, straightness, web_sign,
+                   with_hands)
 from snap import ClickDetector, SnapConfirmer, SnapDetector, measure
 from version import VERSION
 
@@ -1054,81 +1054,69 @@ class Salutes(AtHead, unittest.TestCase):
         self.assertEqual(self.times(lambda t: (there()(t), None)), 0)
 
 
-def going_round(speed=1.0, radius=1.5, high=1.0, lean=0.0, start=0.5, first=0.0, most=99):
-    """Where a fingertip is that draws circles, in palm lengths. `speed` is in rounds a second, less than 0 is
-    anticlockwise, `high` makes ovals and `lean` turns them."""
-    def path(t):
-        angle = first + 2 * np.pi * np.clip(speed * max(0, t - start), -most, most)
-        x, y = radius * np.cos(angle), radius * high * np.sin(angle)
-        return x * np.cos(lean) - y * np.sin(lean), x * np.sin(lean) + y * np.cos(lean)
-    return path
+def two_up(apart=0.0, bent=(0, 0, 0.95, 0.95), x=0.7, y=0.45, turned=0, tilt=0, left=False, size=1100):
+    """A hand that holds up its index and middle finger, with this many degrees between them."""
+    points = open_hand(0)
+    for finger, curl in enumerate(bent):
+        rows = slice(5 + 4 * finger, 9 + 4 * finger)
+        points[rows] = open_hand(0, curl=curl)[rows]
+    for start, way in ((5, -1), (9, 1)):
+        a = np.radians(way * apart / 2)
+        fan = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]])
+        points[start:start + 4] = (points[start:start + 4] - points[start]) @ fan.T + points[start]
+    a, b = np.radians(turned), np.radians(tilt)
+    turn = np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]])
+    lean = np.array([[np.cos(b), -np.sin(b), 0], [np.sin(b), np.cos(b), 0], [0, 0, 1]])
+    points = points * (-1 if left else 1, 1, 1) @ turn.T @ lean.T
+    flat = np.float32(points[:, :2] * size + (x * 1280, y * 720))
+    return {"Left" if left else "Right": (points, flat[0, 0] / 1280, flat[0, 1] / 720, flat)}
 
 
-class Circles(unittest.TestCase):
-    LOOSE, TWO, FLAT = (0.55, 0.65, 0.7, 0.7), (0, 0, 0.95, 0.95), (0, 0, 0, 0)
+class RingHands(unittest.TestCase):
+    """`motion` gives the hands at each moment."""
 
-    def when(self, *paths, fps=FPS, seconds=4.0, bent=(0, 0.95, 0.95, 0.95), size=1100, tilt=0, lost=(9, 9)):
-        """The moments that it counts. There's a hand for each path, side by side."""
-        rng, detector, found = np.random.default_rng(5), CircleDetector(), []
-        flat = fingertip(0, 0, bent, size, tilt)[3]
-        palm = np.linalg.norm(flat[9] - flat[0])
-        for i in range(int(seconds * fps)):
-            t, hands = i / fps, {}
-            for name, path, at in zip(("Right", "Left"), paths, (0, 5) if len(paths) > 1 else (0,)):
-                x, y = palm * np.add(path(t), (at, 0)) + (640, 360) + rng.normal(0, 0.03 * palm, 2)
-                points, *where, flat = fingertip(x, y, bent, size, tilt)
-                hands[name] = (points + rng.normal(0, 0.003, (21, 3)), *where, flat)
-            if detector.update(t, {} if lost[0] < t < lost[1] else hands):
-                found.append(t)
-        return found
+    def counted(self, motion, fps=FPS, seconds=3.0):
+        rng = np.random.default_rng(3)
+        return Pulls.counted(self, lambda t: {name: (points + rng.normal(0, 0.003, (21, 3)), x, y,
+                                                     flat + rng.normal(0, 2, (21, 2)))
+                                              for name, (points, x, y, flat) in motion(t).items()},
+                             fps, seconds, lambda: SignDetector(ring_sign))
 
-    def test_circles_count_after_about_one_and_a_half(self):
-        for how in ({}, dict(speed=-1.0), dict(radius=0.85), dict(radius=2.8), dict(speed=0.6), dict(speed=-1.5),
-                    dict(high=0.6), dict(high=0.65, lean=0.8), dict(first=2.0, speed=1.3)):
-            for fps in RATES:
-                found = self.when(going_round(**how), fps=fps)
-                self.assertTrue(found, (how, fps))
-                rounds = abs(how.get("speed", 1.0)) * (found[0] - 0.5)
-                self.assertTrue(1.2 < rounds < 2.1, (how, fps, rounds))
+    def test_two_fingers_close_together_count_once_with_either_hand(self):
+        for turned, tilt, apart in ((0, 0, 0), (180, 0, 0), (180, 0, 7), (30, 20, 5), (-150, -30, 3), (0, 38, 6)):
+            for bent in ((0, 0, 0.95, 0.95), (0.1, 0.1, 0.8, 0.85), (0.05, 0, 0.7, 0.75)):
+                for left in (False, True):
+                    for fps in RATES:
+                        def motion(t):
+                            return two_up(apart, bent, y=1.1 - 0.6 * ease(t, 0.5, 0.4), turned=turned, tilt=tilt,
+                                          left=left) if t > 0.5 else {}
+                        self.assertEqual(self.counted(motion, fps), ["Left" if left else "Right"],
+                                         (turned, tilt, apart, bent, left, fps))
 
-    def test_all_kinds_of_hands(self):
-        for how in (dict(bent=self.TWO), dict(size=600), dict(size=1500), dict(tilt=30), dict(tilt=-30),
-                    dict(lost=(1.2, 1.4))):
-            for fps in RATES:
-                self.assertTrue(self.when(going_round(), fps=fps, **how), (how, fps))
-        for fps in RATES:  # when a finger points at the camera, nobody can see that it's straight
-            found = self.when(going_round(), fps=fps, bent=self.LOOSE)
-            self.assertGreater(found[0] - 0.5, 1.5)
+    def test_it_must_have_been_away_before_it_counts_again(self):
+        for gap, times in ((0.1, 1), (0.5, 2)):
+            def motion(t):
+                return {} if t < 0.5 or 2 < t < 2 + gap else two_up()
+            self.assertEqual(len(self.counted(motion, seconds=4)), times, gap)
 
-    def test_it_takes_as_many_rounds_again_the_next_time(self):
-        found = self.when(going_round(start=0), seconds=6.0)
-        self.assertGreater(len(found), 1)
-        self.assertGreater(np.diff(found).min(), 1.2)
-
-    def test_other_movements_do_nothing(self):
-        turn = 2 * np.pi
-        spots = np.cumsum(np.random.default_rng(2).normal(0, 1, (12, 2)), axis=0)
+    def test_other_hands_do_nothing(self):
         cases = {
-            "one circle": going_round(most=1.05),
-            "a small one, as if somebody is crazy": going_round(2.0, 0.38),
-            "very slow": going_round(0.3),
-            "waving": lambda t: (1.3 * np.sin(turn * 1.8 * t), -0.2 * np.cos(turn * 3.6 * t)),
-            "wagging a finger": lambda t: (1.1 * np.sin(turn * 2.2 * t), 0.35 * np.sin(turn * 2.2 * t) ** 2),
-            "a figure of eight": lambda t: (1.6 * np.sin(turn * 0.7 * t), 0.8 * np.sin(turn * 1.4 * t)),
-            "a zigzag": lambda t: (1.2 * np.sin(turn * 1.5 * t), t),
-            "back and forth on an arc": lambda t: going_round(0.35 * np.sin(turn * 0.8 * t), start=t - 1)(t),
-            "a line that's drawn again and again": going_round(1.6, high=0.2),
-            "tapping": lambda t: (0.1 * np.sin(3 * t), 0.6 * abs(np.sin(turn * 1.5 * t))),
-            "pointing at things": lambda t: [np.interp(t, 0.4 * np.arange(12), one) for one in spots.T],
-            "holding still": lambda t: (0, 0),
+            "a peace sign": dict(apart=30), "a narrow one": dict(apart=17), "open": dict(bent=(0, 0, 0, 0)),
+            "three fingers": dict(bent=(0, 0, 0, 0.95)), "pointing": dict(bent=(0, 0.95, 0.95, 0.95)),
+            "a fist": dict(bent=(1, 1, 1, 1)), "relaxed": dict(bent=(0.3, 0.35, 0.4, 0.4)),
+            "two that are bent": dict(bent=(0.6, 0.6, 0.95, 0.95)), "Spider-Man's": dict(bent=(0, 0.95, 0.95, 0)),
+            "holding a pen sideways": dict(tilt=85), "pointing down": dict(tilt=180),
         }
-        for what, path in cases.items():
+        for what, how in cases.items():
+            for turned in (0, 180):
+                for left in (False, True):
+                    for fps in RATES:
+                        self.assertEqual(self.counted(
+                            lambda t: two_up(turned=turned, left=left, **how) if t > 0.5 else {}, fps), [], (what, turned))
+        for what, motion in {"only for a moment": lambda t: two_up() if 0.5 < t < 0.8 else {},
+                             "waving it": lambda t: two_up(x=0.5 + 0.1 * np.sin(t * 2 * np.pi / 0.8))}.items():
             for fps in RATES:
-                self.assertEqual(self.when(path, fps=fps), [], (what, fps))
-        for fps in RATES:
-            self.assertEqual(self.when(going_round(), fps=fps, bent=self.FLAT), [], fps)  # an open hand
-            for other in (going_round(), going_round(-1.0), going_round(first=np.pi)):  # rolling both hands
-                self.assertEqual(self.when(going_round(), other, fps=fps), [], fps)
+                self.assertEqual(self.counted(lambda t: motion(t) if t > 0.5 else {}, fps), [], (what, fps))
 
 
 class Distances(unittest.TestCase):
@@ -1153,13 +1141,13 @@ class Distances(unittest.TestCase):
             return lambda self, t, hands, *more: old(self, t, {name: moved(hand) for name, hand in hands.items()},
                                                      *map(seen, more))
         for detector in (HeldHand, PullDetector, PunchDetector, PalmsDetector, TempleDetector,
-                         ForeheadDetector, SaluteDetector, SignDetector, CrossDetector, CircleDetector):
+                         ForeheadDetector, SaluteDetector, SignDetector, CrossDetector):
             patch = mock.patch.object(detector, "update", update(detector.update))
             patch.start()
             self.addCleanup(patch.stop)
         result = unittest.TestResult()
         for case in (Flips, Catches, Bursts, Pinches, Pulls, Punches, Palms, Temples, Foreheads, Salutes,
-                     Signs, Crosses, Circles):
+                     Signs, RingHands, Crosses):
             unittest.defaultTestLoader.loadTestsFromTestCase(case).run(result)
         self.assertGreater(result.testsRun, 25)
         self.assertEqual([(str(test), why.splitlines()[-1]) for test, why in result.failures + result.errors], [])
@@ -2277,11 +2265,11 @@ class Portals(unittest.TestCase):
     def green(picture):
         return (picture[..., 1] > 2.2 * picture[..., 2]) & (picture[..., 1] > 2.2 * picture[..., 0])
 
-    def test_a_ring_of_sparks_opens_where_you_drew_it(self):
+    def test_a_ring_of_sparks_opens_around_your_fingers(self):
         room, frame, mask = scene()
         before, steps = frame.copy(), np.linspace(0, 2 * np.pi, 90, endpoint=False)
-        for x, y, radius, turn in ((230, 300, 120, 1), (1050, 250, 90, -1)):
-            effect = Portal(room, mask, 1, self.PLACE, seed=1, rest=0.2, circle=(x, y, radius, turn, 0.5))
+        for x, y, radius, side in ((230, 300, 120, -1), (1050, 250, 90, 1)):
+            effect = Portal(room, mask, side, self.PLACE, seed=1, rest=0.2, circle=(x, y, radius))
             at, times = self.run_through(effect, frame, mask)
             print(f"\n  portal: {np.median(times):.1f} ms typical, {max(times):.1f} ms worst")
             np.testing.assert_array_equal(frame, before)
@@ -2290,8 +2278,8 @@ class Portals(unittest.TestCase):
             def burns(when, ways):  # at how many of these places the ring burns
                 where = np.int32(np.round((x + radius * np.cos(ways), y + radius * np.sin(ways)))).T
                 return np.mean([at(when)[b - 3:b + 4, a - 3:a + 4, 2].max() > 225 for a, b in where])
-            self.assertGreater(burns(0.10, 0.5 + turn * np.linspace(0.05, 1.8, 40)), 0.9)  # starting at your finger...
-            self.assertLess(burns(0.10, 0.5 - turn * np.linspace(1.2, 3.0, 40)), 0.6)  # ...and goes the way you went
+            self.assertGreater(burns(0.10, side * np.linspace(0.05, 1.8, 40) - np.pi / 2), 0.9)  # it starts at the top...
+            self.assertLess(burns(0.10, -side * np.linspace(1.2, 3.0, 40) - np.pi / 2), 0.6)  # ...and goes around
             self.assertGreater(burns(0.33, steps), 0.95)
             rows, columns = np.mgrid[0:720, 0:1280]
             for when, (a, b, wide) in ((0.33, (x, y, radius)), (1.0, effect._ring(1.0)), (1.6, effect._ring(1.6))):
@@ -2355,7 +2343,7 @@ class Portals(unittest.TestCase):
         corner, tiny = np.zeros_like(mask), np.zeros_like(mask)
         corner[400:, :200] = 1
         tiny[300:312, 700:709] = 1
-        circles = None, (0, 0, 5, 1, 0), (1279, 719, 900, -1, 3), (640, 360, 100, 1, -2)
+        circles = None, (0, 0, 5), (1279, 719, 900), (640, 360, 100)
         for i, who in enumerate((0 * mask, np.ones_like(mask), corner, corner[:, ::-1].copy(), tiny, mask)):
             for j, shuts in enumerate((1.8, 2.2, 3.0)):
                 effect = Portal(room, who, (-1) ** j, self.PLACE, (0.3 + 0.2 * j, 0.3 + 0.1 * i), shuts=shuts,
@@ -3147,31 +3135,22 @@ class Leaving(unittest.TestCase):
         self.run_for(6)
         self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
 
-    def test_doctor_strange_leaves_with_circles(self):
-        eyes, starts = self.app.eyes, [None]
-
-        def drawing(frame):
-            if starts[0] is None:
-                return {}
-            angle = 1.0 - 2 * np.pi * (self.now - starts[0])  # anticlockwise in the picture
-            return {"Right": fingertip(280 + 130 * np.cos(angle), 260 + 130 * np.sin(angle), tilt=0)}
-        eyes.hands.side_effect = drawing
+    def test_doctor_strange_leaves_with_two_fingers(self):
+        eyes, shown = self.app.eyes, [{}]
+        eyes.hands.side_effect = lambda frame: shown[0]
         self.app.watcher.video_on = True
-        for name, state, sure in (("cyclops", "live", 0.5), ("vision", "live", 0.1), ("strange", "leaving", 0.1)):
+        for name, hands, state in (("spiderman", two_up(), "live"), ("strange", two_up(25), "live"),
+                                   ("strange", signing(), "live"), ("strange", two_up(x=0.25, left=True), "leaving")):
             self.app.pick(name)
-            eyes.look_for_hands.assert_called_with(sure)
-            starts[0] = None
-            self.run_for(1)
-            starts[0] = self.now
-            self.run_for(1.1)
-            self.assertEqual((self.app.state, self.presses), ("live", []))
-            self.run_for(0.6)
+            for shown[0] in ({}, hands):
+                self.run_for(0.7)
             self.assertEqual((self.app.state, self.presses), (state, []))
-        effect = self.app.effect
+        effect, flat = self.app.effect, hands["Left"][3]
         self.assertIsInstance(effect, Portal)
-        np.testing.assert_allclose(effect.small, (280, 260, 130), atol=8)  # it opens where you drew it
-        self.assertEqual((effect.turn, effect.side), (-1, -1))
-        self.assertIsNone(self.app.character.detector.circle)  # it's only for this time
+        np.testing.assert_allclose(effect.small[:2], flat[[8, 12]].mean(axis=0), atol=1)  # it opens around those two
+        self.assertTrue(100 < effect.small[2] < 200)
+        self.assertEqual(effect.side, -1)
+        self.assertIsNone(self.app.character.circle)  # it's only for this time
         self.run_for(6)
         self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
 
@@ -3778,8 +3757,11 @@ class Menu(unittest.TestCase):
         listener = REAL_LISTENER("f24", heard.set)  # a key that hardly any keyboard has
         self.assertTrue(listener.works)
         self.assertFalse(REAL_LISTENER("f24", heard.set).works)  # taken
-        REAL_PRESS("f24")
-        self.assertTrue(heard.wait(2))
+        for _ in range(8):  # it isn't heard while somebody at this PC holds Ctrl or Shift
+            REAL_PRESS("f24")
+            if heard.wait(1):
+                break
+        self.assertTrue(heard.is_set())
         listener.stop()
         self.assertFalse(listener.is_alive())
         again = REAL_LISTENER("f24", heard.set)
