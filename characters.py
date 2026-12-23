@@ -9,10 +9,11 @@ from pathlib import Path
 import numpy as np
 
 import sound
-from effect import (Bifrost, Dust, Flames, Glass, Illusion, OpticBlast, Phasing, Rocks, Shockwave, Shrink, Smash,
-                    Stretch, Web)
+from effect import (Bifrost, Dust, Flames, Glass, Illusion, OpticBlast, Phasing, Ricochet, Rocks, Shockwave, Shrink,
+                    Smash, Stretch, Web)
 from hands import (BurstDetector, CatchDetector, CrossDetector, FlipDetector, ForeheadDetector, PalmsDetector,
-                   PinchDetector, PullDetector, PunchDetector, SignDetector, SlamDetector, TempleDetector, web_sign)
+                   PinchDetector, PullDetector, PunchDetector, SaluteDetector, SignDetector, SlamDetector,
+                   TempleDetector, web_sign)
 from snap import SnapConfirmer, SnapDetector, measure
 
 SOUNDS = Path(__file__).resolve().parent / "sounds"
@@ -467,6 +468,40 @@ class Vision:
                        before=before)
 
 
+class CaptainAmerica:
+    name = "Captain America"
+    gesture = "Salute with a flat hand at your eyebrow"
+    farewell = "At ease, soldier"
+    uses_face = True
+    sure = 0.1  # you often only see the edge of that hand
+
+    def __init__(self, config):
+        self.pause, self.hits, self.rest = 0.0, 1.5, 0.0
+        self.seconds = self.hits + Ricochet.ENDS
+        self.detector = SaluteDetector()
+
+    def reset(self):
+        self.detector.reset()
+
+    def look(self, when, hands, heard, listening, face):
+        return self.detector.update(when, hands, face)
+
+    def sounds(self, yours):
+        """The shield hits the camera when it's loudest. It can be heard from where it is."""
+        clang = sound.yours(yours, "captain")
+        clang = sound.load(SOUNDS / "captain.wav") if clang is None else clang
+        self.hits = loudest(clang, 0.8, 2.5, self.hits)
+        self.seconds = self.hits + Ricochet.ENDS
+        over = min(len(clang) / sound.RATE, self.seconds + 1.0)
+        self.rest = max(0.0, over - self.seconds)
+        clang = sound.cut(clang, over, 0.6) * min(0.8 / np.abs(clang).max(), 0.25 / sound.levels(clang).max())
+        return {1: clang, -1: clang[:, ::-1]}
+
+    def effect(self, room, person, side, face):
+        return Ricochet(room, person, side, self.hits, rest=self.rest)
+
+
 CHARACTERS = {"thanos": Thanos, "loki": Loki, "thor": Thor, "cyclops": Cyclops, "antman": AntMan,
               "torch": HumanTorch, "fantastic": MrFantastic, "invisible": InvisibleWoman,
-              "thing": TheThing, "spiderman": SpiderMan, "hulk": Hulk, "panther": BlackPanther, "vision": Vision}
+              "thing": TheThing, "spiderman": SpiderMan, "hulk": Hulk, "panther": BlackPanther, "vision": Vision,
+              "captain": CaptainAmerica}

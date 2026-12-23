@@ -11,6 +11,8 @@ project had a repository.
   them, faster and faster, and then a shock wave bursts out and carries you off.
 - New character: **Vision**. Hold a fingertip to your forehead. An Infinity Stone lights up there and shines
   from behind your finger. From it you turn see-through, and then you sink through the floor.
+- New character: **Captain America**. Salute, and a round shield flies past behind you, bounces off the edges of
+  the picture with a clang and hits the camera. When it flies off, you're gone.
 - **The Thing** misses fewer punches. When your fist moves too fast to be recognised, MSeeYou now sees in the
   pictures that it has landed in your palm.
 - The window shows which version you have.

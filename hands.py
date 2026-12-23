@@ -412,9 +412,9 @@ def _pointing(flat):
             if far >= second and far > least and third < 0.8 * far]
 
 
-class ForeheadDetector:
-    """A fingertip that rests on the middle of the forehead. It must have been away first, and scratching
-    or tapping doesn't count."""
+class HandAtHead:
+    """One hand that rests somewhere at the head: `_spot` says where. It must have been away first, and scratching or
+    tapping doesn't count."""
     HOLD, AWAY = 0.55, 0.25  # seconds
     MOST, SINCE = 0.60, 0.10  # it's seen in this share of that time, and first within this many seconds
     REST, SWING, SOON = 0.11, 0.10, 0.10  # eye distances from where it rests, and within so many seconds
@@ -424,7 +424,7 @@ class ForeheadDetector:
         self.reset()
 
     def reset(self):
-        self.lately = deque()  # (when, the hand's name, its fingertip's pixels, how large an eye distance is)
+        self.lately = deque()  # (when, the hand's name, the pixels of its spot, how large an eye distance is)
         self.away = self.before = None
         self.face = None  # yours without a hand in front of it, when it counted
         self.ready = False
@@ -439,11 +439,8 @@ class ForeheadDetector:
         faces = [] if face is None else [face]
         if self.before is not None and t - self.before[0] < self.OLD:
             faces.append(self.before[1])
-        there = {}
-        for name, hand in hands.items():
-            tips = [tip for tip in pointing(hand[3]) if any(on_forehead(tip, face) for face in faces)]
-            if tips:
-                there[name] = tips[0]
+        there = {name: self._spot(hand, faces) for name, hand in hands.items()}
+        there = {name: spot for name, spot in there.items() if spot is not None}
         name = next(iter(there)) if len(there) == 1 else None  # with both hands you're holding your head
         self.lately.append((t, name, there.get(name), eye_distance(faces[0]) if name else 0))
         while len(self.lately) > 2 and t - self.lately[1][0] >= self.HOLD - 1e-6:
@@ -460,17 +457,56 @@ class ForeheadDetector:
         return None
 
     def _rests(self):
-        times, tips, sizes = (np.array(part) for part in zip(*((t, *rest) for t, name, *rest in self.lately if name)))
+        times, spots, sizes = (np.array(part) for part in zip(*((t, *rest) for t, name, *rest in self.lately if name)))
         size = np.median(sizes)
-        calm = np.linalg.norm(tips - np.median(tips, axis=0), axis=1) < self.REST * size
+        calm = np.linalg.norm(spots - np.median(spots, axis=0), axis=1) < self.REST * size
         if calm.sum() < self.MOST * len(self.lately) or times[0] > self.lately[0][0] + self.SINCE:
             return False
         moved = []  # within a tenth of a second, a finger that scratches has gone to the other side
-        for t, tip in zip(times, tips):
+        for t, spot in zip(times, spots):
             earlier = np.argmin(np.abs(times - (t - self.SOON)))
             if abs(times[earlier] - (t - self.SOON)) < 0.45 * self.SOON:
-                moved.append(np.linalg.norm(tip - tips[earlier]))
+                moved.append(np.linalg.norm(spot - spots[earlier]))
         return len(moved) > 1 and np.median(moved) < self.SWING * size
+
+
+class ForeheadDetector(HandAtHead):
+    """A fingertip on the middle of the forehead."""
+
+    def _spot(self, hand, faces):
+        return next((tip for tip in pointing(hand[3]) if any(on_forehead(tip, face) for face in faces)), None)
+
+
+def in_line(points):
+    """How straight it goes from the wrist to the tips of the index, middle and ring finger, up to 1. Fingers that are
+    only a little curved already make a difference."""
+    chains = points[[[0, 5, 6, 7, 8], [0, 9, 10, 11, 12], [0, 13, 14, 15, 16]]]
+    whole = np.linalg.norm(np.diff(chains, axis=1), axis=2).sum(axis=1)
+    return np.mean(np.linalg.norm(chains[:, -1] - chains[:, 0], axis=1) / (whole + 1e-9))
+
+
+def salutes(hand, face):
+    """Whether it's a flat hand with its fingertips near the outer end of an eyebrow, and the wrist further out. A head
+    that rests on a hand has the wrist below the fingers, and at headphones or in your hair they're curved."""
+    points, flat = hand[0], hand[3]
+    right, left = face[0], face[1]
+    along = (left - right) / (np.linalg.norm(left - right) + 1e-9)
+    side, eye = (1, left) if (flat[0] - (left + right) / 2) @ along > 0 else (-1, right)
+
+    def seen(spot):  # how far out from the eye and above it
+        x, y = (spot - eye) / eye_distance(face)
+        return side * (x * along[0] + y * along[1]), x * along[1] - y * along[0]
+    (out, up), (wrist_out, wrist_up) = seen(flat[[8, 12]].mean(axis=0)), seen(flat[0])
+    return -0.1 < out < 1.6 and -0.35 < up < 1.6 and wrist_out > out + 0.82 and wrist_up < up + 0.5 \
+        and in_line(flat) > 0.955 and in_line(points) > 0.885
+
+
+class SaluteDetector(HandAtHead):
+    """A flat hand at the eyebrow."""
+    HOLD, REST, SWING = 0.45, 0.30, 0.14  # in a dark room the camera doesn't see this hand as clearly as a finger
+
+    def _spot(self, hand, faces):
+        return hand[3].mean(axis=0) if any(salutes(hand, face) for face in faces) else None
 
 
 class PullDetector:

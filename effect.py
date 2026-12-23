@@ -2994,3 +2994,273 @@ class Shockwave(Vanishing):
         self.sparks[:, 2:4] *= 0.08 ** dt
         self._glow(picture, np.zeros((self.height // 4, self.width // 4, 3), np.float32))
         return picture
+
+
+class Shield:
+    """A round metal shield: a red, a silver and a blue ring around a steel middle with a blue star."""
+
+    RED, SILVER, BLUE, STEEL = (42, 32, 178), (206, 208, 204), (146, 66, 24), (172, 174, 170)
+    RINGS = (0.955, RED), (0.775, SILVER), (0.640, BLUE), (0.365, STEEL)  # how far each reaches
+    LAMP = np.float32([-0.42, -0.62, -0.66]) / np.linalg.norm([0.42, 0.62, 0.66])  # from the shield to the light
+    GLINT = (LAMP - np.float32([0, 0, 1])) / np.linalg.norm(LAMP - np.float32([0, 0, 1]))  # halfway to the camera
+    DOME = 0.45  # how much it's curved
+    POLAR = cv2.INTER_LINEAR | cv2.WARP_FILL_OUTLIERS  # or the pixels outside would be anything
+
+    def __init__(self, rng, size, turned):
+        """`size` is how many pixels its largest picture has, and `turned` how far it turns while the camera takes
+        a picture, in radians."""
+        self.rng, self.size, self.turned, self.half, self.radius = rng, size, turned, size / 2, size / 2 - 4
+        self.sharp, self.blurred = [], []  # each picture is half as large as the one before
+        # One at a time, so that no picture takes long
+        self.work = [self._paint, self._grain, self._brush, self._finish, self._cut, self._spin]
+
+    def _circle(self, far, tone, thick=None, at=(0, 0)):
+        spot = tuple(round(16 * (self.half + self.radius * n)) for n in at)
+        cv2.circle(self.paint, spot, round(16 * self.radius * far), tone, self._wide(thick), cv2.LINE_AA, 4)
+
+    def _wide(self, share):
+        return -1 if share is None else max(1, round(share * self.radius))
+
+    def _paint(self):
+        self.paint = np.zeros((self.size, self.size, 3), np.uint8)
+        for far in np.linspace(1, self.RINGS[0][0], 9):  # the rim is round
+            light = 0.62 + 0.68 * np.sin(np.pi * (1.002 - far) / (1.004 - self.RINGS[0][0]))
+            self._circle(far, [min(255.0, light * tone) for tone in self.STEEL])
+        for far, tone in self.RINGS:
+            self._circle(far, tone)
+        for far, tone in self.RINGS:  # a groove between them
+            self._circle(far, [0.35 * n for n in tone], 0.010)
+            self._circle(far - 0.010, [min(255.0, 1.3 * n + 26) for n in tone], 0.006)
+
+    def _grain(self):
+        """Fine circles, as on all metal that was turned on a lathe."""
+        grain = self.rng.normal(128, 10, (20, 330)) + self.rng.normal(0, 7, (1, 330))
+        grain = cv2.resize(grain.astype(np.float32), (350, 360), interpolation=cv2.INTER_CUBIC)
+        grain = cv2.convertScaleAbs(np.concatenate([grain, grain[::-1]]))  # it has to fit where it closes
+        half = self.size // 2
+        grain = cv2.warpPolar(grain, (half, half), (half / 2, half / 2), half / 2, self.POLAR | cv2.WARP_INVERSE_MAP)
+        self.grain = cv2.resize(grain, (self.size, self.size), interpolation=cv2.INTER_CUBIC)
+
+    def _brush(self):
+        self.paint = cv2.multiply(self.paint, cv2.merge([self.grain] * 3), scale=1 / 128)
+
+    def _finish(self):
+        for turn in np.arange(18) * np.pi / 9:
+            at = 0.7075 * np.cos(turn), 0.7075 * np.sin(turn)
+            for far, tone in ((0.0225, 84), (0.0185, 164), (0.0120, 212), (0.0060, 246)):
+                self._circle(far, (tone, tone + 2, tone), at=at)
+        turns, far = np.arange(10) * np.pi / 5 - np.pi / 2, np.where(np.arange(10) % 2, 0.112, 0.293)
+        star = np.stack([far * np.cos(turns), far * np.sin(turns)], axis=1)
+        star = [np.round(16 * (self.half + self.radius * star)).astype(np.int32)]
+        for thick, tone in ((0.029, 78), (0.016, 244)):  # a groove around it, and a bright edge
+            cv2.polylines(self.paint, star, True, (tone, tone + 2, tone), self._wide(thick), cv2.LINE_AA, 4)
+        cv2.fillPoly(self.paint, star, self.BLUE, cv2.LINE_AA, 4)
+
+    def _cut(self):
+        covers = np.zeros(self.paint.shape[:2], np.uint8)
+        cv2.circle(covers, (round(16 * self.half),) * 2, round(16 * self.radius), 255, -1, cv2.LINE_AA, 4)
+        self.sharp = self._smaller(cv2.merge([*cv2.split(self.paint), covers]))
+
+    def _spin(self):
+        """What the camera sees of it while it spins."""
+        source, rows = self.sharp[1], 720
+        half, blur = len(source) / 2, max(1, round(rows * self.turned / (2 * np.pi)))
+        around = cv2.warpPolar(source, (len(source) // 2, rows), (half, half), half, self.POLAR)
+        around = cv2.blur(np.concatenate([around[-blur:], around, around[:blur]]), (1, blur))[blur:-blur]
+        around = cv2.warpPolar(around, source.shape[1::-1], (half, half), half, self.POLAR | cv2.WARP_INVERSE_MAP)
+        around = cv2.min(around, cv2.merge([source[..., 3]] * 4))  # nothing sticks out past its edge
+        around[..., 3] = source[..., 3]
+        self.blurred = [None, *self._smaller(around)]
+
+    @staticmethod
+    def _smaller(level):
+        levels = []
+        while len(level) > 40:
+            levels.append(level)
+            level = cv2.resize(level, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+        return levels
+
+    @staticmethod
+    def reach(size, tilt, way):
+        """How far it reaches to the side and up."""
+        thin = np.cos(tilt)
+        return np.float32([size * np.hypot(np.cos(way), thin * np.sin(way)),
+                           size * np.hypot(np.sin(way), thin * np.cos(way))])
+
+    def _light(self, tilt, way, small=56):
+        """How bright each spot of it is, and how much it shines, when it's tilted around the direction `way`."""
+        y, x = (np.mgrid[:small, :small].astype(np.float32) + 0.5) * 2 / small - 1
+        c, s, a, b = np.cos(tilt), np.sin(tilt), np.cos(way), np.sin(way)
+        across, down = np.float32([a, b, 0]), np.float32([-b * c, a * c, -s])
+        out = np.float32([b * s, -a * s, -c]) + self.DOME * (x[..., None] * across + y[..., None] * down)
+        out /= np.linalg.norm(out, axis=2, keepdims=True)
+        ring = (x[..., None] * down - y[..., None] * across) / (np.hypot(x, y)[..., None] + 1e-6)
+        faces, along = np.maximum(0, out @ self.GLINT), 1 - np.minimum(1, (ring @ self.GLINT) ** 2)
+        bright = 0.50 + 0.52 * np.maximum(0, out @ self.LAMP) + 0.30 * along ** 7 * faces ** 4
+        return cv2.convertScaleAbs(bright, alpha=128), cv2.convertScaleAbs(along ** 40 * faces ** 9, alpha=255)
+
+    def draw(self, picture, places, turned, tilt, way, lit=1.0, person=None):
+        """`places` has where it is and how large. 8 or 16 of them blur together, as it moves while the camera
+        takes the picture. It has `turned` this far, and is tilted around the direction `way`. With a `person`,
+        it's behind them."""
+        places, levels = np.float32(places), self.blurred if len(places) > 1 else self.sharp
+        coarse = {1: 1, 8: 2, 16: 4}[len(places)]  # the more it's blurred, the fewer pixels it needs
+        at, sizes = places[:, :2], places[:, 2:]
+        reach = sizes * self.reach(1.0, tilt, way)
+        low = np.maximum(0, np.floor((at - reach).min(axis=0)) - 2).astype(int)
+        end = np.minimum(picture.shape[1::-1], np.ceil((at + reach).max(axis=0)) + 3).astype(int)
+        if np.any(end - low < 2):
+            return
+        wide, tall = (int(n) for n in end - low)
+        box, tile = np.s_[low[1]:end[1], low[0]:end[0]], (-(-wide // coarse), -(-tall // coarse))
+
+        def turn(angle):
+            return np.float32([[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]])
+
+        def place(source, shape, spot, border=cv2.BORDER_CONSTANT):  # `shape` goes from its pixels to ours
+            shape, spot = shape / coarse, (spot - low + 0.5) / coarse - 0.5
+            move = np.column_stack([shape, spot - shape @ np.full(2, len(source) / 2 - 0.5, np.float32)])
+            return cv2.warpAffine(source, move, tile, borderMode=border)
+        flat, tiles = turn(way) @ np.diag(np.float32([1, np.cos(tilt)])), []
+        for spot, size in zip(at, sizes[:, 0]):
+            level = int(np.log2(self.radius * coarse / (size * max(0.5, abs(np.cos(tilt))))))
+            level = min(len(levels) - 1, max(coarse > 1, level))
+            tiles.append(place(levels[level], flat @ turn(turned - way) * (size * 2 ** level / self.radius), spot))
+        while len(tiles) > 1:
+            tiles = [cv2.addWeighted(a, 0.5, b, 0.5, 0) for a, b in zip(tiles[::2], tiles[1::2])]
+        *colours, covers = cv2.split(tiles[0])
+        spot, (size,) = at.mean(axis=0), sizes.mean(axis=0)
+        bright, shine = (place(part, flat * (2.04 * size / len(part)), spot, cv2.BORDER_REPLICATE)
+                         for part in self._light(tilt, way))
+        colours = cv2.multiply(cv2.merge(colours), cv2.merge([bright] * 3), scale=lit / 128)
+        colours = cv2.add(colours, cv2.merge([cv2.multiply(shine, covers, scale=0.45 * lit / 255)] * 3))
+        if coarse > 1:
+            colours, covers = (cv2.resize(part, None, fx=coarse, fy=coarse)[:tall, :wide]
+                               for part in (colours, covers))
+        if person is not None:
+            shown = (255 * smoothstep((0.75 - person[box]) / 0.45)).astype(np.uint8)
+            colours = cv2.multiply(colours, cv2.merge([shown] * 3), scale=1 / 255)
+            covers = cv2.multiply(covers, shown, scale=1 / 255)
+        around = cv2.multiply(picture[box], cv2.merge([cv2.bitwise_not(covers)] * 3), scale=1 / 255)
+        picture[box] = cv2.add(around, colours)
+
+
+class Ricochet(Vanishing):
+    """A shield flies in behind you, bounces off three edges of the picture and gets closer each time. Then it hits
+    the camera, and when it flies off, nobody's there."""
+
+    STARTS, BOUNCES = 0.03, (0.33, 0.53, 0.73)  # in shares of the time until it hits the camera
+    COVERS, LEAVES = 0.10, 0.62  # seconds that it covers everything, and that it takes to fly off
+    ENDS = COVERS + LEAVES
+    SPIN, SHUTTER = 13.0, 0.5 / 30  # radians a second, and seconds that the camera takes for a picture
+    FLASH = np.float32([190, 235, 255])
+
+    def __init__(self, room, person, side, hits=1.5, seed=None, rest=0.0):
+        """It hits the camera at `hits` seconds."""
+        super().__init__(room, person, side, hits + self.ENDS, seed)
+        self.hits, self.rest, self.person, self.sparked = hits, rest, person, 0
+        self.shield, self.larger = (Shield(self.rng, size, self.SPIN * self.SHUTTER) for size in (400, 1400))
+        for work in self.shield.work:
+            work()
+        self.bounces = [share * hits for share in self.BOUNCES]
+        self.shakes = [*zip(self.bounces, ((7, -1), (-2, -8), (-10, 2))), (hits, (4, 26))]
+        self.lit = float(np.clip(0.55 + room[::16, ::16].mean() / 230, 0.6, 1.0))
+        self.legs = self._plan()
+
+    @property
+    def finished(self):
+        return self.clock >= self.seconds + max(0.1, self.rest)
+
+    def step(self, frame, person, dt):
+        """The next picture. `person` is only needed while the shield is behind you."""
+        self.clock += dt
+        if self.clock >= self.seconds:
+            return self.room.copy()
+        self.person = self.person if person is None else person
+        self.needs_person = self.clock < self.bounces[0]
+        if self.larger.work:  # the small one will do until it gets closer
+            self.larger.work.pop(0)()
+            if not self.larger.work:
+                self.shield = self.larger
+        picture = (frame if self.clock < self.hits else self.room).copy()
+        if self.clock > self.legs[0][0]:
+            self._fly(picture)
+        self._spark(picture, dt)
+        return self._shake(picture)
+
+    # -- the way it goes
+
+    def _plan(self):
+        """When each leg starts, and where the shield is then, how large, how tilted and around which direction."""
+        w, h = self.width, self.height
+        spots = [(None, 0.50, 84, 1.18, -0.10), (None, 0.33, 104, 0.98, -0.42), (0.45, None, 150, 0.98, 0.16),
+                 (None, 0.46, 205, 0.72, 0.60), (0.50, 0.50, 790, 0.0, 0.30)]
+        when = [self.STARTS * self.hits, *self.bounces, self.hits, self.hits + self.COVERS]
+        legs = []
+        for i, (x, y, size, tilt, way) in enumerate(spots):  # it touches the edge where it bounces
+            wide, high = (float(n) for n in Shield.reach(size, tilt, way))
+            x = {0: -wide - 20, 1: w - wide, 3: wide}[i] if x is None else x * w
+            legs.append((x, high if y is None else y * h, size, tilt, way))
+        legs = [*zip(when, [*legs, legs[-1]]), (self.seconds, (1.12 * w, -0.05 * h, 120, 1.15, -0.6))]
+        if self.side < 0:
+            legs = [(t, (w - x, y, size, tilt, np.pi - way)) for t, (x, y, size, tilt, way) in legs]
+        return legs
+
+    def _where(self, t):
+        """Where it is at a moment. It flies through a real room, so it seems to get large faster and faster."""
+        t = min(max(t, self.legs[0][0]), self.seconds)
+        i = max(i for i, (when, _) in enumerate(self.legs[:-1]) if when <= t)
+        (start, a), (end, b) = self.legs[i:i + 2]
+        share = (t - start) / (end - start)
+        near = (1 - share) / a[2] + share / b[2]  # how far away it is
+        x, y = (((1 - share) * a[k] / a[2] + share * b[k] / b[2]) / near for k in (0, 1))
+        y += np.sin(np.pi * share) * (-0.05, 0.03, 0.03, 0, 0, 0)[i] * self.height
+        turn = float(smoothstep(share))
+        return x, y, 1 / near, a[3] + (b[3] - a[3]) * turn, a[4] + (b[4] - a[4]) * turn
+
+    def _fly(self, picture):
+        now, leaves = self.clock, self.hits + self.COVERS
+        begin = max(now - self.SHUTTER, max(when for when, _ in self.legs if when <= now))  # not around a corner
+        *here, tilt, way = self._where(now)
+        far = np.abs(np.subtract(self._where(begin)[:3], here)).sum()
+        many = 1 if self.hits <= now < leaves else 16 if far > 110 else 8
+        turned = self.SPIN * (min(now, self.hits) - self.hits + 0.6 * max(0.0, now - leaves))  # upright when it hits
+        self.shield.draw(picture, [self._where(t)[:3] for t in np.linspace(begin, now, many + 1)[1:]], turned,
+                         tilt, way, self.lit, self.person if self.needs_person else None)
+
+    # -- where it hits
+
+    def _spark(self, picture, dt):
+        glow = np.zeros((self.height // 4, self.width // 4, 3), np.float32)
+        for i, when in enumerate(self.bounces):
+            late = self.clock - when
+            if not 0 <= late < 0.10:
+                continue
+            x, y, size, *_ = self._where(when)
+            right = x > self.width / 2
+            spot, into = [((self.width - 4 if right else 4, y), np.pi if right else 0), ((x, 4), np.pi / 2)][i == 1]
+            if self.sparked <= i:
+                self.sparked, many = i + 1, 46 + 14 * i
+                ways, fast = into + self.rng.normal(0, 0.75, many), self.rng.uniform(150, 1150, many)
+                self._add_sparks(*(np.full(many, n) for n in spot), fast * np.cos(ways), fast * np.sin(ways),
+                                 self.rng.uniform(0.12, 0.42, many), self.FLASH, self.rng.uniform(0.5, 1.0, many))
+            cv2.circle(glow, tuple(int(n / 4) for n in spot), int(3 + size / 45),
+                       tuple(float(n) for n in 1.2 * (1 - late / 0.10) ** 2 * self.FLASH), -1)
+        if len(self.sparks):
+            self._move_sparks(dt, 0, 900)
+        if len(self.sparks) or glow.any():
+            self._glow(picture, glow)
+
+    def _shake(self, picture):
+        """The picture jumps each time."""
+        move, larger = np.zeros(2), 0.0
+        for when, way in self.shakes:
+            late = self.clock - when
+            if 0 <= late < 0.45:
+                move += np.float32(way) * (self.side, 1) * np.exp(-late / 0.09) * np.cos(48 * late)
+                larger += (0.026 if when == self.hits else 0.012) * np.exp(-late / 0.09)
+        if larger < 0.001:
+            return picture
+        x, y = move - larger / 2 * np.float32([self.width, self.height])
+        move = np.float32([[1 + larger, 0, x], [0, 1 + larger, y]])
+        return cv2.warpAffine(picture, move, (self.width, self.height), borderMode=cv2.BORDER_REPLICATE)

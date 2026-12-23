@@ -19,11 +19,12 @@ import numpy as np
 import sound
 import voice
 import winbits
-from effect import (Bifrost, Dust, Flames, Glass, Illusion, OpticBlast, Phasing, Rocks, Room, Shockwave, Shrink, Skin,
-                    Smash, Stretch, Vanishing, Web)
+from effect import (Bifrost, Dust, Flames, Glass, Illusion, OpticBlast, Phasing, Ricochet, Rocks, Room, Shield,
+                    Shockwave, Shrink, Skin, Smash, Stretch, Vanishing, Web)
 from hands import (FINGERS, BurstDetector, CatchDetector, CrossDetector, FlipDetector, ForeheadDetector, HeldHand,
-                   PalmsDetector, PinchDetector, PullDetector, PunchDetector, SignDetector, SlamDetector,
-                   TempleDetector, in_front, palm_length, pointing, straightness, web_sign, with_hands)
+                   PalmsDetector, PinchDetector, PullDetector, PunchDetector, SaluteDetector, SignDetector,
+                   SlamDetector, TempleDetector, in_front, palm_length, pointing, straightness, web_sign,
+                   with_hands)
 from snap import ClickDetector, SnapConfirmer, SnapDetector, measure
 from version import VERSION
 
@@ -898,17 +899,21 @@ def fingertip(x, y, bent=(0, 0.95, 0.95, 0.95), size=1100, tilt=50):
     return points, flat[0, 0] / 1280, flat[0, 1] / 720, flat
 
 
-class Foreheads(unittest.TestCase):
+class AtHead:
     """`motion` gives the hands and a face at each moment. The face can be None."""
 
-    def times(self, motion, fps=FPS, seconds=3.0):
-        rng, detector, count = np.random.default_rng(7), ForeheadDetector(), 0
+    def times(self, motion, fps=FPS, seconds=3.0, blurred=2):
+        rng, detector, count = np.random.default_rng(7), self.detector(), 0
         for i in range(int(seconds * fps)):
             shown, face = motion(i / fps)
-            hands = {name: (points + rng.normal(0, 0.003, (21, 3)), x, y, flat + rng.normal(0, 2, (21, 2)))
+            hands = {name: (points + rng.normal(0, 0.003, (21, 3)), x, y, flat + rng.normal(0, blurred, (21, 2)))
                      for name, (points, x, y, flat) in zip(("Right", "Left"), shown)}
             count += bool(detector.update(i / fps, hands, face))
         return count
+
+
+class Foreheads(AtHead, unittest.TestCase):
+    detector = ForeheadDetector
 
     def test_a_fingertip_on_the_forehead_counts_once(self):
         for tilt in (50, 10, -50, 95):  # from either side, from below and from above
@@ -970,6 +975,61 @@ class Foreheads(unittest.TestCase):
         self.assertEqual(self.times(lambda t: (there(645, 205)(t), None)), 0)
 
 
+class Salutes(AtHead, unittest.TestCase):
+    detector = SaluteDetector
+
+    @staticmethod
+    def hand(out=0.6, up=0.4, tilt=50, bent=(0, 0, 0, 0), left=False, size=1100):
+        """The fingertips are this far out from an eye and above it, in eye distances."""
+        side, eye = (1, FACE[1]) if left else (-1, FACE[0])
+        return fingertip(eye[0] + side * out * 80, eye[1] - up * 80, bent, size, -tilt if left else tilt)
+
+    def test_a_salute_counts_once(self):
+        for how in ({}, dict(left=True), dict(tilt=75), dict(tilt=38, out=0.8), dict(out=1.3), dict(up=1.2),
+                    dict(up=0, out=0.9), dict(bent=(0.08, 0.1, 0.15, 0.3)), dict(size=900)):
+            for fps in RATES:
+                self.assertEqual(self.times(lambda t: ([self.hand(**how)] if t > 1 else [], FACE), fps), 1, (how, fps))
+        # The camera's picture isn't clear in a dark room, and sometimes it loses your hand for a moment
+        for fps in RATES:
+            self.assertEqual(self.times(lambda t: ([self.hand()] if t > 1 and not 1.3 < t < 1.42 else [], FACE), fps,
+                                        blurred=4), 1, fps)
+
+    def test_a_head_on_one_side_and_further_away(self):
+        lean = np.radians(20)
+        turn = np.array([[np.cos(lean), np.sin(lean)], [-np.sin(lean), np.cos(lean)]])
+
+        def place(points):
+            return ((np.float32(points) - 640) @ turn * 0.6 + 500).astype(np.float32)
+        points, x, y, flat = self.hand()
+        self.assertEqual(self.times(lambda t: ([(points, x, y, place(flat))] if t > 1 else [], place(FACE))), 1)
+
+    def test_other_things_at_your_head_do_nothing(self):
+        def there(start=0.5, **how):
+            return lambda t: [self.hand(**how)] if t > start else []
+        cases = {
+            "your head rests on your hand": there(tilt=12, out=0.8),
+            "your head leans on your hand": there(tilt=20, out=0.7, up=0.5),
+            "at your headphones": there(tilt=45, out=0.9, up=0.8, bent=(0.4, 0.4, 0.45, 0.5)),
+            "two fingers beside your eye": there(bent=(0, 0, 0.95, 0.95)),
+            "a fist": there(bent=(0.95, 0.95, 0.95, 0.95)),
+            "over your eyes": there(tilt=75, out=-1.0),
+            "on your cheek": there(up=-0.8),
+            "in your hair": there(up=2.2),
+            "hello": there(tilt=5, out=1.4, up=1),
+            "far from your head": there(out=2.4),
+            "wiping your forehead": lambda t: [self.hand(out=1.4 - 2.5 * (t - 1))],
+            "waving": lambda t: [self.hand(out=0.9 + 0.5 * np.sin(11 * t))] if t > 0.5 else [],
+            "scratching": lambda t: [self.hand(out=0.7 + 0.3 * np.sin(25 * t))] if t > 0.5 else [],
+            "only a moment": lambda t: [self.hand()] if 1 < t < 1.3 else [],
+            "both hands": lambda t: [self.hand(), self.hand(left=True)] if t > 0.5 else [],
+            "there from the start": there(start=-1),
+        }
+        for what, motion in cases.items():
+            for fps in RATES:
+                self.assertEqual(self.times(lambda t: (motion(t), FACE), fps), 0, (what, fps))
+        self.assertEqual(self.times(lambda t: (there()(t), None)), 0)
+
+
 class Distances(unittest.TestCase):
     """All of these gestures again, by someone twice as far from the camera, and twice as close to it."""
 
@@ -992,13 +1052,13 @@ class Distances(unittest.TestCase):
             return lambda self, t, hands, *more: old(self, t, {name: moved(hand) for name, hand in hands.items()},
                                                      *map(seen, more))
         for detector in (HeldHand, PullDetector, PunchDetector, PalmsDetector, TempleDetector,
-                         ForeheadDetector, SignDetector, CrossDetector):
+                         ForeheadDetector, SaluteDetector, SignDetector, CrossDetector):
             patch = mock.patch.object(detector, "update", update(detector.update))
             patch.start()
             self.addCleanup(patch.stop)
         result = unittest.TestResult()
-        for case in (Flips, Catches, Bursts, Pinches, Pulls, Punches, Palms, Temples, Foreheads, Signs,
-                     Crosses):
+        for case in (Flips, Catches, Bursts, Pinches, Pulls, Punches, Palms, Temples, Foreheads, Salutes,
+                     Signs, Crosses):
             unittest.defaultTestLoader.loadTestsFromTestCase(case).run(result)
         self.assertGreater(result.testsRun, 25)
         self.assertEqual([(str(test), why.splitlines()[-1]) for test, why in result.failures + result.errors], [])
@@ -2000,6 +2060,97 @@ class Sinking(unittest.TestCase):
                                  None if i == 1 else face)
 
 
+class Bounces(unittest.TestCase):
+    def run_through(self, effect, frame, mask, dt=1 / FPS):
+        """Every picture by when it's shown, and how long each took."""
+        shown, times = {}, []
+        with np.errstate(invalid="raise", divide="raise", over="raise"):
+            while not effect.finished:
+                self.assertLess(effect.clock, 6)
+                start = time.perf_counter()
+                picture = effect.step(frame, mask.copy() if effect.needs_person else None, dt)
+                times.append(1000 * (time.perf_counter() - start))
+                self.assertEqual((picture.shape, picture.dtype), (effect.room.shape, np.uint8))
+                if effect.clock < effect.seconds:
+                    self.assertEqual(effect.needs_person, effect.clock < effect.bounces[0])
+                shown[effect.clock] = picture
+        np.testing.assert_array_equal(picture, effect.room)
+        return (lambda when: shown[min(shown, key=lambda clock: abs(clock - when))].astype(int)), times
+
+    def test_a_shield_flies_around_you_and_takes_you_with_it(self):
+        room, frame, mask = scene()
+        before = frame.copy()
+        for side in (1, -1):
+            effect = Ricochet(room, mask, side, seed=1, rest=0.3)
+            at, times = self.run_through(effect, frame, mask)
+            if side == 1:
+                print(f"\n  shield: {np.median(times):.1f} ms typical, {max(times):.1f} ms worst")
+            np.testing.assert_array_equal(frame, before)
+
+            def new(when):  # what isn't as it was, with the side that it comes from on the left
+                return (np.abs(at(when) - frame).max(axis=2) > 12)[:, ::side]
+            self.assertFalse(new(0.02).any())
+            self.assertLess(np.nonzero(new(0.12))[1].max(), 0.3 * 1280)  # it comes in on that side...
+            for when in (0.2, 0.25, 0.3, 0.35, 0.4):
+                self.assertTrue(new(when).any(), when)
+                self.assertFalse(new(when)[mask[:, ::side] > 0.95].any(), when)  # ...and flies past behind you
+            larger, touched = [], []
+            for bounce in effect.bounces:
+                rows, columns = np.nonzero(new(bounce - 0.02))
+                larger.append(len(rows))
+                touched.append([bool(columns.max() > 1160), bool(rows.min() < 60), bool(columns.min() < 60)])
+            self.assertEqual(touched, np.eye(3, dtype=bool).tolist())  # the far side, the top, and this side
+            self.assertGreater(larger[1], 1.3 * larger[0])
+            self.assertGreater(larger[2], 1.3 * larger[1])
+            self.assertTrue(new(1.35)[mask[:, ::side] > 0.95].any())  # now it's in front of you
+
+    def test_it_covers_everything_when_you_go(self):
+        room, frame, mask = scene()
+        seen = []
+        for here, webcam in ((room, frame), (255 - room, 255 - frame), (room, room)):
+            effect = Ricochet(here, mask, 1, seed=1)
+            effect.lit = 1.0
+            seen.append(self.run_through(effect, webcam, mask)[0])
+        for late in (0.01, 0.05, 0.09):
+            np.testing.assert_array_equal(seen[0](1.5 + late), seen[1](1.5 + late))  # nothing else is left to see
+        for late in (0.2, 0.3, 0.45, 0.6):
+            np.testing.assert_array_equal(seen[0](1.5 + late), seen[2](1.5 + late))  # and you're not behind it
+        self.assertGreater(np.abs(seen[0](1.4) - seen[2](1.4)).mean(), 1)
+
+    def test_the_shield(self):
+        shield = Shield(np.random.default_rng(3), 1400, 0.2)
+        for work in shield.work:
+            work()
+        whole = shield.sharp[0].astype(int)
+
+        def colour(far, turn=0.5):
+            x, y = (int(700 + 696 * far * way) for way in (np.cos(turn), np.sin(turn)))
+            return np.median(whole[y - 6:y + 7, x - 6:x + 7].reshape(-1, 4), axis=0)
+        blue, green, red, there = np.array([colour(far) for far in (0.86, 0.75, 0.5, 0.33, 0.05)]).T
+        self.assertTrue((there == 255).all())
+        self.assertGreater(red[0], 3 * blue[0])  # red outside, then silver, then blue...
+        self.assertLess(np.ptp([red[1], green[1], blue[1]]), 25)
+        self.assertGreater(blue[2], 3 * red[2])
+        self.assertLess(np.ptp([red[3], green[3], blue[3]]), 25)
+        self.assertGreater(blue[4], 3 * red[4])  # ...and a blue star on steel in the middle
+        self.assertGreater(colour(0.25, -np.pi / 2)[0], 3 * colour(0.25, -np.pi / 2)[2])  # one point is up
+        self.assertLess(np.ptp(colour(0.25, np.pi / 2)[:3]), 25)
+        self.assertEqual(whole[0, 0, 3], 0)
+        self.assertEqual(len(shield.blurred), len(shield.sharp))
+        for level in shield.sharp + shield.blurred[1:]:
+            self.assertEqual(level[level[..., 3] == 0].max(), 0)  # or there'd be stray dots around it
+
+    def test_slow_steps_and_anyone_anywhere(self):
+        room, frame, mask = scene()
+        corner, tiny = np.zeros_like(mask), np.zeros_like(mask)
+        corner[400:, :200] = 1
+        tiny[300:312, 700:709] = 1
+        for i, who in enumerate((0 * mask, np.ones_like(mask), corner, corner[:, ::-1].copy(), tiny, mask)):
+            for j, hits in enumerate((0.8, 1.5, 2.5)):
+                effect = Ricochet(room, who, (-1) ** j, hits, seed=i + 7 * j)
+                self.run_through(effect, frame, who, (0.1, 1 / 12, 0.4, 1 / FPS)[(i + j) % 4])
+
+
 class Webcams(unittest.TestCase):
     def test_other_shapes_are_cut_and_not_stretched(self):
         from app import fill
@@ -2712,6 +2863,25 @@ class Leaving(unittest.TestCase):
         self.run_for(6)
         self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
 
+    def test_captain_america_leaves_with_a_salute(self):
+        eyes, hand = self.app.eyes, [None]
+        eyes.face.side_effect = lambda frame: FACE
+        eyes.hands.side_effect = lambda frame: {"Right": hand[0]} if hand[0] else {}
+        self.app.watcher.video_on = True
+        for name, state, sure in (("cyclops", "live", 0.5), ("vision", "live", 0.1), ("captain", "leaving", 0.1)):
+            self.app.pick(name)
+            eyes.look_for_hands.assert_called_with(sure)
+            hand[0] = None
+            self.run_for(1)
+            hand[0] = Salutes.hand(left=True)
+            self.run_for(0.35)
+            self.assertEqual((self.app.state, self.presses), ("live", []))
+            self.run_for(0.3)
+            self.assertEqual((self.app.state, self.presses), (state, []))
+        self.assertIsInstance(self.app.effect, Ricochet)
+        self.run_for(6)
+        self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
+
     def test_you_stretch_to_the_side_of_the_hand_that_moves(self):
         eyes, shown = self.app.eyes, [{}]
         eyes.hands.side_effect = lambda frame: shown[0]
@@ -2780,11 +2950,12 @@ class Leaving(unittest.TestCase):
         thing.sounds(Path("nowhere"))
         self.assertGreater(thing.breaks - thing.starts, Rocks.SPREAD + 0.2)  # long enough to see him
 
-    def test_the_hulk_and_black_panther_wait_until_their_sounds_are_loudest(self):
-        from characters import BlackPanther, Hulk
+    def test_three_heroes_wait_until_their_sounds_are_loudest(self):
+        from characters import BlackPanther, CaptainAmerica, Hulk
         part = lambda s, level: np.full((int(s * sound.RATE), 2), level, np.float32)
         for kind, moment, ends, usual in ((Hulk, "breaks", Smash.FALL, 1.5),
-                                          (BlackPanther, "bursts", Shockwave.ENDS, 1.4)):
+                                          (BlackPanther, "bursts", Shockwave.ENDS, 1.4),
+                                          (CaptainAmerica, "hits", Ricochet.ENDS, 1.5)):
             for parts, when in (((part(.3, .6), part(1, .1), part(.5, .6)), 1.3),
                                 ((part(.5, .6), part(1, .01)), usual), ((part(4, .5),), 0.8),
                                 ((part(4, .1), part(.5, .6)), 2.5), ((part(.2, .5),), usual)):
@@ -2795,8 +2966,14 @@ class Leaving(unittest.TestCase):
                 self.assertAlmostEqual(hero.seconds, getattr(hero, moment) + ends)
                 self.assertLessEqual(len(samples) / sound.RATE, hero.seconds + 1.01)
             hero = kind({})
-            hero.sounds(Path("nowhere"))  # the built-in one: you're green, or light gathers, for a while
+            both = hero.sounds(Path("nowhere"))  # the built-in one: something happens for a while before that
             self.assertAlmostEqual(getattr(hero, moment), usual, delta=0.06)
+        np.testing.assert_array_equal(both[1], both[-1][:, ::-1])  # the shield comes from the other side
+        level = sound.levels(both[1])
+        for bounce in hero.effect(np.zeros((720, 1280, 3), np.uint8), np.zeros((720, 1280), np.float32), 1,
+                                  None).bounces:  # and it clangs when it bounces
+            near = level[int((bounce - 0.1) / sound.STEP):int((bounce + 0.15) / sound.STEP)]
+            self.assertGreater(near.max(), 2 * near.min())
 
     def test_vision_is_gone_when_his_sound_stops_being_loud(self):
         from characters import Vision

@@ -19,6 +19,7 @@ Make a character's gesture, disappear the way they would, and leave the call:
 | **Hulk** | Raise both fists, then slam them down | Your skin turns green while the camera shakes and cracks. Then you smash it, the picture falls down in pieces, and nobody's behind them |
 | **Black Panther** | Cross your arms on your chest, with both fists up | Purple light rushes into your arms, faster and faster. Then a shock wave bursts out, carries you off, and leaves an empty room |
 | **Vision** | Hold a fingertip to the middle of your forehead | An Infinity Stone lights up there and shines from behind your finger. From it you turn see-through, and then you sink through the floor |
+| **Captain America** | Salute, with a flat hand at your eyebrow | A shield flies past behind you and bounces off the edges of the picture. Then it hits the camera, and when it flies off, nobody's there |
 
 One character is active at a time. Choose it in MSeeYou's window.
 
@@ -234,6 +235,14 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
 - To do it again, take your hand away first.
 - Scratching your forehead, resting your head on your hand or touching your temple doesn't count.
 
+**Captain America**
+
+- Put the fingertips of one flat hand to the outer end of your eyebrow, with your elbow out to the side, and hold still
+  for half a second. A hand right beside your head is fine too.
+- Keep your fingers straight. Your eyes and that whole hand must be in the picture.
+- To do it again, take your hand down first.
+- Resting your head on your hand, or a hand at your headphones or in your hair, doesn't count.
+
 **Thanos**
 
 - Keep your hand in view and snap so that it can be heard. The click has to match the movement.
@@ -250,8 +259,9 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
 - To use your own sound, save it in `C:\Users\<you>\.mseeyou` as `snap.mp3` for Thanos, `loki.mp3`
   for Loki, `thor.mp3` for Thor, `cyclops.mp3` for Cyclops, `antman.mp3` for Ant-Man, `torch.mp3` for the Human
   Torch, `fantastic.mp3` for Mr. Fantastic, `invisible.mp3` for the Invisible Woman, `thing.mp3` for the
-  Thing, `spiderman.mp3` for Spider-Man, `hulk.mp3` for the Hulk, `panther.mp3` for Black Panther or `vision.mp3`
-  for Vision. WAV and M4A work too. The first 6 seconds are used. Then quit MSeeYou and open it again.
+  Thing, `spiderman.mp3` for Spider-Man, `hulk.mp3` for the Hulk, `panther.mp3` for Black Panther, `vision.mp3` for
+  Vision or `captain.mp3` for Captain America. WAV and M4A work too. The first 6 seconds are used. Then quit
+  MSeeYou and open it again.
 - Thor's and Cyclops' beams start when their sound gets loud, and end when it stops being loud.
 - Ant-Man starts to shrink when his sound gets loud, and is gone about half a second later.
 - The Human Torch burns for as long as his sound is loud, between 1.7 and 3 seconds.
@@ -264,6 +274,8 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
   crossed your arms.
 - Vision is gone when his sound stops being loud, between 2.4 and 4 seconds after the touch. The stone shines
   during the first 0.6 seconds.
+- Captain America's shield hits the camera when his sound is loudest, between 0.8 and 2.5 seconds after the salute. It
+  bounces off an edge after a third, a bit more than half, and almost three quarters of that time.
 - Your voice breaks up and dies away in the call. Windows has one level per microphone, so this
   turns it down for every program for a few seconds, then puts it back. If MSeeYou is cut off in
   the middle, the level is put back the next time it starts.
