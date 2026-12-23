@@ -16,8 +16,10 @@ Make a character's gesture, disappear the way they would, and leave the call:
 | **Invisible Woman** | Hold both open palms up to the camera, like her force field | You turn to glass that bends the room behind you. A faint blue outline stays for a moment, then fades |
 | **The Thing** | Punch your fist into your open palm | Orange rock spreads over you from your hands. Then it cracks, and all of it comes crashing down |
 | **Threadline** | Hold up your index and little finger, and fold the two between them | A suit of plates and woven threads builds itself over you. Then a web shoots at the camera, and when it falls off, you're gone |
+| **Emberstep** | Hold up your thumb, index and middle finger | You burst into dark smoke full of embers. When it clears, nobody's there |
 
-One character is active at a time. Choose it in MSeeYou's window. Threadline is MSeeYou's own hero.
+One character is active at a time. Choose it in MSeeYou's window. Threadline and Emberstep are
+MSeeYou's own heroes.
 
     webcam -> MSeeYou -> OBS Virtual Camera -> Discord
 
@@ -199,6 +201,11 @@ front, because Windows doesn't let MSeeYou press keys there.
   thumb can be anywhere, and it doesn't matter which side of your hand faces the camera.
 - Keep it still for almost half a second. To do it again, put your hand down first.
 
+**Emberstep**
+
+- Hold up one hand with your thumb, index and middle finger out, and your other two fingers folded.
+- Keep it still for almost half a second. Without the thumb, as in a peace sign, it doesn't count.
+
 **Thanos**
 
 - Keep your hand in view and snap so that it can be heard. The click has to match the movement.
@@ -212,8 +219,8 @@ front, because Windows doesn't let MSeeYou press keys there.
 - To use your own sound, save it in `C:\Users\<you>\.mseeyou` as `snap.mp3` for Thanos, `loki.mp3`
   for Loki, `thor.mp3` for Thor, `cyclops.mp3` for Cyclops, `antman.mp3` for Ant-Man, `torch.mp3` for the Human
   Torch, `fantastic.mp3` for Mr. Fantastic, `invisible.mp3` for the Invisible Woman, `thing.mp3` for the
-  Thing or `threadline.mp3` for Threadline. WAV and M4A work too. The first 6 seconds are used. Then quit
-  MSeeYou and open it again.
+  Thing, `threadline.mp3` for Threadline or `emberstep.mp3` for Emberstep. WAV and M4A work too. The first
+  6 seconds are used. Then quit MSeeYou and open it again.
 - Thor's and Cyclops' beams start when their sound gets loud, and end when it stops being loud.
 - Ant-Man starts to shrink when his sound gets loud, and is gone about half a second later.
 - The Human Torch burns for as long as his sound is loud, between 1.7 and 3 seconds.
@@ -221,6 +228,7 @@ front, because Windows doesn't let MSeeYou press keys there.
 - The Invisible Woman is glass for as long as her sound is loud, between 1 and 2.5 seconds.
 - The Thing breaks when his sound is loudest, between 0.6 and 2 seconds after the punch.
 - Threadline shoots the web when the sound is loudest, between 1.2 and 2.6 seconds after the sign.
+- Emberstep bursts into smoke when the sound is loudest within the first half second.
 - Your voice breaks up and dies away in the call. Windows has one level per microphone, so this
   turns it down for every program for a few seconds, then puts it back. If MSeeYou is cut off in
   the middle, the level is put back the next time it starts.

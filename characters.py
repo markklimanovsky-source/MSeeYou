@@ -10,7 +10,8 @@ import numpy as np
 import sound
 from effect import Bifrost, Dust, Flames, Glass, Illusion, OpticBlast, Rocks, Shrink, Stretch
 from hands import (BurstDetector, CatchDetector, FlipDetector, PalmsDetector, PinchDetector, PullDetector,
-                   PunchDetector, SignDetector, TempleDetector, web_sign)
+                   PunchDetector, SignDetector, TempleDetector, three_fingers, web_sign)
+from smoke import Puff
 from snap import SnapConfirmer, SnapDetector, measure
 from suits import WovenSuit
 
@@ -356,6 +357,41 @@ class Threadline:
         return WovenSuit(room, person, side, self.starts, self.shoots, rest=self.rest, face=face)
 
 
+class Emberstep:
+    name = "Emberstep"
+    gesture = "Hold up your thumb, index and middle finger"
+    farewell = "Gone before the smoke clears."
+    uses_face = False
+
+    LASTS = 1.5  # seconds until the smoke has cleared
+
+    def __init__(self, config):
+        self.pause, self.starts, self.rest = 0.0, 0.05, 0.0
+        self.seconds = self.starts + self.LASTS
+        self.detector = SignDetector(three_fingers)
+
+    def reset(self):
+        self.detector.reset()
+
+    def look(self, when, hands, heard, listening, face):
+        return self.detector.update(when, hands)
+
+    def sounds(self, yours):
+        """The smoke bursts out of you when it's loudest, if that's soon enough."""
+        bang = sound.yours(yours, "emberstep")
+        bang = sound.load(SOUNDS / "emberstep.wav") if bang is None else bang
+        level = sound.levels(bang)
+        self.starts = 0.05 + min(float(np.argmax(level[:round(0.5 / sound.STEP)])) * sound.STEP, 0.4)
+        self.seconds = self.starts + self.LASTS
+        over = min(len(bang) / sound.RATE, self.seconds + 1.0)
+        self.rest = max(0.0, over - self.seconds)
+        bang = sound.cut(bang, over, 0.5) * min(0.8 / np.abs(bang).max(), 0.25 / level.max())
+        return {1: bang, -1: bang}
+
+    def effect(self, room, person, side, face):
+        return Puff(room, person, side, self.starts, self.LASTS, rest=self.rest)
+
+
 CHARACTERS = {"thanos": Thanos, "loki": Loki, "thor": Thor, "cyclops": Cyclops, "antman": AntMan,
               "torch": HumanTorch, "fantastic": MrFantastic, "invisible": InvisibleWoman,
-              "thing": TheThing, "threadline": Threadline}
+              "thing": TheThing, "threadline": Threadline, "emberstep": Emberstep}

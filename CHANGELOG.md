@@ -17,6 +17,8 @@ project had a repository.
   your fist up to his heavy brow. Then you crumble.
 - New character: **Threadline**, MSeeYou's own hero. Hold up your index and little finger, and a suit builds
   itself over you. Then a web shoots at the camera, and you're gone.
+- New character: **Emberstep**, also MSeeYou's own. Hold up your thumb, index and middle finger, and you
+  burst into smoke full of embers.
 - Gestures are measured by the size of your hand. So they work the same when you sit far from the camera or
   close to it, and with any webcam.
 - You keep your fingers while you disappear, also when you sit far from the camera.

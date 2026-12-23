@@ -22,7 +22,8 @@ from effect import (Bifrost, Dust, Flames, Glass, Illusion, OpticBlast, Rocks, R
                     Vanishing)
 from hands import (BurstDetector, CatchDetector, FINGERS, FlipDetector, HeldHand, PalmsDetector,
                    PinchDetector, PullDetector, PunchDetector, SignDetector, TempleDetector, straightness,
-                   web_sign, with_hands)
+                   three_fingers, web_sign, with_hands)
+from smoke import Puff
 from snap import ClickDetector, SnapConfirmer, SnapDetector, measure
 from suits import WovenSuit
 
@@ -545,8 +546,8 @@ def signing(bent=(0, 0.95, 0.95, 0), x=0.7, y=0.5, **how):
 class Signs(unittest.TestCase):
     """`motion` gives the hands at each moment."""
 
-    def counted(self, motion, fps=FPS, seconds=3.0):
-        return Pulls.counted(self, motion, fps, seconds, lambda: SignDetector(web_sign))
+    def counted(self, motion, fps=FPS, seconds=3.0, sign=web_sign):
+        return Pulls.counted(self, motion, fps, seconds, lambda: SignDetector(sign))
 
     def test_the_sign_counts_once_from_every_side(self):
         for turned, tilt in ((0, 0), (180, 0), (40, -25), (-150, 30), (70, 15)):
@@ -557,6 +558,25 @@ class Signs(unittest.TestCase):
                                        noise=0.003) if t > 0.5 else {}
                     self.assertEqual(self.counted(motion, fps), ["Right"], (turned, tilt, bent, fps))
         self.assertEqual(len(self.counted(lambda t: {} if t < 0.5 or 0.7 < t < 0.85 else signing())), 1)
+
+    def test_three_fingers_count_once_and_need_the_thumb(self):
+        three = (0, 0, 0.95, 0.95)
+        for turned, tilt in ((0, 0), (180, 0), (40, -25), (-150, 30), (70, 15)):
+            for fps in RATES:
+                def motion(t):
+                    return signing(three, turned=turned, tilt=tilt, noise=0.003) if t > 0.5 else {}
+                self.assertEqual(self.counted(motion, fps, sign=three_fingers), ["Right"], (turned, tilt, fps))
+                self.assertEqual(self.counted(motion, fps), [], (turned, tilt, fps))  # it isn't the other sign
+
+        def victory(t):
+            hands = signing(three)
+            points = hands["Right"][0]
+            points[4] = (points[0] + points[13]) / 2  # the thumb is folded in
+            return hands if t > 0.5 else {}
+        self.assertEqual(self.counted(victory, sign=three_fingers), [])
+        for bent in ((0, 0, 0, 0), (0.3, 0.35, 0.4, 0.4), (1, 1, 1, 1), (0.5, 0.5, 0.5, 0.4), (0, 1, 1, 1),
+                     (0, 0.95, 0.95, 0), (0, 0, 0, 1), (1, 1, 1, 0)):
+            self.assertEqual(self.counted(lambda t: signing(bent) if t > 0.5 else {}, sign=three_fingers), [], bent)
 
     def test_it_must_have_been_away_before_it_counts_again(self):
         for gap, times in ((0.1, 1), (0.5, 2)):
@@ -1279,6 +1299,42 @@ class Suits(unittest.TestCase):
             np.testing.assert_array_equal(picture, room)
 
 
+class Smokes(unittest.TestCase):
+    def test_smoke_covers_you_at_once_and_clears_on_an_empty_room(self):
+        room, frame, mask = scene()
+        effect, times, seen = Puff(room, mask, 1, 0.1, 1.5, seed=2, rest=0.2), [], []
+        self.assertIs(effect.step(frame, mask, 1 / FPS), frame)
+        while not effect.finished:
+            self.assertLess(effect.clock, 4)
+            start = time.perf_counter()
+            picture = effect.step(frame, mask.copy() if effect.needs_person else None, 1 / FPS)
+            times.append(1000 * (time.perf_counter() - start))
+            self.assertEqual((picture.shape, picture.dtype), (room.shape, np.uint8))
+            if effect.clock >= effect.seconds:
+                np.testing.assert_array_equal(picture, room)
+            seen.append((effect.clock - effect.starts, picture))
+        print(f"\n  smoke: {np.median(times):.1f} ms typical, {max(times):.1f} ms worst")
+        # With other colours on you, the smoke that hides you looks the same: nothing of you shines through
+        other = np.where(mask[..., None] > 0.02, 255 - frame, frame).astype(np.uint8)
+        again = Puff(room, mask, 1, 0.1, 1.5, seed=2)
+        for late, picture in [(None, None)] + seen:
+            changed = again.step(other, mask if again.needs_person else None, 1 / FPS)
+            again.tones = effect.tones if again.billows is not None else None  # how light the picture is may differ
+            if late is not None and Puff.COVERS + 0.04 < late < 1.4:
+                inside = np.abs(changed.astype(int) - picture)[mask > 0.9]
+                self.assertLess(np.percentile(inside, 99), 6, late)
+
+    def test_it_also_works_when_nobody_is_there(self):
+        room, frame, mask = scene()
+        nobody = np.zeros_like(mask)
+        effect, puffs = Puff(room, nobody, -1, 0.05, 1.5, seed=1), 0
+        while not effect.finished:
+            picture = effect.step(frame, nobody.copy() if effect.needs_person else None, 0.1)
+            puffs += np.abs(picture.astype(int) - room).mean() > 1
+        self.assertGreater(puffs, 3)
+        np.testing.assert_array_equal(picture, room)
+
+
 class Webcams(unittest.TestCase):
     def test_other_shapes_are_cut_and_not_stretched(self):
         from app import fill
@@ -1815,18 +1871,24 @@ class Leaving(unittest.TestCase):
         self.run_for(5)
         self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
 
-    def test_threadline_leaves_with_a_sign(self):
-        eyes, shown = self.app.eyes, [False]
-        eyes.hands.side_effect = lambda frame: signing() if shown[0] else {}
+    def test_threadline_and_emberstep_leave_with_their_own_signs(self):
+        eyes, bent = self.app.eyes, [None]
+        eyes.hands.side_effect = lambda frame: {} if bent[0] is None else signing(bent[0])
         self.app.watcher.video_on = True
-        for name, state in (("thor", "live"), ("threadline", "leaving")):
+        web, three = (0, 0.95, 0.95, 0), (0, 0, 0.95, 0.95)
+        for name, wrong, right, kind in (("threadline", three, web, WovenSuit), ("emberstep", web, three, Puff)):
             self.app.pick(name)
-            for shown[0] in (False, True):
+            self.presses.clear()
+            for bent[0], state in ((None, "live"), (wrong, "live"), (None, "live"), (right, "leaving")):
                 self.run_for(0.7)
-            self.assertEqual((self.app.state, self.presses), (state, []))
-        self.assertIsInstance(self.app.effect, WovenSuit)
-        self.run_for(6)
-        self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
+                self.assertEqual((self.app.state, self.presses), (state, []), (name, bent[0]))
+            self.assertIsInstance(self.app.effect, kind)
+            bent[0] = None
+            self.run_for(6)
+            self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
+            self.app.watcher.video_on = False
+            self.run_for(1)
+            self.app.watcher.video_on = True
 
     def test_the_torch_leaves_when_a_fist_bursts_open(self):
         eyes, closed = self.app.eyes, [None]
@@ -1950,6 +2012,18 @@ class Leaving(unittest.TestCase):
         hero = Threadline({})
         hero.sounds(Path("nowhere"))
         self.assertAlmostEqual(hero.shoots, 1.6, delta=0.06)  # its own sound leaves time for the suit
+
+    def test_the_smoke_bursts_when_its_sound_is_loudest(self):
+        from characters import Emberstep
+        part = lambda s, level: np.full((int(s * sound.RATE), 2), level, np.float32)
+        for parts, starts in (((part(1, .5),), 0.05), ((part(.3, .05), part(.5, .6)), 0.35),
+                              ((part(2, .05), part(.5, .6)), 0.05), ((part(.45, .05), part(1, .6)), 0.45)):
+            hero = Emberstep({})
+            with mock.patch.object(sound, "yours", lambda *_: np.concatenate(parts)):
+                samples = hero.sounds(Path("nowhere"))[1]
+            self.assertAlmostEqual(hero.starts, starts, delta=0.06)
+            self.assertAlmostEqual(hero.seconds, hero.starts + hero.LASTS)
+            self.assertLessEqual(len(samples) / sound.RATE, hero.seconds + 1.01)
 
     def test_the_flames_follow_their_sound(self):
         from characters import HumanTorch

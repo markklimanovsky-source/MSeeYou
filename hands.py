@@ -462,6 +462,13 @@ def web_sign(points):
     return min(index, little) > 0.90 and max(middle, ring) < 0.78
 
 
+def three_fingers(points):
+    """The thumb, index and middle finger are out, and the other two are bent."""
+    index, middle, ring, little = (straightness(points, finger) for finger in FINGERS)
+    out = np.linalg.norm(points[4] - points[17]) > 1.35 * np.linalg.norm(points[5] - points[17])
+    return min(index, middle) > 0.90 and max(ring, little) < 0.78 and bool(out)
+
+
 class SignDetector:
     """One hand holds a sign for a moment. It must have been away first. `sign` tells whether a hand's points
     show it."""
