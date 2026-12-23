@@ -736,6 +736,12 @@ class Crosses(unittest.TestCase):
                         if t > 0.6 and look % (one if name == "Left" else other) == 0}
             self.assertEqual(len(self.counted(motion, fps)), 1, (fps, one, other))
 
+    def test_loose_fists_and_only_one_that_looks_open_are_fine(self):
+        for curl in ((0.65, 0.65), (0.95, 0.55), (0.6, 0.8)):
+            for fps in RATES:
+                self.assertEqual(len(self.counted(lambda t: crossing(curl=curl) if t > 0.6 else {}, fps)), 1,
+                                 (curl, fps))
+
     def test_they_must_have_been_away_before_it_counts_again(self):
         for gap, times in ((0.2, 1), (1.2, 2)):
             def motion(t):
@@ -751,6 +757,9 @@ class Crosses(unittest.TestCase):
             "arms spread wide": lambda t: crossing(60, 11),
             "fists that point down": lambda t: crossing(130),
             "open hands on your shoulders": lambda t: crossing(curl=(0, 0)),
+            "one of them looks closed": lambda t: crossing(curl=(0.1, 0.65)),
+            "hugging loosely": lambda t: crossing(curl=(0.4, 0.4)),
+            "putting on headphones": lambda t: crossing(10 + 30 * ease(t, 0.8, 0.4), curl=(0.4, 0.8)),
             "leaning the same way": lambda t: crossing((-38, 38)),
             "one fist": lambda t: {"Left": crossing()["Left"]},
             "one much higher": lambda t: crossing(higher=2.5),
@@ -888,12 +897,12 @@ class Temples(unittest.TestCase):
                                             else (None, FACE), fps), 0, (what, fps))
 
 
-def fingertip(x, y, bent=(0, 0.95, 0.95, 0.95), size=1100, tilt=50):
+def fingertip(x, y, bent=(0, 0.95, 0.95, 0.95), size=1100, tilt=50, turned=0):
     """A hand that comes from the side, with the tip of its index finger at this place in the picture."""
-    points = open_hand(0, tilt=tilt)
+    points = open_hand(turned, tilt=tilt)
     for finger, curl in enumerate(bent):
         rows = slice(5 + 4 * finger, 9 + 4 * finger)
-        points[rows] = open_hand(0, curl=curl, tilt=tilt)[rows]
+        points[rows] = open_hand(turned, curl=curl, tilt=tilt)[rows]
     flat = points[:, :2] * size
     flat += np.array([x, y]) - flat[8]
     return points, flat[0, 0] / 1280, flat[0, 1] / 720, flat
@@ -979,16 +988,27 @@ class Salutes(AtHead, unittest.TestCase):
     detector = SaluteDetector
 
     @staticmethod
-    def hand(out=0.6, up=0.4, tilt=50, bent=(0, 0, 0, 0), left=False, size=1100):
+    def hand(out=0.6, up=0.4, tilt=50, bent=(0, 0, 0, 0), left=False, size=1100, turned=0):
         """The fingertips are this far out from an eye and above it, in eye distances."""
         side, eye = (1, FACE[1]) if left else (-1, FACE[0])
-        return fingertip(eye[0] + side * out * 80, eye[1] - up * 80, bent, size, -tilt if left else tilt)
+        way = -1 if left else 1
+        return fingertip(eye[0] + side * out * 80, eye[1] - up * 80, bent, size, way * tilt, way * turned)
+
+    @classmethod
+    def real(cls, knuckles=45, **how):
+        """As most people do it, with a hand that's bent at the knuckles by this many degrees, seen from its edge."""
+        return cls.hand(**dict(dict(tilt=35, turned=90, bent=[(knuckles / 90, 0, 0)] * 4, out=0.8, up=0.25), **how))
 
     def test_a_salute_counts_once(self):
         for how in ({}, dict(left=True), dict(tilt=75), dict(tilt=38, out=0.8), dict(out=1.3), dict(up=1.2),
                     dict(up=0, out=0.9), dict(bent=(0.08, 0.1, 0.15, 0.3)), dict(size=900)):
             for fps in RATES:
                 self.assertEqual(self.times(lambda t: ([self.hand(**how)] if t > 1 else [], FACE), fps), 1, (how, fps))
+        for how in ({}, dict(left=True), dict(knuckles=30), dict(knuckles=52), dict(turned=60), dict(up=-0.5)):
+            for fps in RATES:
+                self.assertEqual(self.times(lambda t: ([self.real(**how)] if t > 1 else [], FACE), fps), 1, (how, fps))
+        # Sometimes the camera sees the same hand twice
+        self.assertEqual(self.times(lambda t: ([self.real(), self.real(out=0.9)] if t > 1 else [], FACE)), 1)
         # The camera's picture isn't clear in a dark room, and sometimes it loses your hand for a moment
         for fps in RATES:
             self.assertEqual(self.times(lambda t: ([self.hand()] if t > 1 and not 1.3 < t < 1.42 else [], FACE), fps,
@@ -1022,6 +1042,10 @@ class Salutes(AtHead, unittest.TestCase):
             "scratching": lambda t: [self.hand(out=0.7 + 0.3 * np.sin(25 * t))] if t > 0.5 else [],
             "only a moment": lambda t: [self.hand()] if 1 < t < 1.3 else [],
             "both hands": lambda t: [self.hand(), self.hand(left=True)] if t > 0.5 else [],
+            "headphones": lambda t: [self.real(), self.real(left=True)][:2 * (t > 0.5) - (t > 1)],  # one stays there
+            "one on your cheek": lambda t: [self.real(), self.hand(up=-0.8, left=True)] if t > 0.5 else [],
+            "bent like a hook": lambda t: [self.real(75)] if t > 0.5 else [],
+            "combing your hair": lambda t: [self.real(bent=[(0.4, 0.35, 0.3)] * 4, up=0.6)] if t > 0.5 else [],
             "there from the start": there(start=-1),
         }
         for what, motion in cases.items():

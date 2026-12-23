@@ -5,6 +5,10 @@ project had a repository.
 
 ## Unreleased
 
+- **Captain America** recognises far more salutes. Until now your hand had to be in one line with your forearm, but
+  most people bend it at the knuckles. Holding your head or putting on headphones doesn't count any more.
+- **Black Panther** makes fewer mistakes. It no longer reacts when you hug yourself or put on headphones.
+
 ## 0.6.1
 
 - **Doctor Strange** has a new sound. The portal opens with a deep swell, hums while it's open, and rushes shut. It

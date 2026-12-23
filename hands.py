@@ -164,6 +164,13 @@ def straightness(points, finger):
     return np.linalg.norm(points[tip] - points[knuckle]) / (length + 1e-9)
 
 
+def reach(flat):
+    """How far the fingertips are from the wrist in the picture, compared to the knuckles: less than 1 for a fist, and
+    almost 2 for an open hand. It's still right for fists from an odd side, when their depth can't be trusted."""
+    away = np.linalg.norm(flat - flat[0], axis=1)
+    return away[[8, 12, 16, 20]].mean() / away[[5, 9, 13, 17]].mean()
+
+
 def look_at(t, points, x, y, flat=None):
     """`side` is +1 or -1 when one side or the other squarely faces the camera. Which one is the
     palm depends on whether it's the left hand, and the camera can mix those up mid-turn."""
@@ -419,13 +426,14 @@ class HandAtHead:
     MOST, SINCE = 0.60, 0.10  # it's seen in this share of that time, and first within this many seconds
     REST, SWING, SOON = 0.11, 0.10, 0.10  # eye distances from where it rests, and within so many seconds
     NEAR, OLD = 2.0, 2.0  # eye distances from the nose, seconds
+    BOTH = 0.12  # seconds with both hands at your head, after which they must be away again
 
     def __init__(self):
         self.reset()
 
     def reset(self):
         self.lately = deque()  # (when, the hand's name, the pixels of its spot, how large an eye distance is)
-        self.away = self.before = None
+        self.away = self.before = self.both = None
         self.face = None  # yours without a hand in front of it, when it counted
         self.ready = False
 
@@ -441,10 +449,17 @@ class HandAtHead:
             faces.append(self.before[1])
         there = {name: self._spot(hand, faces) for name, hand in hands.items()}
         there = {name: spot for name, spot in there.items() if spot is not None}
-        name = next(iter(there)) if len(there) == 1 else None  # with both hands you're holding your head
+        name = next(iter(there), None)
+        both = name is not None and self._other(name, hands, faces[0])
+        name = None if both else name
         self.lately.append((t, name, there.get(name), eye_distance(faces[0]) if name else 0))
         while len(self.lately) > 2 and t - self.lately[1][0] >= self.HOLD - 1e-6:
             self.lately.popleft()
+        if both:  # you're holding your head, or you put on headphones. One hand may stay there a bit longer
+            self.both, self.away = t if self.both is None else self.both, None
+            self.ready = self.ready and t - self.both < self.BOTH
+            return None
+        self.both = None
         if name is None:  # a moment without it can be a mistake
             self.away = t if self.away is None else self.away
             self.ready = self.ready or t - self.away >= self.AWAY
@@ -455,6 +470,13 @@ class HandAtHead:
             self.face = faces[-1]
             return name
         return None
+
+    def _other(self, name, hands, face):
+        """Whether your other hand is at your head too. Sometimes the camera sees the same hand twice."""
+        middle, size = hands[name][3].mean(axis=0), eye_distance(face)
+        return any(np.linalg.norm(hand[3] - face[2], axis=1).min() < self.NEAR * size
+                   and np.linalg.norm(hand[3].mean(axis=0) - middle) > 1.5 * size
+                   for other, hand in hands.items() if other != name)
 
     def _rests(self):
         times, spots, sizes = (np.array(part) for part in zip(*((t, *rest) for t, name, *rest in self.lately if name)))
@@ -485,6 +507,19 @@ def in_line(points):
     return np.mean(np.linalg.norm(chains[:, -1] - chains[:, 0], axis=1) / (whole + 1e-9))
 
 
+def flat_hand(points, flat):
+    """Either it's in line from the wrist to the fingertips, or it's bent at the knuckles, by up to 60 degrees, and the
+    fingers are straight: most people salute like that. Around headphones or in your hair it's bent more, or the
+    fingers are curved."""
+    if in_line(flat) > 0.955 and in_line(points) > 0.885:
+        return True
+    fingers = np.array(FINGERS[:3])
+    palm = points[fingers[:, 0]].mean(axis=0) - points[0]
+    along = points[fingers[:, 3]].mean(axis=0) - points[fingers[:, 0]].mean(axis=0)
+    straight, seen = (np.mean([straightness(shape, finger) for finger in fingers]) for shape in (points, flat))
+    return palm @ along > 0.47 * np.linalg.norm(palm) * np.linalg.norm(along) and straight > 0.96 and seen > 0.98
+
+
 def salutes(hand, face):
     """Whether it's a flat hand with its fingertips near the outer end of an eyebrow, and the wrist further out. A head
     that rests on a hand has the wrist below the fingers, and at headphones or in your hair they're curved."""
@@ -497,8 +532,8 @@ def salutes(hand, face):
         x, y = (spot - eye) / eye_distance(face)
         return side * (x * along[0] + y * along[1]), x * along[1] - y * along[0]
     (out, up), (wrist_out, wrist_up) = seen(flat[[8, 12]].mean(axis=0)), seen(flat[0])
-    return -0.1 < out < 1.6 and -0.35 < up < 1.6 and wrist_out > out + 0.82 and wrist_up < up + 0.5 \
-        and in_line(flat) > 0.955 and in_line(points) > 0.885
+    return -0.1 < out < 1.6 and -0.7 < up < 1.6 and wrist_out > out + 0.82 and wrist_up < up + 0.5 \
+        and flat_hand(points, flat)
 
 
 class SaluteDetector(HandAtHead):
@@ -796,7 +831,7 @@ class CrossDetector:
     APART = 1.0, 6.8  # between the knuckles of both: measured from 1.9 to 6.5, because fists look too small
     MEET = -0.2, 4.2  # how far behind the wrists the forearms cross: from 1.3 to 3.6, but from 8 when you cheer
     LEVEL = 1.6  # how much higher one may be
-    OPEN = 0.90  # how straight the fingers are at most: up to 0.85, and 0.98 for open hands on your shoulders
+    REACH = 0.97  # of the fingers: up to 0.92, from 1.03 around headphones and 1.07 when you hug yourself
     AWAY = 0.50  # seconds that they weren't crossed before
 
     def __init__(self):
@@ -812,12 +847,11 @@ class CrossDetector:
         while self.past and t - self.past[0][0] > self.LAST:
             self.past.popleft()
         leaning = [], []
-        for points, _, _, flat in hands.values():
+        for *_, flat in hands.values():
             size = palm_length(flat)
             right, down = (flat[9] - flat[0]) / size
             if abs(right) >= self.LEAN and down <= -self.UP:
-                bent = np.mean([straightness(points, finger) for finger in FINGERS])
-                leaning[int(right > 0)].append((t, flat[0], flat[9], size, bent))
+                leaning[int(right > 0)].append((t, flat[0], flat[9], size, reach(flat)))
         self.past.append((t, *leaning))
         crossing = self._crossing(t)
         if crossing is None:
@@ -832,7 +866,7 @@ class CrossDetector:
         return next(iter(hands), "Right")
 
     def _held(self, t, side):
-        """The wrist, knuckle, size and straightness of the fist that leans to this side and is held still, or None."""
+        """The wrist, knuckle, size and reach of the fist that leans to this side and is held still, or None."""
         seen = [look for entry in self.past for look in entry[side]]
         if not seen:
             return None
@@ -850,14 +884,14 @@ class CrossDetector:
         one, other = self._held(t, 1), self._held(t, 2)
         if one is None or other is None or one[1][0] > other[1][0]:
             return None
-        (wrist, knuckle, size, straight), (wrist2, knuckle2, size2, straight2) = one, other
+        (wrist, knuckle, size, far), (wrist2, knuckle2, size2, far2) = one, other
         ways = [(end - start) / np.linalg.norm(end - start) for start, end in ((wrist, knuckle), (wrist2, knuckle2))]
         palm = (size + size2) / 2
         meet = np.linalg.solve(np.transpose([-ways[0], ways[1]]), wrist2 - wrist) / palm
         fits = (self.APART[0] < np.linalg.norm(knuckle2 - knuckle) / palm < self.APART[1]
                 and self.MEET[0] < meet.min() and meet.max() < self.MEET[1]
                 and abs(knuckle2[1] - knuckle[1]) < self.LEVEL * palm
-                and min(size, size2) > 0.5 * max(size, size2) and min(straight, straight2) < self.OPEN)
+                and min(size, size2) > 0.5 * max(size, size2) and (far + far2) / 2 < self.REACH)
         return wrist - ways[0] * meet[0] * palm if fits else None
 
 
