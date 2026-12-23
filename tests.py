@@ -474,15 +474,19 @@ def punching(distance, curl=(0.95, 0), turned=(20, 150), at=(0.5, 0.6), size=150
 
 
 class Punches(unittest.TestCase):
-    """`motion` gives (how far apart, how closed each hand is, which hands are seen) at each moment."""
+    """`motion` gives (how far apart, how closed each hand is, which hands are recognised) at each moment, and with a
+    fourth one, where they really are."""
 
-    def times(self, motion, fps=FPS, seconds=3.0):
+    def times(self, motion, fps=FPS, seconds=3.0, light=lambda t: 1.0):
         rng, detector, seen = np.random.default_rng(7), PunchDetector(), []
+        noise = rng.integers(0, 9, (180, 320, 3), np.uint8)
         for i in range(int(seconds * fps)):
-            distance, curl, names = motion(i / fps)
+            distance, curl, names, *there = motion(i / fps)
+            there = there[0] if there else punching(distance, curl)
             hands = {name: (hand[0] + rng.normal(0, 0.003, (21, 3)), *hand[1:])
-                     for name, hand in punching(distance, curl).items() if name in names}
-            hit = detector.update(i / fps, hands)
+                     for name, hand in there.items() if name in names}
+            picture = cv2.add(cv2.convertScaleAbs(arms(there), alpha=light(i / fps)), noise)
+            hit = detector.update(i / fps, hands, picture)
             if hit:
                 self.assertIn(hit, hands)
                 seen.append(i / fps)
@@ -500,12 +504,50 @@ class Punches(unittest.TestCase):
 
     def test_hands_that_blur_or_hide_each_other(self):
         for fps in RATES[:2]:
-            for hidden in ("Right", "Left"):
-                for since, until in ((1.12, 1.3), (1.12, 2.5)):  # until it's there, or for much longer
+            for hidden, until, counts in (("Right", 1.3, 1), ("Right", 2.5, 1), ("Left", 1.3, 1),
+                                          ("Left", 2.5, 0)):  # one bent hand alone could also be folded hands
+                def motion(t):
+                    names = {"Right", "Left"} - ({hidden} if 1.12 < t < until else set())
+                    return 3.5 - 2.9 * ease(t, 1, 0.2), (0.95, 0), names
+                self.assertEqual(len(self.times(motion, fps, 2.4)), counts, (fps, hidden, until))
+
+    def test_a_punch_counts_when_the_fist_is_only_recognised_before_it(self):
+        """That's how it mostly is: it blurs, and then the hands hide each other."""
+        for distance in (2.4, 3.5, 5):
+            for fps in RATES:
+                for light in (lambda t: 1.0, lambda t: 1 + 0.15 * ease(t, 1.1, 0.2), lambda t: 0.4):
                     def motion(t):
-                        names = {"Right", "Left"} - ({hidden} if since < t < until else set())
-                        return 3.5 - 2.9 * ease(t, 1, 0.2), (0.95, 0), names
-                    self.assertEqual(len(self.times(motion, fps)), 1, (fps, hidden, until))
+                        return distance - (distance - 0.8) * ease(t, 1, 0.18), (0.95, 0), \
+                            ("Right", "Left") if t < 1.03 else ("Left",)
+                    hits = self.times(motion, fps, 2.0, light)
+                    self.assertEqual(len(hits), 1, (distance, fps, light(2)))
+                    self.assertLess(hits[0] - 1.18, 0.26)
+
+    def test_a_fist_that_goes_somewhere_else_does_nothing(self):
+        """From when it's no longer recognised, only the pictures tell where it went."""
+        def moved(hand, x, y):
+            by = np.float32([x, y]) * palm_length(hand[3])
+            return hand[0], hand[1] + by[0] / 1280, hand[2] + by[1] / 720, hand[3] + by
+
+        fist, palm = punching(3.5).values()
+        beside_the_face = np.float32([800, 260]) - palm[3][[0, 5, 9, 13, 17]].mean(axis=0)
+        x, y = beside_the_face / palm_length(palm[3])
+        cases = {
+            "it stays": lambda s: (fist, palm),
+            "it goes down": lambda s: (moved(fist, 0, 4 * s), palm),
+            "it goes away": lambda s: (moved(fist, -4 * s, 0), palm),
+            "the open hand goes beside your face": lambda s: (moved(fist, 0, 4 * s), moved(palm, x * s, y * s)),
+            "the same, but the fist stays": lambda s: (fist, moved(palm, x * s, y * s)),
+            "the open hand goes to where the fist was": lambda s: (moved(fist, 0, 4 * s), moved(palm, -2.5 * s, 0)),
+            "both go down": lambda s: (moved(fist, 0, 4 * s), moved(palm, 0, 4 * s)),
+        }
+        for what, where in cases.items():
+            for fps in (*RATES, 20, 12):
+                for light in (lambda t: 1.0, lambda t: 1 + 0.2 * ease(t, 1.1, 0.2)):
+                    def motion(t):
+                        there = dict(zip(("Right", "Left"), where(ease(t, 1, 0.25))))
+                        return 0, None, ("Right", "Left") if t < 1.03 else ("Left",), there
+                    self.assertEqual(self.times(motion, fps, 2.0, light), [], (what, fps, light(2)))
 
     def test_two_punches_count_twice(self):
         def motion(t):
@@ -522,8 +564,8 @@ class Punches(unittest.TestCase):
             "clapping once": lambda t: (close(t, 0.2), (0, 0), both),
             "two fists that meet": lambda t: (close(t, 0.2), (0.95, 0.95), both),
             "a hand that passes the other": lambda t: (3.5 - 10 * np.clip(t - 1, 0, 0.7), fist, both),
-            "a hand that goes away": lambda t: (3, fist, both if t < 1.5 else ("Left",)),
-            "a hand that goes away as they come closer": lambda t: (
+            "a hand that isn't recognised": lambda t: (3, fist, both if t < 1.5 else ("Left",)),
+            "a hand that isn't recognised as they come closer": lambda t: (
                 3.5 - 0.8 * ease(t, 1, 0.5), fist, both if t < 1.4 else ("Left",)),
         }
         for what, motion in cases.items():
@@ -856,9 +898,16 @@ class Distances(unittest.TestCase):
             flat = flat[0] if flat else np.float32(points[:, :2] * 1500 + (x * 1280, y * 720))
             return points, *(0.5 + nearer * (np.array([x, y]) - 0.5)), np.float32((flat - middle) * nearer + middle)
 
+        def seen(part):  # a picture, or points of your face
+            if part is None or np.ndim(part) < 3:
+                return part if part is None else np.float32((part - middle) * nearer + middle)
+            h, w = part.shape[:2]
+            zoom = np.float32([[nearer, 0, (1 - nearer) * w / 2], [0, nearer, (1 - nearer) * h / 2]])
+            return cv2.warpAffine(part, zoom, (w, h), flags=cv2.INTER_AREA, borderMode=cv2.BORDER_REPLICATE)
+
         def update(old):
-            return lambda self, t, hands, *face: old(self, t, {name: moved(hand) for name, hand in hands.items()}, *(
-                None if part is None else np.float32((part - middle) * nearer + middle) for part in face))
+            return lambda self, t, hands, *more: old(self, t, {name: moved(hand) for name, hand in hands.items()},
+                                                     *map(seen, more))
         for detector in (HeldHand, PullDetector, PunchDetector, PalmsDetector, TempleDetector, SignDetector,
                          CrossDetector):
             patch = mock.patch.object(detector, "update", update(detector.update))
@@ -2278,7 +2327,7 @@ class Leaving(unittest.TestCase):
         eyes, crossed = self.app.eyes, [False]
         eyes.hands.side_effect = lambda frame: crossing(y=0.5) if crossed[0] else {}
         self.app.watcher.video_on = True
-        for name, state, sure in (("thing", "live", 0.5), ("hulk", "live", 0.5), ("panther", "leaving", 0.1)):
+        for name, state, sure in (("thing", "live", 0.2), ("hulk", "live", 0.5), ("panther", "leaving", 0.1)):
             self.app.pick(name)
             eyes.look_for_hands.assert_called_with(sure)
             crossed[0] = False

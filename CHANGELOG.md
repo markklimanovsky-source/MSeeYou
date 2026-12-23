@@ -9,6 +9,8 @@ project had a repository.
   cracks, and then you smash it: the picture falls down in pieces, and nobody's behind them.
 - New character: **Black Panther**. Cross your arms on your chest with both fists up. Purple light rushes into
   them, faster and faster, and then a shock wave bursts out and carries you off.
+- **The Thing** misses fewer punches. When your fist moves too fast to be recognised, MSeeYou now sees in the
+  pictures that it has landed in your palm.
 - The window shows which version you have.
 - To update, just open the new `MSeeYou.exe`. It closes the version that's open and takes its place.
 

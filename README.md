@@ -201,9 +201,9 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
 
 **The Thing**
 
-- Hold up a fist and an open hand, well apart and both in the picture.
-- Then punch your fist into your palm, and leave it there for a moment.
-- Clapping, or putting your fist in your palm slowly, doesn't count.
+- Hold up a fist and an open hand, well apart. Both must be in the picture, also if you sit close.
+- Then punch your fist into your palm, and leave it there for a moment. Keep that hand open.
+- Clapping, folding your hands, or putting your fist in your palm slowly doesn't count.
 
 **Spider-Man**
 

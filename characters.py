@@ -299,7 +299,8 @@ class TheThing:
     name = "The Thing"
     gesture = "Punch your fist into your open palm"
     farewell = "It's clobberin' time!"
-    uses_face = False
+    uses_face, uses_frame = False, True
+    sure = 0.2  # the camera mostly sees the edge of this palm
 
     def __init__(self, config):
         self.pause, self.starts, self.breaks, self.rest = 0.0, 0.05, 0.9, 0.0
@@ -309,8 +310,8 @@ class TheThing:
     def reset(self):
         self.detector.reset()
 
-    def look(self, when, hands, heard, listening, face):
-        return self.detector.update(when, hands)
+    def look(self, when, hands, heard, listening, frame):
+        return self.detector.update(when, hands, frame)
 
     def sounds(self, yours):
         """It starts with the punch. You break when it's loudest after that."""
