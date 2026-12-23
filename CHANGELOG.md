@@ -5,6 +5,8 @@ project had a repository.
 
 ## Unreleased
 
+## 0.5.0
+
 - New character: **Spider-Man**. Make his web sign, and a web shoots at the camera and sticks to it. When it
   falls off, you're gone.
 - Human Torch no longer goes off when you point at something and then open your hand.
