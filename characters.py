@@ -10,8 +10,9 @@ import numpy as np
 import sound
 from effect import Bifrost, Dust, Flames, Glass, Illusion, OpticBlast, Rocks, Shrink, Stretch
 from hands import (BurstDetector, CatchDetector, FlipDetector, PalmsDetector, PinchDetector, PullDetector,
-                   PunchDetector, TempleDetector)
+                   PunchDetector, SignDetector, TempleDetector, web_sign)
 from snap import SnapConfirmer, SnapDetector, measure
+from suits import WovenSuit
 
 SOUNDS = Path(__file__).resolve().parent / "sounds"
 
@@ -320,6 +321,41 @@ class TheThing:
         return Rocks(room, person, side, self.starts, self.breaks, rest=self.rest, face=face)
 
 
+class Threadline:
+    name = "Threadline"
+    gesture = "Hold up your index and little finger, and fold the two between them"
+    farewell = "Don't lose the thread."
+    uses_face = False
+
+    def __init__(self, config):
+        self.pause, self.starts, self.shoots, self.rest = 0.0, 0.05, 1.6, 0.0
+        self.seconds = self.shoots + WovenSuit.ENDS
+        self.detector = SignDetector(web_sign)
+
+    def reset(self):
+        self.detector.reset()
+
+    def look(self, when, hands, heard, listening, face):
+        return self.detector.update(when, hands)
+
+    def sounds(self, yours):
+        """The suit comes first. The web is shot when it's loudest after that."""
+        whole = sound.yours(yours, "threadline")
+        whole = sound.load(SOUNDS / "threadline.wav") if whole is None else whole
+        level = sound.levels(whole)
+        later = level[round(1.2 / sound.STEP):]
+        if len(later) and later.max() > 0.15 * level.max():
+            self.shoots = min(1.2 + float(np.argmax(later)) * sound.STEP, 2.6)
+        self.seconds = self.shoots + WovenSuit.ENDS
+        over = min(len(whole) / sound.RATE, self.seconds + 1.0)
+        self.rest = max(0.0, over - self.seconds)
+        whole = sound.cut(whole, over, 0.5) * min(0.8 / np.abs(whole).max(), 0.25 / level.max())
+        return {1: whole, -1: whole}
+
+    def effect(self, room, person, side, face):
+        return WovenSuit(room, person, side, self.starts, self.shoots, rest=self.rest, face=face)
+
+
 CHARACTERS = {"thanos": Thanos, "loki": Loki, "thor": Thor, "cyclops": Cyclops, "antman": AntMan,
               "torch": HumanTorch, "fantastic": MrFantastic, "invisible": InvisibleWoman,
-              "thing": TheThing}
+              "thing": TheThing, "threadline": Threadline}

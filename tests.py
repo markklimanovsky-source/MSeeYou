@@ -20,9 +20,11 @@ import voice
 import winbits
 from effect import (Bifrost, Dust, Flames, Glass, Illusion, OpticBlast, Rocks, Room, Shrink, Stretch,
                     Vanishing)
-from hands import (FINGERS, BurstDetector, CatchDetector, FlipDetector, HeldHand, PalmsDetector, PinchDetector,
-                   PullDetector, PunchDetector, TempleDetector, straightness, with_hands)
+from hands import (BurstDetector, CatchDetector, FINGERS, FlipDetector, HeldHand, PalmsDetector,
+                   PinchDetector, PullDetector, PunchDetector, SignDetector, TempleDetector, straightness,
+                   web_sign, with_hands)
 from snap import ClickDetector, SnapConfirmer, SnapDetector, measure
+from suits import WovenSuit
 
 FPS = 30
 RATES = 30, 15, 10  # pictures a second that the hands are looked for, also on a slow computer
@@ -535,6 +537,49 @@ class Palms(unittest.TestCase):
                                               detector=PalmsDetector), [], (what, fps))
 
 
+def signing(bent=(0, 0.95, 0.95, 0), x=0.7, y=0.5, **how):
+    """One hand with its index, middle, ring and little finger bent this much."""
+    return {"Right": pinching(0.6, x, y, bent=bent, **how)}
+
+
+class Signs(unittest.TestCase):
+    """`motion` gives the hands at each moment."""
+
+    def counted(self, motion, fps=FPS, seconds=3.0):
+        return Pulls.counted(self, motion, fps, seconds, lambda: SignDetector(web_sign))
+
+    def test_the_sign_counts_once_from_every_side(self):
+        for turned, tilt in ((0, 0), (180, 0), (40, -25), (-150, 30), (70, 15)):
+            for bent in ((0, 0.95, 0.95, 0), (0.15, 0.7, 0.8, 0.2)):
+                for fps in RATES:
+                    def motion(t):
+                        return signing(bent, y=1 - 0.4 * ease(t, 0.5, 0.4), turned=turned, tilt=tilt,
+                                       noise=0.003) if t > 0.5 else {}
+                    self.assertEqual(self.counted(motion, fps), ["Right"], (turned, tilt, bent, fps))
+        self.assertEqual(len(self.counted(lambda t: {} if t < 0.5 or 0.7 < t < 0.85 else signing())), 1)
+
+    def test_it_must_have_been_away_before_it_counts_again(self):
+        for gap, times in ((0.1, 1), (0.5, 2)):
+            def motion(t):
+                return {} if t < 0.5 or 2 < t < 2 + gap else signing()
+            self.assertEqual(len(self.counted(motion, seconds=4)), times, gap)
+
+    def test_other_hands_do_nothing(self):
+        cases = {
+            "open": (0, 0, 0, 0), "relaxed": (0.3, 0.35, 0.4, 0.4), "a fist": (1, 1, 1, 1),
+            "around a cup": (0.5, 0.5, 0.5, 0.4), "pointing": (0, 1, 1, 1), "two fingers": (0, 0, 1, 1),
+            "three fingers": (0, 0, 0, 1), "the little finger": (1, 1, 1, 0), "one bent finger": (0, 1, 0, 0),
+        }
+        for what, bent in cases.items():
+            for turned in (0, 60, 180):
+                self.assertEqual(self.counted(lambda t: signing(bent, turned=turned) if t > 0.5 else {}), [],
+                                 (what, turned))
+        for what, motion in {"only for a moment": lambda t: signing() if 0.5 < t < 0.8 else {},
+                             "waving it": lambda t: signing(x=0.5 + 0.1 * np.sin(t * 2 * np.pi / 0.8))}.items():
+            for fps in RATES:
+                self.assertEqual(self.counted(lambda t: motion(t) if t > 0.5 else {}, fps), [], (what, fps))
+
+
 # Pixels of the right and left eye, nose, mouth, right and left ear of the person in `scene`
 FACE = np.float32([(600, 270), (680, 270), (640, 315), (640, 350), (545, 285), (735, 285)])
 
@@ -626,12 +671,12 @@ class Distances(unittest.TestCase):
         def update(old):
             return lambda self, t, hands, *face: old(self, t, {name: moved(hand) for name, hand in hands.items()}, *(
                 None if part is None else np.float32((part - middle) * nearer + middle) for part in face))
-        for detector in (HeldHand, PullDetector, PunchDetector, PalmsDetector, TempleDetector):
+        for detector in (HeldHand, PullDetector, PunchDetector, PalmsDetector, TempleDetector, SignDetector):
             patch = mock.patch.object(detector, "update", update(detector.update))
             patch.start()
             self.addCleanup(patch.stop)
         result = unittest.TestResult()
-        for case in (Flips, Catches, Bursts, Pinches, Pulls, Punches, Palms, Temples):
+        for case in (Flips, Catches, Bursts, Pinches, Pulls, Punches, Palms, Temples, Signs):
             unittest.defaultTestLoader.loadTestsFromTestCase(case).run(result)
         self.assertGreater(result.testsRun, 25)
         self.assertEqual([(str(test), why.splitlines()[-1]) for test, why in result.failures + result.errors], [])
@@ -1194,6 +1239,46 @@ class Crumbles(unittest.TestCase):
             self.assertEqual(any((eye[..., 0] - eye[..., 2]).max() > 25 for eye in eyes), seeing)
 
 
+class Suits(unittest.TestCase):
+    def test_the_suit_covers_you_and_then_the_web_covers_the_picture(self):
+        room, frame, mask = scene()
+        effect, times, seen = WovenSuit(room, mask, 1, 0.1, 1.6, seed=2, rest=0.2, face=FACE), [], {}
+        flat = signing()["Right"][3]
+        effect.fingers = [flat + np.float32([420, 640]) - flat[0]]
+        effect.hands = [effect.fingers[0].mean(axis=0)]
+        self.assertIs(effect.step(frame, mask, 1 / FPS), frame)
+        while not effect.finished:
+            self.assertLess(effect.clock, 4)
+            start = time.perf_counter()
+            picture = effect.step(frame, mask.copy() if effect.needs_person else None, 1 / FPS)
+            times.append(1000 * (time.perf_counter() - start))
+            self.assertEqual((picture.shape, picture.dtype), (room.shape, np.uint8))
+            if effect.clock >= effect.seconds:
+                np.testing.assert_array_equal(picture, room)
+            seen[round(effect.clock, 1)] = picture
+        print(f"\n  suit: {np.median(times):.1f} ms typical, {max(times):.1f} ms worst")
+
+        def petrol(now, x, y, size=10):  # much more blue than red, which you and the room never are
+            part = seen[now][y - size:y + size, x - size:x + size].reshape(-1, 3).mean(axis=0)
+            return part[0] > 1.5 * part[2]
+        self.assertTrue(petrol(0.7, 640, 470))  # first on your chest...
+        np.testing.assert_array_equal(seen[0.7][240:340, 610:670], frame[240:340, 610:670])  # ...not yet on your face
+        for x, y in ((590, 190), (690, 190), (640, 470)):
+            self.assertTrue(petrol(1.4, x, y), (x, y))  # then on all of you
+        web = seen[1.8].min(axis=2)
+        self.assertGreater(np.median(web[mask > 0.9]), 120)  # nothing of you can be seen behind the web
+        self.assertFalse(petrol(1.8, 590, 190) or petrol(1.8, 690, 190))
+
+    def test_it_also_works_without_a_face_or_hands_or_anybody(self):
+        room, frame, mask = scene()
+        nobody = np.zeros_like(mask)
+        for person, face in ((mask, None), (mask, FACE), (nobody, None), (nobody, FACE)):
+            effect = WovenSuit(room, person, -1, 0.05, 1.6, seed=1, face=face)
+            while not effect.finished:
+                picture = effect.step(frame, person.copy() if effect.needs_person else None, 0.1)
+            np.testing.assert_array_equal(picture, room)
+
+
 class Webcams(unittest.TestCase):
     def test_other_shapes_are_cut_and_not_stretched(self):
         from app import fill
@@ -1730,6 +1815,19 @@ class Leaving(unittest.TestCase):
         self.run_for(5)
         self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
 
+    def test_threadline_leaves_with_a_sign(self):
+        eyes, shown = self.app.eyes, [False]
+        eyes.hands.side_effect = lambda frame: signing() if shown[0] else {}
+        self.app.watcher.video_on = True
+        for name, state in (("thor", "live"), ("threadline", "leaving")):
+            self.app.pick(name)
+            for shown[0] in (False, True):
+                self.run_for(0.7)
+            self.assertEqual((self.app.state, self.presses), (state, []))
+        self.assertIsInstance(self.app.effect, WovenSuit)
+        self.run_for(6)
+        self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
+
     def test_the_torch_leaves_when_a_fist_bursts_open(self):
         eyes, closed = self.app.eyes, [None]
         eyes.hands.side_effect = lambda frame: {} if closed[0] is None else {
@@ -1837,6 +1935,21 @@ class Leaving(unittest.TestCase):
         thing = TheThing({})
         thing.sounds(Path("nowhere"))
         self.assertGreater(thing.breaks - thing.starts, Rocks.SPREAD + 0.2)  # long enough to see him
+
+    def test_the_web_is_shot_when_its_sound_is_loudest(self):
+        from characters import Threadline
+        part = lambda s, level: np.full((int(s * sound.RATE), 2), level, np.float32)
+        for parts, shoots in (((part(.3, .6), part(1.2, .1), part(.5, .6)), 1.5), ((part(.5, .6), part(1, .01)), 1.6),
+                              ((part(4, .5),), 1.2), ((part(4, .1), part(.5, .6)), 2.6), ((part(.2, .5),), 1.6)):
+            hero = Threadline({})
+            with mock.patch.object(sound, "yours", lambda *_: np.concatenate(parts)):
+                samples = hero.sounds(Path("nowhere"))[1]
+            self.assertAlmostEqual(hero.shoots, shoots, delta=0.06)
+            self.assertAlmostEqual(hero.seconds, hero.shoots + WovenSuit.ENDS)
+            self.assertLessEqual(len(samples) / sound.RATE, hero.seconds + 1.01)
+        hero = Threadline({})
+        hero.sounds(Path("nowhere"))
+        self.assertAlmostEqual(hero.shoots, 1.6, delta=0.06)  # its own sound leaves time for the suit
 
     def test_the_flames_follow_their_sound(self):
         from characters import HumanTorch

@@ -15,6 +15,8 @@ project had a repository.
 - New character: **Invisible Woman**. Hold both palms up to the camera, and you turn to glass.
 - New character: **The Thing**. Punch your fist into your open palm, and you turn to thick, solid rock, from
   your fist up to his heavy brow. Then you crumble.
+- New character: **Threadline**, MSeeYou's own hero. Hold up your index and little finger, and a suit builds
+  itself over you. Then a web shoots at the camera, and you're gone.
 - Gestures are measured by the size of your hand. So they work the same when you sit far from the camera or
   close to it, and with any webcam.
 - You keep your fingers while you disappear, also when you sit far from the camera.
