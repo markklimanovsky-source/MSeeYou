@@ -57,8 +57,8 @@ def make_snap(seed=3):
     return (mix / np.abs(mix).max() * np.clip((t[-1] - t) / 0.4, 0, 1)).astype(np.float32)
 
 
-def load(path, longest=6.0):
-    """Stereo samples from an MP3, WAV or M4A, read by Windows. Starts right on the sound."""
+def load(path, longest=6.0, trim=True):
+    """Stereo samples from an MP3, WAV or M4A, read by Windows. Starts right on the sound, if you `trim` it."""
     import cv2
     reader = cv2.VideoCapture(str(path), cv2.CAP_MSMF, [
         cv2.CAP_PROP_AUDIO_STREAM, 0, cv2.CAP_PROP_VIDEO_STREAM, -1,
@@ -81,7 +81,7 @@ def load(path, longest=6.0):
     peak = np.abs(samples).max()
     if peak < 1:
         raise ValueError("it's silent")
-    samples = samples[np.argmax(np.abs(samples).max(axis=1) > 0.05 * peak):] / peak
+    samples = samples[np.argmax(np.abs(samples).max(axis=1) > 0.05 * peak) if trim else 0:] / peak
     at = np.arange(int(min(len(samples) / rate, longest) * RATE)) * rate / RATE
     samples = np.stack([np.interp(at, np.arange(len(samples)), side) for side in samples.T], 1)
     fade = min(len(samples), RATE // 2)

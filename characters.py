@@ -13,8 +13,8 @@ import cv2
 import numpy as np
 
 import sound
-from effect import (Bifrost, Dust, Flames, Glass, Glyph, Illusion, OpticBlast, Phasing, Portal, Rewind, Ricochet,
-                    Rocks, Shockwave, Shrink, Smash, Stretch, Web, smoothstep)
+from effect import (Bifrost, Dust, Flames, Glass, Glyph, Illusion, OpticBlast, Phasing, Portal, Rewind,
+                    Rocks, Shockwave, Shrink, Smash, Stretch, Throw, Web, smoothstep)
 from hands import (BurstDetector, CatchDetector, CrossDetector, FlipDetector, ForeheadDetector, PalmsDetector,
                    PinchDetector, PullDetector, PunchDetector, RingDetector, SaluteDetector, SignDetector,
                    SlamDetector, TempleDetector, TwistDetector, palm_length, sling_ring, web_sign)
@@ -484,7 +484,7 @@ class CaptainAmerica:
 
     def __init__(self, config):
         self.pause, self.hits, self.rest = 0.0, 1.5, 0.0
-        self.seconds = self.hits + Ricochet.ENDS
+        self.seconds = self.hits + Throw.ENDS
         self.detector = SaluteDetector()
 
     def reset(self):
@@ -496,16 +496,16 @@ class CaptainAmerica:
     def sounds(self, yours):
         """The shield hits the camera when it's loudest. It can be heard from where it is."""
         clang = sound.yours(yours, "captain")
-        clang = sound.load(SOUNDS / "captain.wav") if clang is None else clang
+        clang = sound.load(SOUNDS / "captain.wav", trim=False) if clang is None else clang  # quiet until it's near
         self.hits = loudest(clang, 0.8, 2.5, self.hits)
-        self.seconds = self.hits + Ricochet.ENDS
+        self.seconds = self.hits + Throw.ENDS
         over = min(len(clang) / sound.RATE, self.seconds + 1.0)
         self.rest = max(0.0, over - self.seconds)
         clang = sound.cut(clang, over, 0.6) * min(0.8 / np.abs(clang).max(), 0.25 / sound.levels(clang).max())
         return {1: clang, -1: clang[:, ::-1]}
 
     def effect(self, room, person, side, face):
-        return Ricochet(room, person, side, self.hits, rest=self.rest)
+        return Throw(room, person, side, self.hits, rest=self.rest)
 
 
 class DoctorStrange:
@@ -528,9 +528,10 @@ class DoctorStrange:
     # When the clock ticks if there's no sound: ten times a second at first, then slower and slower
     TICKS = np.append(0.02, 0.02 + np.cumsum(0.1 * 1.241 ** np.maximum(0, np.arange(12) - 2)))
     SHOWS = 20, 45  # degrees that your hand has to turn until the glyph can be seen, and until it's bright
+    SHUTS = 4.2  # seconds until the ring has closed, if there's no sound that tells
 
     def __init__(self, config):
-        self.pause, self.shuts, self.ticks = 0.0, 2.2, self.TICKS
+        self.pause, self.shuts, self.ticks = 0.0, self.SHUTS, self.TICKS
         self.rests = {"portal": 0.0, "time": 0.0}
         self.spell, self.no_film = "portal", False  # the last one, and whether it couldn't be
         self.ring, self.twist = RingDetector(), TwistDetector()
@@ -602,7 +603,7 @@ class DoctorStrange:
         each tick of the other one, time goes back a bit, and your chair is empty at the last."""
         portal = sound.yours(yours, "strange")
         portal = sound.load(SOUNDS / "strange.wav") if portal is None else portal
-        self.shuts = loudest(portal, 1.8, 3.0, self.shuts)
+        self.shuts = loudest(portal, 1.8, 5.0, float(np.clip(len(portal) / sound.RATE, 1.8, self.SHUTS)))
         over = self._over("portal", portal)
         portal = sound.cut(portal, over, 0.4) * min(0.8 / np.abs(portal).max(), 0.25 / sound.levels(portal).max())
         clock = sound.yours(yours, "rewind")

@@ -19,8 +19,9 @@ import numpy as np
 import sound
 import voice
 import winbits
-from effect import (Bifrost, Dust, Flames, Glass, Glyph, Illusion, OpticBlast, Phasing, Portal, Rewind, Ricochet,
-                    Rocks, Room, Shield, Shockwave, Shrink, Skin, Smash, Stretch, Vanishing, Web)
+from effect import (Bifrost, Dust, Flames, Glass, Glyph, Illusion, OpticBlast, Phasing, Portal, Rewind,
+                    Rocks, Room, Shield, Shockwave, Shrink, Skin, Smash, Stretch, Throw, Vanishing,
+                    Web)
 from entrance import Entrance, Film
 from hands import (FINGERS, BurstDetector, CatchDetector, CrossDetector, FlipDetector, ForeheadDetector, HeldHand,
                    PalmsDetector, PinchDetector, PullDetector, PunchDetector, RingDetector, SaluteDetector,
@@ -2380,7 +2381,7 @@ class Sinking(unittest.TestCase):
                                  None if i == 1 else face)
 
 
-class Bounces(unittest.TestCase):
+class Throws(unittest.TestCase):
     def run_through(self, effect, frame, mask, dt=1 / FPS):
         """Every picture by when it's shown, and how long each took."""
         shown, times = {}, []
@@ -2392,7 +2393,7 @@ class Bounces(unittest.TestCase):
                 times.append(1000 * (time.perf_counter() - start))
                 self.assertEqual((picture.shape, picture.dtype), (effect.room.shape, np.uint8))
                 if effect.clock < effect.seconds:
-                    self.assertEqual(effect.needs_person, effect.clock < effect.bounces[0])
+                    self.assertEqual(effect.needs_person, effect.clock < effect.TURNS * effect.hits)
                 shown[effect.clock] = picture
         np.testing.assert_array_equal(picture, effect.room)
         return (lambda when: shown[min(shown, key=lambda clock: abs(clock - when))].astype(int)), times
@@ -2401,7 +2402,7 @@ class Bounces(unittest.TestCase):
         room, frame, mask = scene()
         before = frame.copy()
         for side in (1, -1):
-            effect = Ricochet(room, mask, side, seed=1, rest=0.3)
+            effect = Throw(room, mask, side, seed=1, rest=0.3)
             at, times = self.run_through(effect, frame, mask)
             if side == 1:
                 print(f"\n  shield: {np.median(times):.1f} ms typical, {max(times):.1f} ms worst")
@@ -2410,32 +2411,67 @@ class Bounces(unittest.TestCase):
             def new(when):  # what isn't as it was, with the side that it comes from on the left
                 return (np.abs(at(when) - frame).max(axis=2) > 12)[:, ::side]
             self.assertFalse(new(0.02).any())
-            self.assertLess(np.nonzero(new(0.12))[1].max(), 0.3 * 1280)  # it comes in on that side...
-            for when in (0.2, 0.25, 0.3, 0.35, 0.4):
-                self.assertTrue(new(when).any(), when)
-                self.assertFalse(new(when)[mask[:, ::side] > 0.95].any(), when)  # ...and flies past behind you
-            larger, touched = [], []
-            for bounce in effect.bounces:
-                rows, columns = np.nonzero(new(bounce - 0.02))
-                larger.append(len(rows))
-                touched.append([bool(columns.max() > 1160), bool(rows.min() < 60), bool(columns.min() < 60)])
-            self.assertEqual(touched, np.eye(3, dtype=bool).tolist())  # the far side, the top, and this side
-            self.assertGreater(larger[1], 1.3 * larger[0])
-            self.assertGreater(larger[2], 1.3 * larger[1])
-            self.assertTrue(new(1.35)[mask[:, ::side] > 0.95].any())  # now it's in front of you
+            middles = []
+            for when in (0.17, 0.27, 0.37, 0.67, 0.77, 0.87):  # it comes in on that side and passes behind you...
+                rows, columns = np.nonzero(new(when))
+                middles.append(columns.mean())
+                self.assertFalse(new(when)[mask[:, ::side] > 0.95].any(), when)
+            self.assertLess(middles[0], 0.15 * 1280)
+            self.assertGreater(middles[-1], 0.85 * 1280)
+            self.assertGreater(np.diff(middles).min(), 80)
+            self.assertLess(np.count_nonzero(new(0.5)), 0.5 * np.count_nonzero(new(0.37)))  # (your head is there)
+            self.assertFalse(new(1.0).any())  # ...leaves on the other side...
+            larger = [np.count_nonzero(new(when)) for when in (1.1, 1.2, 1.3, 1.4)]
+            self.assertGreater(np.nonzero(new(1.1))[1].min(), 0.7 * 1280)  # ...and comes back from there
+            self.assertGreater(np.divide(larger[1:], larger[:-1]).min(), 1.3)
+            self.assertTrue(new(1.4)[mask[:, ::side] > 0.95].any())  # now it's in front of you
+
+    def test_it_passes_behind_your_head(self):
+        room, _, mask = scene()
+        for lower in (-120, 0, 90, 200, 330):
+            who = cv2.warpAffine(mask, np.float32([[1, 0, 0], [0, 1, lower]]), (1280, 720))
+            effect = Throw(room, who, 1)
+            x, y, *_ = effect._where(0.34 * effect.hits)
+            self.assertAlmostEqual(x, 640, delta=1)
+            self.assertAlmostEqual(y, min(0.6 * 720, 150 + lower + 0.15 * 720), delta=25)
+        self.assertAlmostEqual(Throw(room, 0 * mask, 1)._where(0.51)[1], 0.36 * 720, delta=1)  # there's nobody
+
+    def test_it_never_bounces(self):
+        room, _, mask = scene()
+        for hits in (0.8, 1.5, 2.5):
+            effect = Throw(room, mask, 1, hits)
+            path = np.array([effect._where(t)[:3] for t in np.linspace(0.03, 0.999, 300) * hits])
+            x, y, size = path.T
+            steps = np.diff(np.stack([x / size, y / size, 700 / size], axis=1), axis=0)  # as it flies through the room
+            turns = np.linalg.norm(np.diff(steps, axis=0), axis=1)
+            self.assertLess(turns.max(), 0.2 * np.linalg.norm(steps, axis=1).max())  # no sudden change anywhere
+
+    def test_it_spins_while_it_covers_the_camera(self):
+        room, frame, mask = scene()
+        for side in (1, -1):
+            at, _ = self.run_through(Throw(room, mask, side, seed=1), frame, mask)
+
+            def star(when):  # how bright it is around the middle, where the star has its points
+                around = cv2.warpPolar(at(when).astype(np.float32).mean(axis=2), (200, 720), (640, 360), 200, 0)
+                around = around[:, 130:175].mean(axis=1)
+                return around - around.mean()
+            for when in np.arange(1.75, 2.35, 0.1):
+                a, b = np.fft.rfft(star(when)), np.fft.rfft(star(when + 1 / FPS))
+                turned = np.degrees(np.angle((b * a.conj())[5])) / 5  # it looks the same five times a turn
+                self.assertAlmostEqual(turned, -side * np.degrees(Throw.SPIN / FPS), delta=3)
 
     def test_it_covers_everything_when_you_go(self):
         room, frame, mask = scene()
         seen = []
         for here, webcam in ((room, frame), (255 - room, 255 - frame), (room, room)):
-            effect = Ricochet(here, mask, 1, seed=1)
+            effect = Throw(here, mask, 1, seed=1)
             effect.lit = 1.0
             seen.append(self.run_through(effect, webcam, mask)[0])
-        for late in (0.01, 0.05, 0.09):
+        for late in np.arange(0.01, Throw.COVERS, 0.06):
             np.testing.assert_array_equal(seen[0](1.5 + late), seen[1](1.5 + late))  # nothing else is left to see
-        for late in (0.2, 0.3, 0.45, 0.6):
+        for late in Throw.COVERS + np.float64([0.1, 0.2, 0.35, 0.5]):
             np.testing.assert_array_equal(seen[0](1.5 + late), seen[2](1.5 + late))  # and you're not behind it
-        self.assertGreater(np.abs(seen[0](1.4) - seen[2](1.4)).mean(), 1)
+        self.assertGreater(np.abs(seen[0](1.2) - seen[2](1.2)).mean(), 1)
 
     def test_the_shield(self):
         shield = Shield(np.random.default_rng(3), 1400, 0.2)
@@ -2459,7 +2495,7 @@ class Bounces(unittest.TestCase):
         self.assertLess(np.ptp(colour(0.25, np.pi / 2)[:3]), 25)
         self.assertEqual(whole[0, 0, 3], 0)
         self.assertEqual(len(shield.blurred), len(shield.sharp))
-        for level in shield.sharp + shield.blurred[1:]:
+        for level in shield.sharp + shield.blurred:
             self.assertEqual(level[level[..., 3] == 0].max(), 0)  # or there'd be stray dots around it
 
     def test_slow_steps_and_anyone_anywhere(self):
@@ -2469,7 +2505,7 @@ class Bounces(unittest.TestCase):
         tiny[300:312, 700:709] = 1
         for i, who in enumerate((0 * mask, np.ones_like(mask), corner, corner[:, ::-1].copy(), tiny, mask)):
             for j, hits in enumerate((0.8, 1.5, 2.5)):
-                effect = Ricochet(room, who, (-1) ** j, hits, seed=i + 7 * j)
+                effect = Throw(room, who, (-1) ** j, hits, seed=i + 7 * j)
                 self.run_through(effect, frame, who, (0.1, 1 / 12, 0.4, 1 / FPS)[(i + j) % 4])
 
 
@@ -2547,6 +2583,18 @@ class Portals(unittest.TestCase):
             self.assertLess(self.green(at(when)).mean(), 0.001)
             self.assertTrue((np.abs(at(when) - room).max(axis=2) > 100).any(), when)
 
+    def test_it_stays_open_as_long_as_its_sound_needs(self):
+        room, frame, mask = scene()
+        at, _ = self.run_through(effect := Portal(room, mask, -1, self.PLACE, shuts=4.2, seed=1), frame, mask)
+        x, y, radius = effect._ring(effect.BEHIND)
+        for when in (1.2, 2.0, 2.8, 3.38):
+            np.testing.assert_allclose(effect._ring(when), (x, y, radius), rtol=0.01)
+            self.assertGreater(self.green(at(when)).mean(), 0.15, when)
+        sizes = [effect._size(when) for when in np.linspace(1.1, 4.2, 20)]
+        self.assertEqual(sizes, sorted(sizes, reverse=True))  # you walk all the time
+        self.assertGreater(sizes[6], 0.75)
+        self.assertLess(self.green(at(4.23)).mean(), 0.001)
+
     def test_it_fits_everyone(self):
         room, frame, mask = scene()
         small = cv2.warpAffine(mask, np.float32([[0.4, 0, 700], [0, 0.4, 432]]), (1280, 720))
@@ -2576,7 +2624,7 @@ class Portals(unittest.TestCase):
         tiny[300:312, 700:709] = 1
         circles = None, (0, 0, 5, 1, 0), (1279, 719, 900, -1, 3), (640, 360, 100, 1, -2)
         for i, who in enumerate((0 * mask, np.ones_like(mask), corner, corner[:, ::-1].copy(), tiny, mask)):
-            for j, shuts in enumerate((1.8, 2.2, 3.0)):
+            for j, shuts in enumerate((1.8, 4.2, 5.0)):
                 effect = Portal(room, who, (-1) ** j, self.PLACE, (0.3 + 0.2 * j, 0.3 + 0.1 * i), shuts=shuts,
                                 seed=i + 7 * j, circle=circles[(i + j) % 4])
                 self.run_through(effect, frame, who, (0.1, 1 / 12, 0.4, 1 / FPS)[(i + j) % 4])
@@ -3067,8 +3115,30 @@ class Backgrounds(unittest.TestCase):
         now, truth = (np.clip(i * light, 0, 255).astype(np.uint8) for i in (frame, room))
         error = np.abs(saved.render(now, mask).astype(int) - truth)
         self.assertLess(error[mask > 0.9].mean(), 6)
-        self.assertLess(saved.mismatch(now, mask), 6)
-        self.assertGreater(saved.mismatch(np.roll(now, 90, axis=1), np.roll(mask, 90, axis=1)), 6)
+
+    def test_it_notices_when_the_camera_has_been_moved(self):
+        room, _, mask = scene()
+        rng = np.random.default_rng(5)
+        for x, y, wide, high in rng.integers((0, 0, 20, 20), (1200, 680, 170, 130), (90, 4)):
+            colour = [int(n) for n in rng.integers(20, 240, 3)]
+            cv2.rectangle(room, (x, y), (x + wide, y + high), colour, -1)  # a room with many things in it
+        you = np.dstack([200 * mask, 90 * mask, 40 * mask])
+
+        def camera(picture, turn=0.0, larger=1.0, across=0, down=0, light=1.0, noise=2.0):
+            move = cv2.getRotationMatrix2D((640, 360), turn, larger) + np.float32([[0, 0, across], [0, 0, down]])
+            now = cv2.warpAffine(picture, move, (1280, 720), borderMode=cv2.BORDER_REPLICATE)
+            now = now * (1 - mask[..., None]) + you
+            return np.clip(light * now + rng.normal(0, noise, now.shape), 0, 255).astype(np.uint8)
+        saved, chair = Room(1280, 720), room.copy()
+        saved.set([room])
+        cv2.rectangle(chair, (900, 300), (1200, 720), (30, 30, 34), -1)
+        for now in (camera(room), camera(room, light=0.5, noise=4), camera(room, light=1.6), camera(chair)):
+            self.assertFalse(saved.moved(now, mask))
+        for how in (dict(across=20), dict(down=-20, light=0.6), dict(turn=3), dict(larger=1.06), dict(across=300)):
+            self.assertTrue(saved.moved(camera(room, **how), mask), how)
+        self.assertFalse(saved.moved(camera(room, across=20), np.ones_like(mask)))  # you're all that's in the picture
+        saved.set([np.full_like(room, 200)])
+        self.assertFalse(saved.moved(camera(saved.picture, across=20), mask))  # a white wall doesn't tell
 
     def test_moved_chair_leaves_no_patch(self):
         room, frame, mask = scene()
@@ -3621,7 +3691,7 @@ class Leaving(unittest.TestCase):
             self.assertEqual((self.app.state, self.presses), ("live", []))
             self.run_for(0.3)
             self.assertEqual((self.app.state, self.presses), (state, []))
-        self.assertIsInstance(self.app.effect, Ricochet)
+        self.assertIsInstance(self.app.effect, Throw)
         self.run_for(6)
         self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
 
@@ -3659,6 +3729,11 @@ class Leaving(unittest.TestCase):
         self.film_yourself()
         self.assertEqual(self.beeps.MessageBeep.call_count, 2)  # when you can come in, and when it's done
         self.assertIn("Got it", app.status(self.now))
+        self.frame = np.roll(self.frame, 40, axis=1)  # somewhere else? The film is only a moment old
+        self.run_for(1)
+        self.assertIn("Got it", app.status(self.now))
+        self.assertTrue(app.character.film.checked)
+        self.move_to(1)
         self.assertTrue(app.film_file.exists() and app.room.saved and app.room_file.exists())
         film = app.character.film
         self.assertTrue(2 < film.long < 3.5)
@@ -3778,11 +3853,39 @@ class Leaving(unittest.TestCase):
                 self.run_for(app.effect.seconds + app.effect.rest + 1.5)
                 self.assertEqual((app.state, self.presses), ("live", []))
 
+    def test_a_new_film_replaces_a_background_that_no_longer_fits(self):
+        app = self.app
+        app.choose("strange")
+        room = scene()[0]
+        for before, renewed in ((room, False), (np.roll(room, 40, axis=1), True)):
+            app.room.set([before])
+            self.film_yourself()
+            self.assertIn("Got it", app.status(self.now))
+            np.testing.assert_allclose(app.room.picture, room if renewed else before, atol=1)
+            app.message_until = 0
+            self.run_for(12)
+
+    def test_it_says_so_when_the_camera_has_been_moved(self):
+        app = self.app
+        app.choose("thanos")
+        rng = np.random.default_rng(4)
+        for moved, light, words in ((0, 1, "Practice"), (0, 0.4, "Practice"), (40, 1, "Save the background again")):
+            app.room.set([scene()[0]])
+            app.room_checked = False
+            still = np.roll(scene()[1], moved, axis=1) * light
+            app.message_until, app.practice_until = 0, float("inf")
+            for _ in range(35):  # it's noisy, above all in the dark
+                self.frame = np.clip(still + rng.normal(0, 3 / light, still.shape), 0, 255).astype(np.uint8)
+                self.run_for(1 / FPS)
+            self.assertTrue(app.room_checked)
+            self.assertIn(words, app.status(self.now), (moved, light))
+
     def test_the_film_no_longer_fits_when_the_camera_has_moved(self):
         app = self.app
         app.choose("strange")
         self.film_yourself()
         app.load_film()  # as after a restart
+        self.assertFalse(app.character.film.checked)
         for moved, words in ((0, "Practice"), (40, "Record yourself coming in again")):
             app.character.film.checked = False
             self.frame = np.roll(scene()[1], moved, axis=1)
@@ -3841,9 +3944,11 @@ class Leaving(unittest.TestCase):
 
     def test_the_ring_closes_when_its_sound_is_loudest(self):
         from characters import DoctorStrange
-        part = lambda s, level: np.full((int(s * sound.RATE), 2), level, np.float32)
-        for parts, shuts in (((part(.3, .6), part(2, .1), part(.5, .6)), 2.3), ((part(.5, .6), part(2, .01)), 2.2),
-                             ((part(4, .5),), 1.8), ((part(4, .1), part(.5, .6)), 3.0), ((part(.2, .5),), 2.2)):
+        part, hero_shuts = lambda s, level: np.full((int(s * sound.RATE), 2), level, np.float32), DoctorStrange.SHUTS
+        for parts, shuts in (((part(.3, .6), part(2, .1), part(.5, .6)), 2.3), ((part(4, .1), part(.5, .6)), 4.0),
+                             ((part(4, .5),), 1.8), ((part(5.4, .1), part(.5, .6)), 5.0),  # and if it fades away:
+                             ((part(.5, .6), part(2, .01)), 2.5), ((part(1, .6), part(5, .01)), hero_shuts),
+                             ((part(.2, .5),), 1.8)):
             hero = DoctorStrange({})
             with mock.patch.object(sound, "yours", lambda *_: np.concatenate(parts)):
                 samples = hero.sounds(Path("nowhere"))[1]
@@ -3852,7 +3957,7 @@ class Leaving(unittest.TestCase):
             self.assertLessEqual(len(samples) / sound.RATE, hero.seconds + 1.01)
         hero = DoctorStrange({})
         both = hero.sounds(Path("nowhere"))
-        self.assertAlmostEqual(hero.shuts, 2.45, delta=0.06)
+        self.assertAlmostEqual(hero.shuts, hero.SHUTS, delta=0.06)
         np.testing.assert_array_equal(both[1], both[-1][:, ::-1])
         effect = hero.effect(np.zeros((720, 1280, 3), np.uint8), np.zeros((720, 1280), np.float32), 1, None)
         self.assertAlmostEqual(effect.seconds, hero.seconds)
@@ -3931,7 +4036,7 @@ class Leaving(unittest.TestCase):
         part = lambda s, level: np.full((int(s * sound.RATE), 2), level, np.float32)
         for kind, moment, ends, usual in ((Hulk, "breaks", Smash.FALL, 1.5),
                                           (BlackPanther, "bursts", Shockwave.ENDS, 1.4),
-                                          (CaptainAmerica, "hits", Ricochet.ENDS, 1.5)):
+                                          (CaptainAmerica, "hits", Throw.ENDS, 1.5)):
             for parts, when in (((part(.3, .6), part(1, .1), part(.5, .6)), 1.3),
                                 ((part(.5, .6), part(1, .01)), usual), ((part(4, .5),), 0.8),
                                 ((part(4, .1), part(.5, .6)), 2.5), ((part(.2, .5),), usual)):
@@ -3945,11 +4050,11 @@ class Leaving(unittest.TestCase):
             both = hero.sounds(Path("nowhere"))  # the built-in one: something happens for a while before that
             self.assertAlmostEqual(getattr(hero, moment), usual, delta=0.06)
         np.testing.assert_array_equal(both[1], both[-1][:, ::-1])  # the shield comes from the other side
-        level = sound.levels(both[1])
-        for bounce in hero.effect(np.zeros((720, 1280, 3), np.uint8), np.zeros((720, 1280), np.float32), 1,
-                                  None).bounces:  # and it clangs when it bounces
-            near = level[int((bounce - 0.1) / sound.STEP):int((bounce + 0.15) / sound.STEP)]
-            self.assertGreater(near.max(), 2 * near.min())
+        loud = sound.levels(both[1]) > 0.1 * sound.levels(both[1]).max()
+        starts = sound.STEP * (1 + np.nonzero(loud[1:] & ~loud[:-1])[0])
+        self.assertEqual(len(starts), 2)  # one swish behind you, and one at the camera that ends with the clang
+        self.assertAlmostEqual(starts[0], 0.34 * 1.5 - 0.05, delta=0.06)
+        self.assertAlmostEqual(starts[1], 1.3, delta=0.15)
 
     def test_vision_is_gone_when_his_sound_stops_being_loud(self):
         from characters import Vision

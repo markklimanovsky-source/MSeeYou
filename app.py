@@ -240,6 +240,7 @@ class MSeeYou:
         self.room_file = DATA / "background.png"
         # A saved background is checked first, in case the camera has moved since
         self.room_checked = not (self.room_file.exists() and self.room.load(self.room_file))
+        self.looks = []
         self.mic_record = DATA / "microphone-level.json"
         put_back(self.mic_record)
         self.voice = None
@@ -385,7 +386,7 @@ class MSeeYou:
         hands = self.eyes.hands(frame) if self.enabled else None
         if self.frame_number % 5 == 0:
             self.learn_room(frame, hands)
-            self.check_film(frame, hands)
+        self.check_camera(frame, hands)
         if not self.enabled:
             return
         heard = self.mic.heard
@@ -414,15 +415,31 @@ class MSeeYou:
                                  f"{heard[-1]:.3f}" if heard else "", self.choice, event])
 
     def learn_room(self, frame, hands):
-        if self.room.saved and self.room_checked:
+        if not self.room.saved and self.frame_number > 10:  # skip the first, badly lit frames
+            self.room.learn(frame, self.eyes.you(frame, hands))
+
+    def check_camera(self, frame, hands):
+        """Once each time that the app runs: is the camera still where it was when you saved the background, and when
+        you filmed yourself? It takes the mean of ten pictures, because they're full of noise in the dark."""
+        film = getattr(self.character, "film", None)
+        if self.frame_number <= 20 or self.room_checked and (not film or film.checked):
             return
-        person = self.eyes.you(frame, hands)
-        if not self.room_checked and self.frame_number > 20:
-            if self.room.mismatch(frame, person) > 5:  # measured: 1.5 unmoved, 7 when 20 px off
-                self.say("The camera or the room has changed. Save the background again in Settings", 15)
+        self.looks.append(frame)
+        if len(self.looks) < 10:
+            return
+        total = np.zeros(frame.shape, np.float32)
+        for look in self.looks:
+            cv2.accumulate(look, total)
+        now, person, self.looks = (total / 10).astype(np.uint8), self.eyes.you(frame, hands), []
+        if not self.room_checked:
             self.room_checked = True
-        if self.room_checked and self.frame_number > 10:  # skip the first, badly lit frames
-            self.room.learn(frame, person)
+            if self.room.moved(now, person):
+                self.say("The camera has been moved. Save the background again in Settings", 15)
+        if film and not film.checked:
+            film.checked, before = True, Room(WIDTH, HEIGHT)
+            before.set([film.picture(0)])
+            if before.moved(now, person):
+                self.say("The camera has been moved. Record yourself coming in again", 15)
 
     def capture_room(self, now, frame):
         left = self.capture_at - now
@@ -442,20 +459,14 @@ class MSeeYou:
             self.say("Background saved. You can come back")
         self.capture_at, self.captured = None, []
 
-    def load_film(self):
-        """How you came in, for the characters that use it."""
+    def load_film(self, checked=False):
+        """How you came in, for the characters that use it. A new film doesn't have to be `checked` any more."""
         for character in self.characters.values():
             if hasattr(character, "film"):
-                character.filmed(entrance.load(self.film_file, WIDTH, HEIGHT))
-
-    def check_film(self, frame, hands):
-        """Once each time that the app runs: is the camera still where it was when you filmed yourself?"""
-        film = getattr(self.character, "film", None)
-        if film and not film.checked and self.frame_number > 20:
-            film.checked, before = True, Room(WIDTH, HEIGHT)
-            before.set([film.picture(0)])
-            if before.mismatch(frame, self.eyes.you(frame, hands)) > 5:
-                self.say("The camera or the room has changed. Record yourself coming in again", 15)
+                film = entrance.load(self.film_file, WIDTH, HEIGHT)
+                if film:
+                    film.checked = checked
+                character.filmed(film)
 
     def film_you(self, now, frame):
         """Film how you come in, until you sit still."""
@@ -480,13 +491,15 @@ class MSeeYou:
                 if getattr(character, "film", None):
                     character.film.close()  # or its file couldn't be replaced
             entrance.save(self.film_file, filming.pictures)
+            self.load_film(checked=True)
             winsound.MessageBeep(winsound.MB_OK)
             self.say("Got it. Now twist your hand like a doorknob, and time turns back to before you came in", 12)
         except OSError as problem:
             log.warning("The film: %s", problem)
             self.say("Couldn't save the film. Try it again")
-        self.load_film()
-        if not self.room.saved:  # nobody was there at the beginning
+            self.load_film()
+        nobody = np.zeros((HEIGHT, WIDTH), np.float32)  # there wasn't at the beginning
+        if not self.room.saved or self.room.moved(filming.first, nobody):
             self.room.set([filming.first])
             self.room_checked = True
             self.room.save(self.room_file)

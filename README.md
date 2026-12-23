@@ -19,7 +19,7 @@ Make a character's gesture, disappear the way they would, and leave the call:
 | **Hulk** | Raise both fists, then slam them down | Your skin turns green while the camera shakes and cracks. Then you smash it, the picture falls down in pieces, and nobody's behind them |
 | **Black Panther** | Cross your arms on your chest, with both fists up | Purple light rushes into your arms, faster and faster. Then a shock wave bursts out, carries you off, and leaves an empty room |
 | **Vision** | Hold a fingertip to the middle of your forehead | An Infinity Stone lights up there and shines from behind your finger. From it you turn see-through, and then you sink through the floor |
-| **Captain America** | Salute, with a flat hand at your eyebrow | A shield flies past behind you and bounces off the edges of the picture. Then it hits the camera, and when it flies off, nobody's there |
+| **Captain America** | Salute, with a flat hand at your eyebrow | A shield flies in from the side and past behind you. Then it comes back, covers the camera and spins there. When it flies off, nobody's there |
 | **Doctor Strange** | Hold up two fingers, as if you wear his sling ring, and draw a circle with two fingers of your other hand | A ring of orange sparks opens where you drew it and grows until it's behind you. You leave through it, to one of ten real places, and it closes |
 | **Doctor Strange**, his other spell | Hold up an open hand, then twist it, as if you turn a doorknob | A green glyph spins with your hand and grows over the whole picture. The Time Stone turns back time to before you came in, while a clock ticks slower and slower. [You film that once](#turn-back-time) |
 
@@ -308,8 +308,8 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
 - Vision is gone when his sound stops being loud, between 2.4 and 4 seconds after the touch. The stone shines
   during the first 0.6 seconds.
 - Captain America's shield hits the camera when his sound is loudest, between 0.8 and 2.5 seconds after the salute. It
-  bounces off an edge after a third, a bit more than half, and almost three quarters of that time.
-- Doctor Strange's ring has closed when his sound is loudest, between 1.8 and 3 seconds after you've drawn it.
+  passes behind you after a third of that time, and spins in front of the camera for one second.
+- Doctor Strange's ring has closed when his sound is loudest, between 1.8 and 5 seconds after you've drawn it.
 - When he turns back time, the picture jumps back a bit further with every tick of the clock, and your chair is empty
   at the last one. In your own sound, MSeeYou looks for short noises like that. If there are too few, the picture keeps
   its own time.

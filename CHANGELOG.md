@@ -10,7 +10,7 @@ project had a repository.
   back until your chair is empty. He still has his portal too. Just make the gesture you want.
 - **Doctor Strange** opens his portal with both hands now, like in the films. Hold up two fingers with one hand, as if
   you wear a sling ring, and draw a circle with two fingers of the other one. Circles with only one hand don't count
-  any more.
+  any more. The portal also stays open for almost twice as long, so its sound isn't cut short.
 - **Vision** doesn't react any more when you wipe your forehead, and he works with slow webcams.
 - **The Thing** recognises more punches, also when your fist is only a blur or covers your open hand. He doesn't react
   to clapping any more.
@@ -18,9 +18,13 @@ project had a repository.
 - **Thanos** makes fewer mistakes. Something clicked while you talk with your hands? He stays calm now.
 - **Captain America** recognises far more salutes. Until now your hand had to be in one line with your forearm, but
   most people bend it at the knuckles. Holding your head or putting on headphones doesn't count any more.
+- **Captain America**'s shield doesn't bounce around any more. It flies in from the side and past behind you, comes back
+  to the camera, and spins there for a second while it covers everything. It also makes fewer sounds.
 - **Black Panther** makes fewer mistakes. It no longer reacts when you hug yourself or put on headphones.
 - Gestures work in dark rooms. MSeeYou brightens the picture before it looks for your hands and your face. Discord
   still gets it as it is.
+- MSeeYou only says that the camera has been moved when that's true. Until now, other light or a chair that stood
+  somewhere else was often enough for it.
 
 ## 0.6.1
 
