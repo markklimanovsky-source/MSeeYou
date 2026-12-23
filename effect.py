@@ -2,6 +2,8 @@
 import cv2
 import numpy as np
 
+from hands import palm_length
+
 CELL = 3  # each 3x3 patch of you becomes one speck
 
 
@@ -124,6 +126,7 @@ class Vanishing:
     needs_face = False  # ...and where your face is, with `aim`
     behind = still = None  # the picture without you, and you, once you're cut out
     hands = ()  # the pixels where your hands were, first the one that made the gesture
+    fingers = ()  # the 21 points of each of them, where they're known
 
     def __init__(self, room, person, side, seconds, seed=None):
         """`room` is the empty background. `side` is -1 or +1: which way things move."""
@@ -1313,8 +1316,18 @@ class Rocks(Vanishing):
     WEIGHT = 2600.0  # pixels a second that a falling piece gets faster, each second
     PIECES = 64
     MARGIN = 10  # pixels that the rock can be larger than you
-    DARK, BRIGHT = np.float32([30, 74, 160]), np.float32([84, 158, 240])
+    STONE = np.float32([(44, 88, 156), (74, 126, 190)])  # each plate has a colour between these
+    WORN, CRACK = (120, 170, 215), (0.26, 0.30, 0.36)  # the colour of worn edges, and how dark the cracks are
+    LIGHT = 0.46, 0.62, 0.63  # it comes from the left, from above and from the front
+    SUN, SHADE = (1.01, 1.12, 1.18), (0.34, 0.30, 0.28)  # how bright it is in the light and out of it
     DUST = 150, 178, 204
+    # Where the plates of the face are: to the side and down, in times the distance between the eyes. They start
+    # from the middle of the eyes, from the nose and from the mouth. What isn't in the middle is on both sides.
+    FACE = (((0.5, 0.02), (0, -0.44), (0.37, -0.54), (0.74, -0.50), (1.06, -0.26), (0, 0.04), (1.00, 0.22),
+             (0.62, 0.48), (1.02, 0.66)),
+            ((0, 0), (0.30, 0.02)),
+            ((0, 0), (0.94, 0), (0, 0.50), (0.46, 0.44), (0.92, 0.44)))
+    FINGERS = (1, 2, 3, 4), (5, 6, 7, 8), (9, 10, 11, 12), (13, 14, 15, 16), (17, 18, 19, 20)
 
     def __init__(self, room, person, side, starts=0.05, breaks=0.9, seed=None, rest=0.0, face=None):
         """The rock starts to spread at `starts` seconds and breaks at `breaks`. `face` has the pixels of the
@@ -1339,7 +1352,7 @@ class Rocks(Vanishing):
             self.needs_person, self.frozen = False, frame
             self.lit = float(np.clip(0.5 + frame[::8, ::8].mean() / 220, 0.6, 1.0))  # darker in a dark room
             if self.still is not None:
-                self.work = [self._carve, self._break_up, self._stir]
+                self.work = [self._carve, self._light, self._break_up, self._stir]
         elif self.work:  # one after the other, so the picture doesn't stop for long
             self.work.pop(0)()
         if self.clock >= self.seconds:
@@ -1348,7 +1361,7 @@ class Rocks(Vanishing):
             self.work.pop(0)()
         spread = (self.clock - self.starts) / self.SPREAD
         settle = float(smoothstep(1.2 * (self.clock - self.breaks) / self.FALL))
-        around = float(smoothstep((spread - 0.3) / 0.7))  # where your edges stick out of the rock
+        around = float(smoothstep((spread - 0.9) / 0.25))  # by then all of you is rock
         picture = cv2.addWeighted(self.frozen, 1 - around, self.behind, around, 0) if around < 1 \
             else cv2.addWeighted(self.behind, 1 - settle, self.room, settle, 0)
         if self.rock is not None:
@@ -1360,138 +1373,318 @@ class Rocks(Vanishing):
         return picture
 
     def _carve(self):
-        """Divide you into plates, and work out how they look."""
+        """Divide you into plates, and work out how far every spot of them sticks out."""
         x, y, w, h = self.box
-        left, top = max(0, x - self.MARGIN), max(0, y - self.MARGIN)
-        w, h = min(self.width, x + w + self.MARGIN) - left, min(self.height, y + h + self.MARGIN) - top
-        solid = np.zeros((h, w), np.float32)
-        solid[y - top:y - top + self.box[3], x - left:x - left + self.box[2]] = self.still[1]
-        w, h = w // 2 * 2, h // 2 * 2
+        ends = [np.float32([(x, y), (x + w, y + h)]), *(np.float32(flat) for flat in self.fingers[:2])]
+        left, top = np.clip(np.min([end.min(axis=0) for end in ends], axis=0) - self.MARGIN, 0, (x, y)).astype(int)
+        right, bottom = np.clip(np.max([end.max(axis=0) for end in ends], axis=0) + self.MARGIN, (x + w, y + h),
+                                (self.width, self.height)).astype(int)
+        solid = np.zeros((bottom - top, right - left), np.float32)
+        solid[y - top:y - top + h, x - left:x - left + w] = self.still[1]
+        w, h = (right - left) // 2 * 2, (bottom - top) // 2 * 2
         self.place = left, top, w, h
         size = w // 2, h // 2  # it's worked out at half the size
         solid = cv2.resize(solid[:h, :w], size, interpolation=cv2.INTER_AREA)
-        body = cv2.dilate((solid > 0.5).astype(np.uint8), np.ones((5, 5), np.uint8))
+        body = cv2.dilate((solid > 0.5).astype(np.uint8), np.ones((9, 9), np.uint8))
         gap = float(np.clip(np.sqrt(np.count_nonzero(body)) / 13, 9, 30))  # from plate to plate
-        seeds = self._seeds(size, gap)
-        spots = np.ones(size[::-1], np.uint8)
-        spots[seeds[:, 1], seeds[:, 0]] = 0
-        plates = cv2.distanceTransformWithLabels(spots, cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)[1]
-        self.seeds = np.zeros((len(seeds) + 1, 2), np.float32)
-        self.seeds[plates[seeds[:, 1], seeds[:, 0]]] = seeds
-        rows, columns = np.mgrid[:size[1], :size[0]].astype(np.float32)
+        rows, columns = np.ogrid[:size[1], :size[0]]
+        rows, columns = rows.astype(np.float32), columns.astype(np.float32)
+
+        # All of you, and then your hands in front of it
+        self._measure_face()
+        self.seeds = self._seeds(body, gap)
+        self.own = len(self.seeds)  # those after that are plates of your hands
+        plates = self._divide(self.seeds, size)
+        height = self._round(body, gap)
+        if self.face is not None:
+            self._sculpt(height, rows, columns)
+        for flat in self.fingers[1::-1]:
+            self._add_hand((np.float32(flat) - (left, top)) / 2, plates, height, body)
+
         wobble = [cv2.resize(self.rng.uniform(-1, 1, (round(size[1] / gap * 2) + 2, round(size[0] / gap * 2) + 2))
                              .astype(np.float32), size, interpolation=cv2.INTER_CUBIC) for _ in range(2)]
-        plates = cv2.remap(plates.astype(np.uint16), columns + 0.16 * gap * wobble[0],
-                           rows + 0.16 * gap * wobble[1], cv2.INTER_NEAREST, borderMode=cv2.BORDER_REPLICATE)
-        self.plates = cv2.medianBlur(plates, 5)  # each spot goes to whichever plate has most around it
-
+        plates = cv2.remap(plates, columns + 0.13 * gap * wobble[0], rows + 0.13 * gap * wobble[1],
+                           cv2.INTER_NEAREST, borderMode=cv2.BORDER_REPLICATE)
+        self.plates = plates = cv2.medianBlur(plates, 5)  # each spot goes to whichever plate has most around it
         crack = np.zeros(size[::-1], np.uint8)
-        crack[:, 1:] |= self.plates[:, 1:] != self.plates[:, :-1]
-        crack[1:] |= self.plates[1:] != self.plates[:-1]
-        deep = cv2.GaussianBlur(cv2.distanceTransform(1 - crack, cv2.DIST_L2, 3), (0, 0), 0.8)
-        grain = cv2.GaussianBlur(self.rng.normal(0, 1, size[::-1]).astype(np.float32), (0, 0), 1.1)
-        height = 1 - (1 - np.clip(deep / (0.30 * gap), 0, 1)) ** 2 + 0.22 * grain
-        right, below = (cv2.Sobel(height, cv2.CV_32F, *way, ksize=3, scale=1 / 8) for way in ((1, 0), (0, 1)))
-        light = 0.52 + 0.42 * np.clip(0.30 * gap * (0.55 * right + 0.83 * below), -1, 1)  # from the top left
-        light += self.rng.normal(0, 0.085, len(self.seeds)).astype(np.float32)[self.plates]
-        light = light * self._features(self.frozen[top:top + h, left:left + w], solid, size)
+        crack[:, 1:] |= plates[:, 1:] != plates[:, :-1]
+        crack[1:] |= plates[1:] != plates[:-1]
+        deep = cv2.GaussianBlur(cv2.distanceTransform(1 - crack, cv2.DIST_L2, 3), (0, 0), 0.7)
+
+        # Each plate leans its own way and has worn edges, and so do the smaller sides that it's made of
+        def lean(seeds, plates, steep, higher=0.0):
+            along, down = self.rng.normal(0, steep, (2, len(seeds))).astype(np.float32)
+            start = self.rng.uniform(0, 1, len(seeds)) * higher - along * seeds[:, 0] - down * seeds[:, 1]
+            return along[plates] * columns + down[plates] * rows + start.astype(np.float32)[plates]
+        chips = self._scatter(size, 0.5 * gap)
+        height += lean(self.seeds, plates, 0.20, 0.26 * gap) + lean(chips, self._divide(chips, size), 0.17)
+        height -= 0.30 * gap * (1 - np.clip(deep / (0.30 * gap), 0, 1)) ** 2
+        height += 1.3 * self._speckles(size, 1.4)  # it's rough, and it has small holes
+        height -= 6 * np.maximum(0, self._speckles(size, 1.8) - 0.24)
+
+        # Your outline has dents where there are cracks
         edge = cv2.distanceTransform(body, cv2.DIST_L2, 3)
-        light *= 0.62 + 0.38 * np.clip(edge / (0.45 * gap), 0, 1)  # you're round
-        if self.face is not None:
-            around, eyes, there = self._look(size)
-            light *= around
-
-        shades = np.linspace(0, 1.6, 256)[:, None]
-        shades = self.DARK * shades * 1.7 + (self.BRIGHT - self.DARK) * np.clip(shades * 1.5 - 0.35, 0, 1.25)
-        shades = np.clip(self.lit * shades, 0, 255).astype(np.uint8)[:, None]
-
-        def rock(width):
-            shade = light * (0.12 + 0.88 * smoothstep(deep / width))
-            colour = cv2.applyColorMap(cv2.convertScaleAbs(shade, alpha=255 / 1.6), shades)
-            return cv2.resize(colour, (w, h), interpolation=cv2.INTER_CUBIC)
-        self.rock, self.cracked = rock(0.07 * gap + 0.6), rock(0.24 * gap + 1.2)
-        if self.face is not None:  # they close when it cracks
-            there = cv2.cvtColor(there, cv2.COLOR_GRAY2BGR)
-            self.rock = cv2.add(cv2.multiply(self.rock, cv2.bitwise_not(there), scale=1 / 255),
-                                cv2.multiply(eyes, there, scale=1 / 255))
-        self.shape = cv2.resize(cv2.GaussianBlur(body * 255, (3, 3), 0), (w, h), interpolation=cv2.INTER_LINEAR)
+        dent = self.rng.uniform(0, 2.2, len(self.seeds)).astype(np.float32)[plates]
+        dent += 3.0 * (1 - smoothstep(deep / (0.22 * gap)))
+        shape = cv2.GaussianBlur((255 * np.clip(edge - dent, 0, 1)).astype(np.uint8), (3, 3), 0)
+        self.shape = cv2.resize(shape, (w, h), interpolation=cv2.INTER_LINEAR)
+        self.carved = size, gap, solid, deep, height
 
         # The nearer a plate is to your hands, the sooner it's there
-        starts = (np.float32(self.hands) - (left, top)) / 2 if len(self.hands) else np.float32([(size[0] / 2, size[1])])
+        starts = (np.float32(self.hands) - (left, top)) / 2 if len(self.hands) else [(size[0] / 2, size[1])]
         away = np.min([np.hypot(*(self.seeds - start).T) for start in starts], axis=0)
-        inside = np.zeros(len(self.seeds), bool)
-        inside[np.unique(self.plates[body > 0])] = True
-        self.turns = 0.85 * away / max(1.0, away[inside].max()) + self.rng.uniform(0, 0.12, len(away))
-        self.inside = inside
+        self.inside = np.bincount(plates[body > 0], minlength=len(self.seeds)) > 0
+        self.turns = 0.85 * away / max(1.0, away[self.inside].max()) + self.rng.uniform(0, 0.12, len(away))
 
-    def _seeds(self, size, gap):
-        """The middles of the plates: about as far from each other everywhere, but smaller ones in your face."""
-        fine = 0.8 * gap
-        spots = np.stack(np.meshgrid(np.arange(0, size[0] / fine + 1), np.arange(0, size[1] / fine + 1)), -1)
-        spots = fine * (spots.reshape(-1, 2) + self.rng.uniform(-0.5, 0.5, (spots.shape[0] * spots.shape[1], 2)))
-        spots = np.unique(np.round(spots).astype(int), axis=0)
-        spots = spots[np.all((spots >= 0) & (spots < size), axis=1)]
-        spots = self.rng.permutation(spots) if len(spots) else np.int64([(size[0] // 2, size[1] // 2)])
-        space = np.full(len(spots), 1.15 * gap)
-        if self.face is not None:
-            middle = (self.face[:4].mean(axis=0) - self.place[:2]) / 2
-            wide = 0.75 * np.linalg.norm(self.face[4] - self.face[5]) / 2
-            space[np.hypot(*(spots - middle).T) < wide] = 0.75 * gap
-        kept, places, near = [0], np.full(len(spots), np.inf, np.complex64), spots @ np.complex64([1, 1j])
-        for i, spot in enumerate(near):
-            if i and np.abs(places[:len(kept)] - spot).min() > space[i]:
-                kept.append(i)
-            places[len(kept) - 1] = near[kept[-1]]
-        return spots[kept]
-
-    def _look(self, size):
-        """The Thing's blue eyes, under a brow of rock. Returns how light it is around them, their picture, and how
-        much of it covers the rock."""
-        left, top, w, h = self.place
+    def _measure_face(self):
+        """Where your nose and mouth are and which way is up, counted from the middle of your eyes in times the
+        distance between them."""
+        if self.face is None:
+            return
         across = self.face[1] - self.face[0]
-        wide = max(np.linalg.norm(across), 0.42 * np.linalg.norm(self.face[4] - self.face[5]))
-        tilt = float(np.degrees(np.arctan2(across[1], across[0])))
-        up = np.float32([across[1], -across[0]]) / max(1e-3, np.linalg.norm(across))
+        self.wide = float(max(4.0, np.linalg.norm(across), 0.42 * np.linalg.norm(self.face[4] - self.face[5])))
+        along = across / np.linalg.norm(across) if np.any(across) else np.float32([1, 0])
+        self.axes = np.float32([along, (-along[1], along[0])])
+        self.middle = self.face[:2].mean(axis=0)
+        nose, mouth = ((self.face[2:4] - self.middle) @ self.axes.T / self.wide).tolist()
+        self.mouth = float(np.clip(mouth[0], -0.6, 0.6)), float(np.clip(mouth[1], 0.8, 1.5))
+        self.nose = float(np.clip(nose[0], -0.6, 0.6)), float(np.clip(nose[1], 0.3, self.mouth[1] - 0.35))
 
-        def oval(picture, middle, high, tall, tone=255, shrink=1):
-            middle, axes = (middle - (left, top)) / shrink, wide * np.float32([high, tall]) / shrink
-            cv2.ellipse(picture, [int(16 * v) for v in middle], [max(1, int(16 * v)) for v in axes], tilt, 0, 360,
-                        tone, -1, cv2.LINE_AA, 4)
-        eyes, there = np.zeros((h, w, 3), np.uint8), np.zeros((h, w), np.uint8)
-        dark, bright = np.zeros(size[::-1], np.uint8), np.zeros(size[::-1], np.uint8)
-        for eye in self.face[:2]:
-            oval(there, eye, 0.21, 0.10)
-            for high, tall, tone, higher in ((0.3, 0.3, (150, 172, 190), 0), (0.115, 0.115, (92, 58, 26), 0),
-                                             (0.095, 0.095, (222, 150, 66), 0), (0.045, 0.045, (18, 14, 12), 0),
-                                             (0.022, 0.022, (255, 255, 255), 0.035)):
-                oval(eyes, eye + higher * wide * up, high, tall, tone)
-            oval(dark, eye + 0.05 * wide * up, 0.36, 0.23, shrink=2)
-            oval(bright, eye + 0.42 * wide * up, 0.48, 0.13, shrink=2)
-        if not len(self.hands) or min(np.linalg.norm(hand - self.face[3]) for hand in self.hands) > 1.4 * wide:
-            oval(dark, self.face[3], 0.44, 0.07, shrink=2)  # your mouth, unless your hands are in front of it
-        there = cv2.GaussianBlur(there, (0, 0), 0.012 * wide + 0.4)
-        dark, bright = (cv2.GaussianBlur(part, (0, 0), 0.03 * wide + 0.4) / np.float32(255)
-                        for part in (dark, bright))
-        return (1 - 0.88 * dark) * (1 + 0.30 * bright), eyes, there
+    def _seeds(self, body, gap):
+        """The middles of the plates: about as far from each other everywhere, except for those that make up the
+        face."""
+        size = body.shape[::-1]
+        spots = self._scatter(size, 0.8 * gap)
+        spots = spots[cv2.dilate(body, np.ones((25, 25), np.uint8))[spots[:, 1], spots[:, 0]] > 0]
+        spots = self.rng.permutation(spots) if len(spots) else np.int64([(size[0] // 2, size[1] // 2)])
+        space = self.rng.uniform(0.95, 1.35, len(spots)) * gap
+        if self.face is None:
+            return self._apart(spots, space)
+        own = np.float32([(x + side * u, y + v) for (x, y), places in zip(((0, 0), self.nose, self.mouth), self.FACE)
+                          for u, v in places for side in ((1, -1) if u else (1,))])
+        own = self.middle + (own + self.rng.normal(0, 0.04, own.shape)) * self.wide @ self.axes
+        own = np.round((own - self.place[:2]) / 2).astype(int)
+        own = own[np.all((own >= 0) & (own < size), axis=1)]
+        u, v = ((2 * spots + self.place[:2] - self.middle) @ self.axes.T / self.wide).T
+        beside = (np.abs(u) > 1.3) | (v < -0.72) | (v > self.mouth[1] + 0.75)
+        return self._apart(np.concatenate([own, spots[beside]]),
+                           np.concatenate([np.full(len(own), 0.36 * gap), space[beside]]))
+
+    def _scatter(self, size, gap):
+        """Spots all over the picture, about this far apart."""
+        spots = np.stack(np.meshgrid(np.arange(0, size[0] / gap + 1), np.arange(0, size[1] / gap + 1)), -1)
+        spots = gap * (spots.reshape(-1, 2) + self.rng.uniform(-0.5, 0.5, (spots.shape[0] * spots.shape[1], 2)))
+        spots = np.unique(np.round(spots).astype(int), axis=0)
+        return spots[np.all((spots >= 0) & (spots < size), axis=1)]
+
+    def _speckles(self, size, blur):
+        """Something that's different from spot to spot, around 0."""
+        spots = np.frombuffer(self.rng.bytes(size[0] * size[1]), np.uint8).reshape(size[::-1])
+        return cv2.GaussianBlur((spots.astype(np.float32) - 127.5) / 74, (0, 0), blur)
 
     @staticmethod
-    def _features(frame, solid, size):
-        """How light each part of you is compared to the rest, whatever you wear, and your eyes, nose and
-        mouth. So it's still you."""
-        grey = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), size, interpolation=cv2.INTER_AREA) \
-            .astype(np.float32)
+    def _apart(spots, space):
+        """Only those of the spots that are far enough from all the earlier ones."""
+        kept, places, near = [], np.zeros(len(spots), np.complex64), spots @ np.complex64([1, 1j])
+        for i, spot in enumerate(near):
+            if np.abs(places[:len(kept)] - spot).min(initial=1e6) > space[i]:
+                places[len(kept)] = spot
+                kept.append(i)
+        return spots[kept]
 
-        def smooth(blur, smaller=1):
-            parts = cv2.merge([grey * solid, solid])
-            parts = cv2.resize(parts, None, fx=1 / smaller, fy=1 / smaller, interpolation=cv2.INTER_AREA)
-            parts = cv2.GaussianBlur(parts, (0, 0), blur / smaller)
-            return cv2.resize(parts[..., 0] / (parts[..., 1] + 0.02), size, interpolation=cv2.INTER_LINEAR)
-        fine, coarse = smooth(1.3), smooth(11, 4)
-        you = solid > 0.6
+    @staticmethod
+    def _divide(seeds, size):
+        """The number of the nearest seed, for every pixel."""
+        spots = np.ones(size[::-1], np.uint8)
+        spots[seeds[:, 1], seeds[:, 0]] = 0
+        near = cv2.distanceTransformWithLabels(spots, cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)[1]
+        numbers = np.zeros(len(seeds) + 1, np.uint16)
+        numbers[near[seeds[:, 1], seeds[:, 0]]] = np.arange(len(seeds))
+        return numbers[near]
+
+    def _round(self, body, gap):
+        """How far you stick out: more in the middle than at your edges."""
+        head = 0.27 * np.linalg.norm(self.face[4] - self.face[5]) if self.face is not None else 2.0 * gap
+        head = float(np.clip(head, 8, 90))
+        small = cv2.resize(body.astype(np.float32), None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA)
+        height = np.zeros_like(small)
+        for reach, high in ((0.5 * head, 1.1), (1.3 * head, 1.6)):
+            near = cv2.GaussianBlur(small, (0, 0), reach / 4, borderType=cv2.BORDER_REPLICATE)
+            height += high * reach * np.sqrt(np.clip(2 * near - 0.95, 0, 1))
+        height = cv2.resize(height, body.shape[::-1], interpolation=cv2.INTER_CUBIC)
+        return cv2.blur(cv2.blur(height, (9, 9)), (9, 9))
+
+    def _sculpt(self, height, rows, columns):
+        """Add the shape of his face, where yours is: a heavy brow over the eyes, a broad nose, and a jaw."""
+        x, y = ((self.middle - self.place[:2]) / 2).astype(int)
+        reach = int(1.25 * self.wide) + 2
+        box = np.s_[max(0, y - reach):max(0, y + reach), max(0, x - reach):max(0, x + reach)]
+        rows, columns = rows[box[0]], columns[:, box[1]]
+        if not rows.size or not columns.size:
+            return
+        across = (2 * columns + self.place[0] - self.middle[0]) / self.wide
+        down = (2 * rows + self.place[1] - self.middle[1]) / self.wide
+        u, v = (float(a) * across + float(b) * down for a, b in self.axes)
+
+        def bump(x, y, wide, high):
+            return np.exp(-((u - x) / wide) ** 2 - ((v - y) / high) ** 2)
+        side, (nx, ny), (mx, my) = np.abs(u), self.nose, self.mouth
+        # The lower edge of the brow only goes down on the outside. The other way round looks angry
+        brow = 1 - smoothstep((v + 0.33 - 0.55 * np.maximum(0, side - 0.5) ** 2) / 0.13)
+        brow *= (0.35 + 0.65 * np.exp(-((v + 0.46) / 0.26) ** 2)) * (1 - smoothstep((side - 0.95) / 0.45))
+        along = np.clip((v + 0.08) / (ny + 0.08), 0, 1)
+        nose = (0.05 + 0.17 * along) * np.exp(-((u - along * nx) / (0.13 + 0.15 * along)) ** 2)
+        nose *= smoothstep((v + 0.15) / 0.2) * (1 - smoothstep((v - ny - 0.05) / 0.13))
+        jaw = np.hypot((u - 0.5 * mx) / 1.12, np.maximum((v - 0.2) / (my + 0.52), (0.2 - v) / 1.9))
+        shape = 0.24 * brow + nose + 0.20 * (1 - smoothstep((jaw - 0.86) / 0.20))
+        for more, x, y, wide, high in ((0.09, mx, my, 0.55, 0.36), (0.09, mx, my + 0.5, 0.36, 0.2)):  # mouth, chin
+            shape += more * bump(x, y, wide, high)
+        smile = v - my + 0.05 * ((u - mx) / 0.42) ** 2
+        lips = 0.018 * np.exp(-((np.abs(smile) - 0.07) / 0.06) ** 2) - 0.045 * np.exp(-(smile / 0.035) ** 2)
+        shape += lips * (1 - smoothstep((np.abs(u - mx) - 0.34) / 0.16))
+        for x in (-1, 1):  # the cheeks, the sockets of the eyes, and the lids in them
+            shape += 0.08 * bump(0.72 * x, 0.42, 0.32, 0.25)
+            shape += 0.07 * bump(0.5 * x, 0.0, 0.17, 0.12) - 0.10 * bump(0.5 * x, 0.02, 0.32, 0.2)
+        height[box] += 0.5 * self.wide * shape
+
+    def _add_hand(self, flat, plates, height, body):
+        """Put a hand of rock in front of the rest, with a plate for each bone."""
+        palm = float(np.clip(palm_length(flat), 4, 200))
+        flat, size = np.clip(flat, -2000, 3000), plates.shape[::-1]
+        hand = np.zeros(size[::-1], np.uint8)
+        for finger in self.FINGERS:
+            cv2.polylines(hand, [np.int32(flat[list(finger)])], False, 1, max(2, round(0.30 * palm)))
+        hull = cv2.convexHull(np.int32(flat[[0, 1, 2, 5, 9, 13, 17]]))
+        cv2.fillConvexPoly(hand, hull, 1)
+        cv2.polylines(hand, [hull], True, 1, max(2, round(0.24 * palm)))
+        seeds = [(flat[finger[i]] + flat[finger[i + 1]]) / 2 for i in range(3) for finger in self.FINGERS]
+        seeds += [0.45 * flat[0] + 0.55 * flat[i] for i in (5, 13, 17, 9)] + [flat[0]]
+        x, y, w, h = cv2.boundingRect(hand)
+        seeds = np.round(seeds).astype(int) - (x, y)
+        seeds = seeds[np.all((seeds >= 0) & (seeds < (w, h)), axis=1)]
+        if not len(seeds):
+            return
+        seeds = self._apart(seeds, np.full(len(seeds), 0.20 * palm))
+
+        # The arm behind it, which sinks into the rest of you further away
+        arm, back = np.zeros_like(hand), (flat[0] - flat[9]) / max(1e-3, np.linalg.norm(flat[0] - flat[9]))
+        for far in np.linspace(2.2, 0, 12):
+            cv2.circle(arm, [int(v) for v in flat[0] + far * palm * back], int((0.34 + 0.05 * far) * palm),
+                       int(255 * (1 - far / 2.3)), -1)
+        soft = (int(0.24 * palm) + 1,) * 2
+        height += 0.40 * palm / 255 * cv2.blur(cv2.blur(arm, soft), soft)
+
+        box = np.s_[y:y + h, x:x + w]
+        hand = hand[box]
+        body[box] |= hand
+        near = self._divide(seeds, (w, h)) + np.uint16(len(self.seeds))
+        plates[box] = np.where(hand > 0, near, plates[box])
+        self.seeds = np.concatenate([self.seeds, seeds + (x, y)])
+        edge = cv2.distanceTransform(cv2.copyMakeBorder(hand, 1, 1, 1, 1, cv2.BORDER_REPLICATE), cv2.DIST_L2, 3)
+        edge = np.clip(edge[1:-1, 1:-1] / (0.15 * palm), 0, 1)
+        under = cv2.blur(height[box], (int(palm) + 1,) * 2) + palm * (0.14 + 0.20 * np.sqrt(1 - (1 - edge) ** 2))
+        height[box] = np.where(hand > 0, under, height[box])
+
+    def _light(self):
+        """How the rock looks with the light on it. `cracked` is the same just before it breaks."""
+        size, gap, solid, deep, height = self.carved
+        left, top, w, h = self.place
+        right, below = (cv2.Sobel(height, cv2.CV_32F, *way, ksize=3, scale=1 / 8) for way in ((1, 0), (0, 1)))
+        light = self.LIGHT[0] * right + self.LIGHT[1] * below + self.LIGHT[2]
+        light = np.clip(light / np.sqrt(1 + right * right + below * below), 0, 1)
+        shadow = np.zeros_like(height)
+        for far in (2, 4, 7, 11, 16, 22):  # what stands between a spot and the light
+            moved = cv2.warpAffine(height, np.float32([[1, 0, 0.6 * far], [0, 1, 0.8 * far]]), size,
+                                   borderMode=cv2.BORDER_REPLICATE)
+            shadow = cv2.max(shadow, cv2.subtract(moved, height) - 0.82 * far)
+        light *= 1 - 0.72 * np.minimum(1, shadow / (0.16 * gap))
+        light *= self._features(self.frozen[top:top + h, left:left + w], solid, size)
+        hollow = cv2.GaussianBlur(height, (0, 0), 0.5 * gap) - height
+        around = np.clip(1 - hollow / (0.42 * gap), 0.35, 1.15)
+        worn = np.clip(0.45 * (height - cv2.GaussianBlur(height, (0, 0), 1.6)), 0, 0.5) * (0.3 + 0.7 * light)
+        patches = cv2.resize(self.rng.normal(0, 1, (size[1] // 5 + 2, size[0] // 5 + 2)).astype(np.float32), size,
+                             interpolation=cv2.INTER_CUBIC)
+        tones = self.STONE[0] + (self.STONE[1] - self.STONE[0]) * self.rng.beta(2, 2, (len(self.seeds), 1))
+        tones = (self.lit * tones * self.rng.normal(1, 0.09, (len(self.seeds), 1))).astype(np.float32)
+        colours = []
+        for i, patchy in enumerate((0.11, 0.075, 0.045)):
+            colour = tones[:, i][self.plates] * (self.SHADE[i] * around + self.SUN[i] * light) * (1 + patchy * patches)
+            colours.append(colour + worn * (self.lit * self.WORN[i] - colour))
+        grain = np.frombuffer(self.rng.bytes(w * h), np.uint8).reshape(h, w)
+        grain = cv2.convertScaleAbs(cv2.GaussianBlur(grain, (3, 3), 0), alpha=0.3, beta=90)
+        grain = cv2.cvtColor(grain, cv2.COLOR_GRAY2BGR)
+
+        def rock(width):
+            shade = smoothstep(deep / width)
+            whole = cv2.merge([cv2.convertScaleAbs(colour * (dark + (1 - dark) * shade))
+                               for colour, dark in zip(colours, self.CRACK)])
+            return cv2.multiply(cv2.resize(whole, (w, h), interpolation=cv2.INTER_CUBIC), grain, scale=1 / 128)
+        self.rock, self.cracked = rock(0.02 * gap + 0.4), rock(0.13 * gap + 0.8)
+        if self.face is not None:
+            self._look()
+        del self.carved
+
+    def _look(self):
+        """His mouth, and his eyes: small, half closed and in the shadow of the brow. They close when it cracks."""
+        left, top, w, h = self.place
+        x, y = (self.middle + 0.5 * self.wide * self.axes[1] - (left, top)).astype(int)
+        reach = int(1.35 * self.wide) + 2
+        x, y, w, h = max(0, x - reach), max(0, y - reach), min(w, x + reach), min(h, y + reach)
+        if x >= w or y >= h:
+            return
+        box, w, h = np.s_[y:h, x:w], w - x, h - y
+        eyes, looking, shut, mouth = (np.zeros((h, w, *more), np.uint8) for more in ((3,), (), (), ()))
+        tilt = float(np.degrees(np.arctan2(self.axes[0][1], self.axes[0][0])))
+
+        def oval(picture, at, wide, high, tone, first=0, last=360, thick=-1):
+            at = self.middle + np.float32(at) * self.wide @ self.axes - (left + x, top + y)
+            axes = [max(1, int(16 * self.wide * v)) for v in (wide, high)]
+            cv2.ellipse(picture, [int(16 * v) for v in at], axes, tilt, first, last, tone, thick, cv2.LINE_AA, 4)
+        apart = np.linalg.norm(self.face[1] - self.face[0]) / self.wide / 2
+        for at in (-apart, apart):
+            oval(looking, (at, -0.020), 0.180, 0.090, 255, 0, 180)
+            oval(looking, (at, -0.015), 0.180, 0.024, 255)
+            for wide, tone in ((0.3, (100, 124, 142)), (0.090, (92, 70, 42)), (0.074, (168, 126, 70)),
+                               (0.036, (26, 22, 20))):
+                oval(eyes, (at, 0.0), wide, wide, tone)
+            oval(eyes, (at - 0.030, 0.008), 0.016, 0.016, (215, 220, 224))
+            oval(shut, (at, -0.02), 0.180, 0.070, 255, 8, 172, max(1, round(0.035 * self.wide)))
+        if not len(self.hands) or min(np.linalg.norm(hand - self.face[3]) for hand in self.hands) > 1.2 * self.wide:
+            at = self.mouth[0], self.mouth[1] - 0.075
+            oval(mouth, at, 0.45, 0.075, 255, 14, 166, max(1, round(0.03 * self.wide)))
+        clear = 255 * (self.plates < self.own).astype(np.uint8)  # where none of your hands are in front of it
+        clear = cv2.resize(clear, self.place[2:], interpolation=cv2.INTER_NEAREST)[box]
+        soft = 0.010 * self.wide + 0.3
+        looking, shut, mouth = (cv2.GaussianBlur(cv2.min(part, clear), (0, 0), soft * more)
+                                for part, more in ((looking, 1), (shut, 1.4), (mouth, 1.4)))
+        rim = cv2.subtract(cv2.GaussianBlur(looking, (0, 0), 0.035 * self.wide + 0.5), looking)
+        for rock, dark in ((self.rock, rim), (self.cracked, shut)):
+            keep = cv2.bitwise_not(cv2.convertScaleAbs(cv2.max(dark, mouth), alpha=0.72))
+            rock[box] = cv2.multiply(rock[box], cv2.cvtColor(keep, cv2.COLOR_GRAY2BGR), scale=1 / 255)
+        looking = cv2.cvtColor(looking, cv2.COLOR_GRAY2BGR)
+        self.rock[box] = cv2.add(cv2.multiply(self.rock[box], cv2.bitwise_not(looking), scale=1 / 255),
+                                 cv2.multiply(eyes, looking, scale=0.78 * self.lit / 255))
+
+    def _features(self, frame, solid, size):
+        """How light each part of you is compared to the rest, whatever you wear. So your arms and your clothes
+        stay visible, but not what your face looks like."""
+        size = size[0] // 2 + 1, size[1] // 2 + 1
+        grey = cv2.cvtColor(cv2.resize(frame, size, interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+        whole, solid = solid.shape[::-1], cv2.resize(solid, size, interpolation=cv2.INTER_AREA)
+        parts = cv2.merge([grey * solid, solid])
+        fine, coarse = (cv2.GaussianBlur(parts, (0, 0), blur) for blur in (0.9, 5.5))
+        fine, coarse = (part[..., 0] / (part[..., 1] + 0.02) for part in (fine, coarse))
+        you, detail = solid > 0.6, fine - coarse
         low, high = np.percentile(coarse[you], (4, 96)) if np.any(you) else (0, 255)
-        detail = fine - coarse
-        detail = np.clip(detail / (2.2 * float(np.std(detail[you])) + 6), -1, 1) if np.any(you) else detail
-        return 0.80 + 0.34 * np.clip((coarse - low) / (high - low + 25), 0, 1) + 0.36 * detail
+        most = 2.2 * float(np.std(detail[you])) + 6 if np.any(you) else 255
+        light = 0.20 * np.clip((coarse - float(low)) / float(high - low + 25), 0, 1) - 0.12
+        light += 0.20 * np.clip(detail / most, -1, 1)
+        if self.face is not None:
+            face = np.full(size[::-1], 255, np.uint8)
+            at = (self.middle + 0.35 * self.wide * self.axes[1] - self.place[:2]) / 4
+            cv2.circle(face, [int(v) for v in at], int(0.40 * self.wide), 0, -1)
+            light *= cv2.blur(face, (int(0.18 * self.wide) + 1,) * 2).astype(np.float32) / 255
+        return 1 + cv2.resize(light, whole, interpolation=cv2.INTER_LINEAR)
 
     def _break_up(self):
         """Which plates stay together when it breaks, and where each piece goes."""
@@ -1501,6 +1694,7 @@ class Rocks(Vanishing):
         nearest = np.argmin(np.linalg.norm(self.seeds[:, None] - middles[None], axis=2), axis=1).astype(np.uint8)
         self.parts = nearest[self.plates]
         whole = cv2.merge([*cv2.split(self.cracked), np.full((h, w), 255, np.uint8)])
+        dark = [float(tone) for tone in 0.42 * self.lit * self.STONE.mean(axis=0) / 255]
         for number in range(len(middles)):
             part = cv2.compare(self.parts, number, cv2.CMP_EQ)
             x, y, wide, high = cv2.boundingRect(part)
@@ -1515,9 +1709,14 @@ class Rocks(Vanishing):
                 continue
             x, y, mask = 2 * x + a, 2 * y + b, mask[b:b + high, a:a + wide]
             tile = cv2.multiply(whole[y:y + high, x:x + wide], cv2.merge([mask] * 4), scale=1 / 255)
-            tile = cv2.copyMakeBorder(tile, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
-            at = np.float32([left + x + wide / 2, top + y + high / 2])
-            reach = 0.5 * np.hypot(wide, high) + 2
+            # It's thick: you see a dark side of it at the bottom right
+            thick = int(np.clip(0.11 * min(wide, high), 2, 9))
+            tile = cv2.copyMakeBorder(tile, 1, 1 + thick, 1, 1 + thick, cv2.BORDER_CONSTANT, value=0)
+            front = cv2.extractChannel(tile, 3)
+            behind = cv2.subtract(cv2.dilate(front, np.eye(thick + 1, dtype=np.uint8), anchor=(thick, thick)), front)
+            tile = cv2.add(tile, cv2.merge([cv2.convertScaleAbs(behind, alpha=tone) for tone in (*dark, 1)]))
+            at = np.float32([left + x + (wide + thick) / 2, top + y + (high + thick) / 2])
+            reach = 0.5 * np.hypot(wide + thick, high + thick) + 2
             low = (self.height - at[1]) / max(1, self.height - top)  # 0 at the bottom, 1 at the top of you
             speed = np.float32([self.rng.normal(0, 55) + 90 * (at[0] - left - w / 2) / w, -self.rng.uniform(0, 90)])
             down = max(0.0, self.height + reach - at[1])  # how far until it's gone, and how long that takes
@@ -1538,13 +1737,16 @@ class Rocks(Vanishing):
             there = np.clip((spread * 1.05 - self.turns) / 0.05, 0, 1)
             shown = cv2.resize((255 * there).astype(np.uint8)[self.plates], (w, h), interpolation=cv2.INTER_LINEAR)
             shape = cv2.multiply(shape, shown, scale=1 / 255)
+            box, shown = np.s_[top:top + h, left:left + w], cv2.cvtColor(shown, cv2.COLOR_GRAY2BGR)
+            picture[box] = cv2.add(cv2.multiply(picture[box], cv2.bitwise_not(shown), scale=1 / 255),
+                                   cv2.multiply(self.behind[box], shown, scale=1 / 255))  # so you don't stick out
         if late > 0:
             still = cv2.LUT(self.parts, np.where(self.waits > late, 255, 0).astype(np.uint8))
             shape = cv2.multiply(shape, cv2.resize(still, (w, h), interpolation=cv2.INTER_LINEAR), scale=1 / 255)
         wide = float(smoothstep((late + 0.30) / 0.28))  # the cracks get wider
         rock = self.rock if wide <= 0 else cv2.addWeighted(self.rock, 1 - wide, self.cracked, wide, 0)
         if spread < 1.4:  # each plate is brighter when it has just appeared
-            fresh = 90 * np.exp(-np.maximum(0, spread - self.turns) / 0.13) * (self.turns < spread)
+            fresh = 60 * np.exp(-np.maximum(0, spread - self.turns) / 0.13) * (self.turns < spread)
             fresh = cv2.resize(fresh.astype(np.uint8)[self.plates], (w, h), interpolation=cv2.INTER_LINEAR)
             rock = cv2.add(rock, cv2.cvtColor(fresh, cv2.COLOR_GRAY2BGR))
         shake = np.zeros(2, int) if late < -0.22 or late > 0 else np.round(self.rng.normal(0, 1.3, 2)).astype(int)
@@ -1599,7 +1801,7 @@ class Rocks(Vanishing):
             y += vy * t + 0.5 * self.WEIGHT * t * t
             x += vx * t
             if t > 0 and -4 < x < self.width + 4 and -4 < y < self.height + 4:
-                colour = self.lit * (self.DARK * 0.5 + (self.BRIGHT - self.DARK * 0.5) * tone)
+                colour = self.lit * (0.45 * self.STONE[0] + (self.STONE[1] - 0.45 * self.STONE[0]) * tone)
                 colour = tuple(float(c) for c in colour)
                 cv2.circle(picture, (int(8 * x), int(8 * y)), int(8 * size), colour, -1, cv2.LINE_AA, 3)
 

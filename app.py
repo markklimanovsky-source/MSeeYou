@@ -411,8 +411,10 @@ class MSeeYou:
         face = self.eyes.face(frame)
         self.effect = self.character.effect(self.room.render(frame, person), person, side, face)
         if hand is not None:
+            both = hand, *(hands[other] for other in hands if other != name)
             self.effect.hands = [one[3].mean(axis=0) if len(one) > 3 else (one[1] * WIDTH, one[2] * HEIGHT)
-                                 for one in (hand, *(hands[other] for other in hands if other != name))]
+                                 for one in both]
+            self.effect.fingers = [one[3] for one in both if len(one) > 3]
         log.info("%s (%s, background %.0f%% known)", self.character.name,
                  "leaving the call afterwards" if self.for_real else "practice",
                  100 * self.room.coverage)

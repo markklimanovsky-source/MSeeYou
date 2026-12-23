@@ -1105,7 +1105,8 @@ class Crumbles(unittest.TestCase):
     def test_rock_spreads_from_your_hands_and_all_of_it_falls_out_of_the_picture(self):
         room, frame, mask = scene()
         effect, times, seen = Rocks(room, mask, 1, 0.1, 0.9, seed=2, rest=0.2, face=FACE), [], {}
-        effect.hands = [(560, 640), (700, 640)]
+        effect.fingers = [flat for _, _, _, flat in punching(0.4, at=(0.49, 0.89)).values()]
+        effect.hands = [flat.mean(axis=0) for flat in effect.fingers]
         self.assertIs(effect.step(frame, mask, 1 / FPS), frame)
         while not effect.finished:
             self.assertLess(effect.clock, 4)
@@ -1122,19 +1123,26 @@ class Crumbles(unittest.TestCase):
             part = seen[now][y - size:y + size, x - size:x + size].reshape(-1, 3).mean(axis=0)
             return part[0] < 0.62 * part[1]
         self.assertTrue(orange(0.3, 630, 650))  # first at your hands...
-        self.assertFalse(orange(0.3, 640, 200))  # ...while your head isn't yet
+        np.testing.assert_array_equal(seen[0.3][150:330, 560:720], frame[150:330, 560:720])  # ...not yet your head
         for x, y in ((640, 200), (640, 440), (420, 650), (860, 650)):
             self.assertTrue(orange(0.8, x, y), (x, y))  # then all of you
         beside = cv2.dilate((mask > 0.02).astype(np.uint8), np.ones((3, 3)), iterations=16) == 0
         changed = np.abs(seen[0.8].astype(int) - room).max(axis=2) > 12
         self.assertLess(changed[beside].mean(), 0.002)  # and nothing else
 
-        def blue(now, x, y):
-            part = seen[now][y - 12:y + 12, x - 20:x + 20].astype(int)
-            return (part[..., 0] - part[..., 2]).max()
-        for x, y in FACE[:2].astype(int):
-            self.assertGreater(blue(0.7, x, y), 60)  # his eyes
-            self.assertLess(blue(0.9, x, y), 20)  # they're closed when it breaks
+        # He looks calm: small eyes that aren't bright, and lids instead of dark holes once they're closed
+        for now, seeing in ((0.6, True), (0.9, False)):
+            head = seen[now][180:400, 560:720].astype(int)
+            for x, y in FACE[:2].astype(int):
+                part = seen[now][y - 14:y + 15, x - 24:x + 25].astype(int)
+                blue = part[..., 0] - part[..., 2]
+                self.assertEqual(blue.max() > 25, seeing)
+                self.assertLess((blue > 0).mean(), 0.2)
+                self.assertLess(part.min(axis=2).max(), 190)
+                self.assertGreater(np.median(part.sum(axis=2)), 0.4 * np.median(head.sum(axis=2)))
+        # The light comes from the left, so the other side is darker
+        across = seen[0.8][200:380].astype(int).sum(axis=2)
+        self.assertGreater(across[:, 555:625].mean(), 1.15 * across[:, 655:725].mean())
 
         def left(now, rows):
             return (np.abs(seen[now][rows].astype(int) - room[rows]).max(axis=2) > 30).mean()
@@ -1149,14 +1157,32 @@ class Crumbles(unittest.TestCase):
         tiny = np.zeros_like(mask)
         tiny[300:312, 700:709] = 1
         hands = (), [(20, 700)], [(1270, 100), (640, 300)]
+        flat = punching(0.4)["Right"][3]
+        fingers = (), [flat, flat - 500], [flat * 0 + 640, flat + 900], [0.02 * flat + 300], [4 * flat, flat]
         for i, who in enumerate((np.zeros_like(mask), np.ones_like(mask), corner, corner[:, ::-1].copy(), tiny, mask)):
             for j, face in enumerate((None, FACE, FACE - (560, 0), FACE + (560, 300))):
                 effect = Rocks(room, who, (-1) ** j, 0.05, 0.6 + 0.3 * j, seed=i, face=face)
-                effect.hands = hands[(i + j) % 3]
+                effect.hands, effect.fingers = hands[(i + j) % 3], fingers[(i + j) % 5]
                 while not effect.finished:
                     self.assertLess(effect.clock, 4)
                     picture = effect.step(frame, who if effect.needs_person else None, (0.1, 1 / 12)[j % 2])
                 np.testing.assert_array_equal(picture, room)
+
+
+    def test_your_hands_are_rock_too_and_are_in_front_of_your_face(self):
+        room, frame, mask = scene()
+        flat = open_hand(0)[:, :2] * 1500
+        for at, seeing in (((640, 420), False), ((1000, 420), True)):  # over your face, or beside you
+            effect = Rocks(room, mask, 1, 0.05, 0.9, seed=1, face=FACE)
+            effect.fingers = [np.float32(flat + at)]
+            effect.hands = [effect.fingers[0].mean(axis=0)]
+            while effect.clock < 0.6:
+                picture = effect.step(frame, mask, 1 / FPS).astype(int)
+            for x, y in effect.fingers[0][[2, 6, 10, 14, 18]].astype(int):
+                part = picture[y - 4:y + 5, x - 4:x + 5].reshape(-1, 3).mean(axis=0)
+                self.assertLess(part[0], 0.7 * part[1])
+            eyes = [picture[y - 14:y + 15, x - 24:x + 25] for x, y in FACE[:2].astype(int)]
+            self.assertEqual(any((eye[..., 0] - eye[..., 2]).max() > 25 for eye in eyes), seeing)
 
 
 class Webcams(unittest.TestCase):
@@ -1730,6 +1756,7 @@ class Leaving(unittest.TestCase):
             if effect:
                 self.assertIsInstance(self.app.effect, effect)
                 self.assertEqual(len(self.app.effect.hands), 2)
+                self.assertEqual([flat.shape for flat in self.app.effect.fingers], [(21, 2)] * 2)
                 shown[0] = {}
                 self.run_for(6)
                 self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
