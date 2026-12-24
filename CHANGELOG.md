@@ -12,6 +12,9 @@ project had a repository.
 - **Doctor Strange** opens his portal with both hands now, like in the films. Hold up two fingers with one hand, as if
   you wear a sling ring, and draw a circle with two fingers of the other one. Circles with only one hand don't count
   any more. The portal also stays open for almost twice as long, so its sound isn't cut short.
+- **Hulk** looks a lot more real. Your eyes light up first. Then the green creeps up from your hands and your neck like
+  veins, and your skin keeps its own light and shadows. It's a natural green now, on every skin colour, and it no
+  longer looks as if it was laid over you. Your hair and your clothes stay as they are.
 - **Vision** doesn't react any more when you wipe your forehead, and he works with slow webcams.
 - **The Thing** recognises more punches, also when your fist is only a blur or covers your open hand. He doesn't react
   to clapping any more.

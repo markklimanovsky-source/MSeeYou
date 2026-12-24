@@ -1,4 +1,5 @@
 """The visuals: remembering the empty room, and the ways a person can disappear into it."""
+import math
 from functools import partial
 from types import SimpleNamespace
 
@@ -141,6 +142,7 @@ class Vanishing:
     needs_person = True  # in each step, where you are in the picture
     needs_face = False  # ...and where your face is, with `aim`
     needs_hands = False  # ...and your hands, with `behind`
+    wants_hands = False  # ...or only what's known about them anyway, because it takes long to look for them
     behind = still = None  # the picture without you, and you, once you're cut out
     hands = ()  # the pixels where your hands were, first the one that made the gesture
     fingers = ()  # the 21 points of each of them, where they're known
@@ -2396,124 +2398,257 @@ class Web(Vanishing):
         cv2.add(picture, light, picture)
 
 
+def measure(face):
+    """The middle between someone's eyes, the ways across and down their face, and how far apart their eyes are."""
+    (x0, y0), (x1, y1), _, _, ear, other = face.tolist()
+    apart = math.hypot(x1 - x0, y1 - y0)
+    x, y = ((x1 - x0) / apart, (y1 - y0) / apart) if apart else (1.0, 0.0)
+    return (np.float32([(x0 + x1) / 2, (y0 + y1) / 2]), np.float32([(x, y), (-y, x)]),
+            max(2.0, apart, 0.42 * math.dist(ear, other)))
+
+
+def irises(frame, face):
+    """Where someone's irises are, and how sure that is, from 0 to 1. The eyes of `face` are only close to them.
+
+    An iris is darker than what's beside and below it, and eyes are less red than skin, whatever colour that has. A
+    brow is like that too if the eye below it is closed, but then there's the dark line of the lashes."""
+    _, axes, wide = measure(face)
+    size, reach, rim = 40, 15, 9  # there are `size` pixels between the eyes in the pictures where they're looked for
+    many, steps = 2 * reach + 1, np.arange(-reach, reach + 1, dtype=np.float32) / size
+    off = steps ** 2 + (steps[:, None] + 0.10) ** 2  # those points are usually a bit too low
+    turn, looks = axes * (2 * size / wide), []
+
+    def beside(picture, x, y):
+        return picture[rim + y:rim + y + many, rim + x:rim + x + many]
+
+    def usual(picture, share):  # that much of it is less than this. NumPy's own ways take a lot longer
+        return float(np.partition(picture, int(share * picture.size), axis=None)[int(share * picture.size)])
+    for eye in face[:2]:
+        move = np.column_stack([turn, 2 * (reach + rim) + 0.5 - turn @ eye]).astype(np.float32)
+        part = cv2.warpAffine(frame, move, (2 * (many + 2 * rim),) * 2, borderMode=cv2.BORDER_REPLICATE)
+        part = cv2.resize(part, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA).astype(np.float32)
+        grey, red = part @ np.float32([0.114, 0.587, 0.299]), np.log((part[..., 2] + 9) / (part[..., 1] + 9))
+        grey /= max(20.0, usual(grey, 0.8))
+        spot, soft = beside(cv2.GaussianBlur(grey, (5, 5), 1.4), 0, 0), cv2.blur(grey, (3, 3))
+        low = cv2.blur(grey, (7, 3))
+        whites = np.minimum(beside(soft, -6, 0), beside(soft, 6, 0)) - spot
+        dark = np.minimum(whites, beside(low, 0, 7) - spot + 0.35 * np.maximum(0, whites))
+        pale = usual(red, 0.5) - beside(cv2.blur(red, (15, 5)), 0, 0)
+        lines = np.minimum(low[:-8], low[8:]) - low[4:-4]
+        looks.append((dark, pale, lines, np.minimum(dark, 0.35) + np.clip(pale, -0.1, 0.2) - 1.2 * off))
+    # Both are away from the points of the face in a similar way
+    near = np.maximum.reduce([
+        cv2.dilate(looks[1][3], cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * far + 1,) * 2))
+        - 1.5 * (far / size) ** 2 for far in (0, 2, 4, 6, 8)])
+    y, x = np.unravel_index(np.argmax(looks[0][3] + near), off.shape)
+    apart = (steps - steps[x]) ** 2 + (steps[:, None] - steps[y]) ** 2
+    v, u = np.unravel_index(np.argmax(looks[1][3] - 1.5 * apart), off.shape)
+    spots, sure = [], []
+    for (dark, pale, lines, _), (x, y), eye in zip(looks, ((x, y), (u, v)), face[:2]):
+        part = np.s_[max(0, y - 3):y + 4, max(0, x - 3):x + 4]  # more exactly than in whole pixels
+        much = np.maximum(0, dark[part] - 0.6 * dark[y, x]) + 1e-6
+        at = np.float32([(much * steps[part[1]]).sum(), (much * steps[part[0], None]).sum()]) / much.sum()
+        spots.append(eye + wide * at @ axes)
+        lashes = lines[rim + y + 3:rim + y + 14, rim + x - 2:rim + x + 3].max(initial=0)
+        sure.append(smoothstep((dark[y, x] - 0.03) / 0.06) * smoothstep((pale[y, x] - 0.01) / 0.04)
+                    * smoothstep((0.42 - np.sqrt(off[y, x])) / 0.08)
+                    * (smoothstep((0.06 - lashes) / 0.03) if dark[y, x] < 0.2 else 1))  # or it's a pair of glasses
+    return np.float32(spots), float(min(sure))
+
+
 class Skin:
-    """Finds skin by its colour. What that looks like in this light is learned from someone's own face, and what
-    isn't skin from their hair and clothes.
+    """Finds someone's skin by its colour. What it looks like in this light is learned from their own face, neck and
+    hands, and what isn't skin from their hair, their clothes and the room behind them.
 
-    It's all for a picture of half the size. Places on a face are counted from the middle between the eyes, in
-    times the distance between them."""
+    Colours are looked up in a picture of a quarter of the size, and one of half the size gives the borders. The ovals
+    on a face are counted from the middle between the eyes, in times the distance between them: how far across and
+    down they are, and how far they reach both ways."""
 
-    FACE = ((-0.62, 0.70), (0.62, 0.70), (-0.42, 0.95), (0.42, 0.95), (0, 0.42), (0, -0.55), (-0.35, -0.5),
-            (0.35, -0.5))
-    HAIR = ((0, -1.3), (0, -1.65), (-0.5, -1.2), (0.5, -1.2), (-0.55, -1.5), (0.55, -1.5), (-1.0, -0.8), (1.0, -0.8))
-    CLOTHES = (0, 3.5), (-1.2, 3.7), (1.2, 3.7), (0, 4.6), (-1.7, 4.6), (1.7, 4.6)
-    TYPICAL = (0.30, -0.24), (0.42, -0.36)  # for when there's no face to be found
     LEVELS = 40  # of blue, green and red in the tables. They're closer together for dark colours
-    # How much hair and clothes count against it, and how unlike your face it may be: anywhere, on your head and in
-    # your face. Hair can have the same colour as skin somewhere else, but not in the same place
-    WHERE = (0.8, 1.6, 2.3), (5.0, 1.0, 2.5), (0.7, 0.7, 3.4)
-    PERSON = (255 * smoothstep((np.arange(256) / 255 - 0.10) / 0.35)).astype(np.uint8)
-    CLEAR = (255 * smoothstep((np.arange(256) / 255 - 0.28) / 0.34)).astype(np.uint8)  # so nothing's half green
+    NOISE = 9.0  # is added to every colour, so that small differences in the dark don't matter
+    SKIN, REST = (0.10, 0.36), (0.085, 0.40)  # how much colours vary, in their tint and in how bright they are
+    STRANGE = 12.0  # a colour that's like nothing here is as unlike the rest as this
+    TYPICAL = (165, 185, 225), (105, 135, 180), (65, 90, 140), (35, 50, 85)  # when there's nothing to learn from
+    CHEEKS, EYES = (0, 0.60, 0.60, 0.42), ((-0.5, 0, 0.30, 0.17), (0.5, 0, 0.30, 0.17))
+    FOREHEAD, THROAT = (0, -0.55, 0.42, 0.22), (0, 2.0, 0.45, 0.22)
+    HAIR = (0, -1.45, 1.15, 0.65), (-1.55, -0.2, 0.28, 0.8), (1.55, -0.2, 0.28, 0.8)
+    HEAD, BODY = (0, 0, 1.2, 1.2), (0, 5.0, 3.0, 2.0)
+    FACE, NECK, ABOVE = (0, 0.40, 1.12, 1.50), (0, 2.1, 0.85, 0.85), (0, -2.0, 2.0, 0.80)
+    # How likely skin is before you look at the colour: anywhere, above a forehead, in a face, on a neck and on a hand
+    LIKELY = -1.0, -2.5, 0.8, 1.6, 1.6
+    BONES = (0, 1, 2, 3, 4), (0, 5, 6, 7, 8), (9, 10, 11, 12), (13, 14, 15, 16), (0, 17, 18, 19, 20), (5, 9, 13, 17)
+    PERSON = (255 * np.clip((np.arange(256) / 255 - 0.15) / 0.35, 0, 1)).astype(np.uint8)
+    CALM = (0.6 * np.exp(-(np.arange(256) / 5.0) ** 2)).astype(np.float32)  # how much of the last picture stays
+    REACH, STEEP = 4, 12.0  # how far away borders are looked for, and how clear they have to be
 
     def __init__(self):
         fine = np.log((np.arange(256) + 12) / 12) / np.log(267 / 12) * (self.LEVELS - 0.01)
         level = fine.astype(np.uint16)
         self.places = np.stack([level * self.LEVELS ** 2, level * self.LEVELS, level], -1)[None]
         tones = np.interp(np.arange(self.LEVELS) + 0.5, fine, np.arange(256)).astype(np.float32)
-        self.colours = np.stack(np.meshgrid(tones, tones, tones, indexing="ij"), -1).reshape(-1, 3)
-        self.tables = self.tone = None
-        self.sure = False  # whether it has seen the face
+        self.colours = self._split(np.stack(np.meshgrid(tones, tones, tones, indexing="ij"), -1).reshape(-1, 3))
+        self.tables = self.tone = self.last = None
+        self.sure, self.hands = False, 0  # whether it has seen their face, and how many hands
 
-    @staticmethod
-    def _tint(colours):
-        """The colours without how bright they are, and how bright they are."""
+    def _split(self, colours):
+        """Two numbers for the tint of each colour, and one for how bright it is."""
         blue, green, red = np.moveaxis(np.float32(colours), -1, 0)
-        return np.stack([np.log((red + 6) / (green + 6)), np.log((blue + 6) / (green + 6))], -1), \
-            0.114 * blue + 0.587 * green + 0.299 * red
+        bright = 0.114 * blue + 0.587 * green + 0.299 * red
+        return np.stack([np.log((red + self.NOISE) / (green + self.NOISE)),
+                         np.log((blue + self.NOISE) / (green + self.NOISE)), np.log(bright + self.NOISE)], -1)
+
+    def _unlike(self, colours, known, spread):
+        """How far away the nearest of the `known` colours is from each of these."""
+        away = np.full(len(colours), 99, np.float32)
+        tint = spread[0] ** 2 + 0.05 / (np.exp(colours[:, 2]) - self.NOISE + 4)  # dark colours are less exact
+        for one in known:
+            off = colours - one
+            away = np.minimum(away, (off[:, 0] ** 2 + off[:, 1] ** 2) / tint + (off[:, 2] / spread[1]) ** 2)
+        return away
+
+    def _tones(self, frame, where, many, usual=None):
+        """The `many` colours that most of these pixels have. Those that are too far from the usual one don't count."""
+        colours = self._split(frame[where])
+        colours = colours[::len(colours) // 500 + 1]
+        if usual and len(colours):
+            off = np.linalg.norm((colours - np.median(colours, axis=0)) * (1, 1, usual[0]), axis=1)
+            colours = colours[off < max(0.12, usual[1] * np.median(off))]
+        if len(colours) < 8:
+            return np.zeros((0, 3), np.float32)
+        weight = np.float32([1, 1, 0.35])
+        cv2.setRNGSeed(2)
+        _, which, middles = cv2.kmeans(np.float32(colours * weight), many, None, (3, 8, 0.01), 1,
+                                       cv2.KMEANS_PP_CENTERS)
+        return middles[np.bincount(which[:, 0], minlength=many) > 0.03 * len(colours)] / weight
 
     @staticmethod
-    def _measure(face):
-        """The middle between the eyes, which ways are across and down, and how far apart the eyes are."""
-        across = face[1] - face[0]
-        wide = float(max(2.0, np.linalg.norm(across), 0.42 * np.linalg.norm(face[4] - face[5])))
-        across = across / np.linalg.norm(across) if np.any(across) else np.float32([1, 0])
-        return face[:2].mean(axis=0), np.float32([across, (-across[1], across[0])]), wide
+    def _ovals(picture, face, *ovals, tone=255):
+        middle, axes, wide = measure(face)
+        angle = float(np.degrees(np.arctan2(axes[0, 1], axes[0, 0])))
+        for x, y, across, down in ovals:
+            at = middle + wide * (np.float32([x, y]) @ axes)
+            cv2.ellipse(picture, tuple(int(8 * v) for v in at), (int(8 * across * wide), int(8 * down * wide)),
+                        angle, 0, 360, tone, -1, cv2.LINE_8, 3)
+        return picture
 
-    def _samples(self, frame, person, face, places, size):
-        """The usual colour around each of these places that's on the person."""
-        middle, axes, wide = self._measure(face)
-        reach, found = max(2, round(size * wide)), []
-        for x, y in (np.float32(places) * wide @ axes + middle).round().astype(int):
-            box = np.s_[max(0, y - reach):max(0, y + reach + 1), max(0, x - reach):max(0, x + reach + 1)]
-            if person[box].size >= 9 and person[box].mean() > 0.8 * 255:
-                found.append(np.median(frame[box].reshape(-1, 3), axis=0))
-        return np.float32(found).reshape(-1, 3)
+    @staticmethod
+    def _arms(picture, hands):
+        """Each hand, and where the arm behind it is if you hold it straight."""
+        for flat in hands:
+            back = flat[0] - flat[9]
+            cv2.fillConvexPoly(picture, cv2.convexHull(flat.round().astype(np.int32)), 255)
+            cv2.line(picture, *(tuple(int(v) for v in at) for at in (flat[0], flat[0] + 2.6 * back)), 255,
+                     max(2, int(np.linalg.norm(back))))
+        return picture
 
-    def learn(self, frame, person, face):
-        """`person` is where they are, from 0 to 255. Without a `face` it makes do with the usual colours."""
-        skin = hair = clothes = np.zeros((0, 3), np.float32)
+    def learn(self, frame, person, face, hands=()):
+        """`person` is where they are, from 0 to 255. Without a `face` or `hands` it makes do with typical colours."""
+        nothing = np.zeros_like(person)
+        there = (person > 200) & (cv2.dilate(self._arms(nothing.copy(), hands), np.ones((5, 5), np.uint8)) == 0)
+        held = []  # each hand is in its own light
+        for flat in hands:
+            thick = max(1, int(0.13 * np.linalg.norm(flat[9] - flat[0])))
+            lines = cv2.polylines(nothing.copy(), [flat[list(bone)].round().astype(np.int32) for bone in self.BONES],
+                                  False, 1, thick)
+            held.append(self._tones(frame, (lines > 0) & (person > 100), 2, (0, 1.0)))
+        cheeks = hair = clothes = np.zeros((0, 3), np.float32)
+        held = np.concatenate([cheeks, *held])
         if face is not None:
-            skin, hair, clothes = (self._samples(frame, person, face, places, size) for places, size in (
-                (self.FACE, 0.13), (self.HAIR, 0.22), (self.CLOTHES, 0.22)))
-        if len(skin) >= 3:  # leave out the ones that hit glasses, a beard or hair
-            tint, light = self._tint(skin)
-            off = np.linalg.norm(tint - np.median(tint, axis=0), axis=1)
-            off += 0.25 * np.abs(np.log((light + 6) / (np.median(light) + 6)))
-            skin = skin[off < max(0.16, 1.5 * np.median(off))]
-        self.sure = len(skin) >= 2
+            where = self._ovals(self._ovals(nothing.copy(), face, self.CHEEKS), face, *self.EYES, tone=0) > 0
+            cheeks = self._tones(frame, where & there, 3, (0.3, 2.2))
+        self.sure, self.hands = len(cheeks) > 0, len(hands)
         if self.sure:
-            self.tone, like, spread = np.median(skin, axis=0), self._tint(skin)[0], 0.095
+            self.tone = np.median(frame[where & there], axis=0)
+            darkest, skin = cheeks[:, 2].min(), [cheeks]
+
+            def alike(tones, tint, darker):  # what's too far from the colour of the cheeks is something else
+                off = np.linalg.norm(tones[:, None, :2] - cheeks[None, :, :2], axis=2).min(axis=1)
+                return tones[(off < tint) & (tones[:, 2] > darkest - darker)]
+            for oval, tint in ((self.FOREHEAD, 0.13), (self.THROAT, 0.25)):
+                skin.append(alike(self._tones(frame, (self._ovals(nothing.copy(), face, oval) > 0) & there, 2),
+                                  tint, 0.28))
+            skin, held = np.concatenate([*skin, alike(held, 0.12, 0.5)]), alike(held, 0.32, 0.5)
+            where = self._ovals(self._ovals(nothing.copy(), face, *self.HAIR), face, self.HEAD, tone=0) > 0
+            hair = self._tones(frame, where & there, 4)
+            hair = hair[self._unlike(hair, skin, self.SKIN) > 1.2]
+            clothes = self._tones(frame, (self._ovals(nothing.copy(), face, self.BODY) > 0) & there, 5)
+            off = self._unlike(clothes, skin, self.SKIN)
+            if np.any(off > 1.5):  # or it's a shirt in the colour of skin, because nobody is that bare
+                clothes = clothes[off > 0.5]
         else:
-            room_light = float(np.clip(frame[::8, ::8].mean() / 110, 0.3, 1.2))
-            self.tone, like, spread = np.float32([105, 135, 180]) * room_light, np.float32(self.TYPICAL), 0.13
-        light = float(self._tint(self.tone)[1])
-        tint, bright = self._tint(self.colours)
-        noise = 0.12 / (bright + 4)  # dark colours are less exact
+            skin = held
+        if not len(skin):
+            skin = self._split(self.TYPICAL)
+        around = cv2.dilate(cv2.compare(person, 100, cv2.CMP_GT), np.ones((25, 25), np.uint8))
+        room = self._tones(frame, (around > 0) & (person < 30), 6)
+        room = room[self._unlike(room, skin, self.SKIN) > 1]
+        rest = np.minimum(self._unlike(self.colours, np.concatenate([hair, clothes]), self.REST),
+                          self._unlike(self.colours, room, self.REST) + 2)
+        skin = self._unlike(self.colours, skin, self.SKIN)
+        # In other light, a hand can look like a white shirt, so its colours don't count anywhere else
+        held = np.minimum(skin, self._unlike(self.colours, held, self.SKIN))
+        self.tables = np.zeros((len(self.LIKELY), 1 << 16), np.uint8)
+        for table, likely, one in zip(self.tables, self.LIKELY, (skin, skin, skin, skin, held)):
+            unlike = (one - np.minimum(rest, self.STRANGE)) / 2 - likely
+            table[:len(unlike)] = 255 / (1 + np.exp(np.clip(unlike, -30, 30)))
+        self.has_hair = len(hair) > 0
+        found = cv2.LUT(self._look_up(frame), self.tables[0])[person > 200]
+        yes, no = (np.float32(frame[person > 200][which]) for which in (found > 200, found < 55))
+        if not self.sure:
+            self.tone = np.median(yes, axis=0) if len(yes) > 20 else np.float32(self.TYPICAL[1])
+        # Which mix of blue, green and red shows the borders of skin best
+        way = np.float32([0.114, 0.587, 0.299])
+        if len(yes) > 20 and len(no) > 20:
+            vary = np.cov(yes.T) + np.cov(no.T) + 60 * np.eye(3)
+            way = np.float32(np.linalg.solve(vary, yes.mean(axis=0) - no.mean(axis=0)))
+        low, high = np.minimum(way, 0).sum(), np.maximum(way, 0).sum()
+        self.way = np.float32([[*way, -255 * low]]) / (high - low)
 
-        def unlike_skin(tint, bright, noise):
-            near = np.min([((tint - one) ** 2).sum(axis=-1) for one in like], axis=0) / (spread ** 2 + noise)
-            ratio = np.log((bright + 3) / (light + 3))
-            return near + (np.maximum(0, np.maximum(-0.95 - ratio, ratio - 0.75)) / 0.22) ** 2
+    def _look_up(self, frame):
+        """Where each pixel's colour is in the tables."""
+        return cv2.transform(cv2.LUT(frame, self.places), np.ones((1, 3), np.float32))
 
-        def close_to(tones):
-            away = np.full(len(bright), 99, np.float32)
-            for tone, much in zip(*self._tint(tones)):
-                if unlike_skin(tone, much, 0) > 1.7 or much < 0.55 * light:  # or it's a bald head or a bare shoulder
-                    near = ((tint - tone) ** 2).sum(axis=-1) / (0.0072 + noise)
-                    away = np.minimum(away, near + (np.log((bright + 6) / (float(much) + 6)) / 0.5) ** 2)
-            return np.exp(-0.5 * away)
-        like, hair, clothes = np.exp(-0.5 * unlike_skin(tint, bright, noise)), close_to(hair), close_to(clothes)
-        self.tables = [(255 * like / (like + a * hair + b * clothes + np.exp(-0.5 * limit ** 2) + 1e-9)).astype(
-            np.uint8) for a, b, limit in self.WHERE]
-
-    def find(self, frame, person, face):
-        """How much of each pixel is skin, from 0 to 255."""
-        at = cv2.transform(cv2.LUT(frame, self.places), np.ones((1, 3), np.float32))
-        skin = self.tables[0].take(at)
+    def find(self, half, small, person, face, hands=()):
+        """Where skin is in the picture of half the size, as x, y, width and height, and how much of each pixel there,
+        from 0 to 1. The rest is for `small`, the one of a quarter of the size."""
+        at = self._look_up(small)
+        skin = cv2.LUT(at, self.tables[0])
+        zones, soft = [], 5
         if face is not None:
-            middle, axes, wide = self._measure(face)
-            angle = float(np.degrees(np.arctan2(axes[0, 1], axes[0, 0])))
-
-            def oval(picture, x, y, across, down, tone):
-                at = middle + wide * (np.float32([x, y]) @ axes)
-                cv2.ellipse(picture, tuple(int(8 * v) for v in at), (int(8 * across * wide), int(8 * down * wide)),
-                            angle, 0, 360, tone, -1, cv2.LINE_AA, 3)
-            head, near = np.zeros((2, *skin.shape), np.uint8)
-            oval(head, 0, -0.10, 1.95, 2.10, 255)
-            oval(near, 0, 0.67, 1.20, 1.40, 255)
-            oval(near, 0, 2.15, 0.85, 0.75, 255)  # your neck, in the shadow of your chin
-            soft = 2 * max(1, round(0.12 * wide)) + 1
-            for table, zone in zip(self.tables[1:], (head, near)):
-                x, y, w, h = cv2.boundingRect(zone)
-                if w and h:
-                    box = np.s_[y:y + h, x:x + w]
-                    share = cv2.blur(zone[box], (soft, soft))
-                    skin[box] = cv2.add(cv2.multiply(table.take(at[box]), share, scale=1 / 255),
-                                        cv2.multiply(skin[box], cv2.bitwise_not(share), scale=1 / 255))
-            for side in (-0.5, 0.5):  # your eyes stay as they are
-                oval(skin, side, 0.02, 0.21, 0.10, 0)
-        skin = cv2.GaussianBlur(cv2.LUT(cv2.medianBlur(skin, 5), self.CLEAR), (5, 5), 0)
-        return cv2.multiply(skin, cv2.LUT(person, self.PERSON), scale=1 / 255)
+            soft = 2 * max(1, round(0.12 * measure(face)[2])) + 1
+            zones = [(self._ovals(np.zeros_like(skin), face, oval), table) for oval, table in
+                     zip((self.ABOVE, self.FACE, self.NECK), self.tables[1:]) if self.has_hair or oval != self.ABOVE]
+        if len(hands):
+            zones.append((self._arms(np.zeros_like(skin), hands), self.tables[4]))
+        for zone, table in zones:
+            x, y, w, h = cv2.boundingRect(zone)
+            part = np.s_[max(0, y - soft):y + h + soft, max(0, x - soft):x + w + soft]
+            share = cv2.blur(zone[part], (soft, soft))
+            skin[part] = cv2.add(cv2.multiply(cv2.LUT(at[part], table), share, scale=1 / 255),
+                                 cv2.multiply(skin[part], cv2.bitwise_not(share), scale=1 / 255))
+        skin = cv2.multiply(cv2.medianBlur(skin, 3), cv2.LUT(person, self.PERSON), scale=1 / 255)
+        guide = cv2.transform(small, self.way)
+        if self.last is not None:  # it's calmer where the picture hasn't changed
+            still = cv2.LUT(cv2.blur(cv2.absdiff(guide, self.last[1]), (5, 5)), self.CALM)
+            skin = cv2.blendLinear(self.last[0], skin, still, 1 - still)
+        self.last = skin, guide
+        x, y, w, h = cv2.boundingRect(cv2.compare(skin, 40, cv2.CMP_GT))
+        if not w:
+            return (0, 0, 0, 0), None
+        x0, y0 = max(0, x - 2 * self.REACH), max(0, y - 2 * self.REACH)
+        x1, y1 = (min(end, at + 2 * self.REACH) for end, at in zip(skin.shape[::-1], (x + w, y + h)))
+        part, size = np.s_[y0:y1, x0:x1], (2 * self.REACH + 1,) * 2
+        box, wide = (2 * x0, 2 * y0, 2 * (x1 - x0), 2 * (y1 - y0)), (2 * (x1 - x0), 2 * (y1 - y0))
+        # A guided filter: around each spot, skin is `slope` times the picture plus `base`
+        guide, skin = np.float32(guide[part]), cv2.multiply(skin[part], 1 / 255, dtype=cv2.CV_32F)
+        light, much = cv2.blur(guide, size), cv2.blur(skin, size)
+        slope = (cv2.blur(guide * skin, size) - light * much) / (
+            cv2.blur(guide * guide, size) - light * light + self.STEEP ** 2)
+        base = (cv2.blur(much - slope * light, size) - 0.10) / 0.70  # nothing's left where there's hardly any
+        slope, base = cv2.resize(cv2.blur(slope, size) / 0.70, wide), cv2.resize(base, wide)
+        sharp = cv2.transform(half[2 * y0:2 * y1, 2 * x0:2 * x1], self.way)
+        share = cv2.add(cv2.multiply(slope, sharp, slope, dtype=cv2.CV_32F), base, base)
+        return box, np.clip(share, 0, 1, out=share)
 
 
 def clip(corners, at, inside):
@@ -2534,12 +2669,17 @@ def eighths(points):
 
 
 class Smash(Vanishing):
-    """Your skin turns green while the camera shakes and its glass cracks. Then you smash it: the picture falls
-    down in pieces, and nobody's behind them."""
+    """Your eyes light up, and your skin turns green while the camera shakes and its glass cracks. Then you smash it:
+    the picture falls down in pieces, and nobody's behind them."""
 
-    needs_face = True
-    GREEN = np.float32([0.42, 1.0, 0.55]) / 0.80  # in BGR, as bright as 1
-    SPREAD = 0.70  # seconds until all of your skin is green
+    needs_face = wants_hands = True
+    LUMA = np.float32([0.114, 0.587, 0.299])  # how much blue, green and red count for how bright a colour is
+    # What your skin turns into: how bright a spot of it is, in times the usual, and the colour in BGR. Shadows are
+    # cooler, and light on you nearly stays white
+    GREEN = (0, 0.51, 1, 0.44), (0.45, 0.50, 1, 0.54), (1, 0.52, 1, 0.70), (1.5, 0.68, 1, 0.85), (2.3, 0.92, 1, 0.96)
+    LIGHT_UP, SPREAD = 0.16, 0.80  # seconds until your eyes shine, and until all of your skin is green
+    SCALE, MAP, ORIGIN = 56, (9, 7), (4.5, 2.5)  # of the map that says when, in times the distance between your eyes
+    SOFT = 0.22  # how much of the time a spot takes to turn green
     LUNGE = 0.13  # seconds before the camera breaks that you come at it
     FALL = 1.0  # seconds from when it breaks until the last piece is out of the picture
     WEIGHT = 2600.0  # pixels a second that a falling piece gets faster, each second
@@ -2556,15 +2696,16 @@ class Smash(Vanishing):
         self.aim(face)
         _, x0, x1, y0, y1 = self._extent(person)
         self.middle = np.float32([np.clip((x0 + x1) / 2, 0.3 * self.width, 0.7 * self.width), 0.45 * self.height])
-        y = np.arange(0, self.height, 2, dtype=np.float32)[:, None]
-        cloud = cv2.resize(ripples(self.rng, 64, 128, 9, 9), (self.width // 2, self.height // 2))
-        turns = 0.72 * np.clip((y1 - y) / max(60, y1 - y0), 0, 1) + 0.28 * cloud
-        self.turns = (255 * turns).astype(np.uint8)  # when each spot of your skin turns green
+        wide = float(np.clip((y1 - y0) / 6, 20, 200))  # where your face could be, if it's never found
+        self.place = np.float32([(x0 + x1) / 2, y0 + 1.5 * wide]), np.eye(2, dtype=np.float32), wide
+        self.turns, (self.glow, self.lids) = None, self._draw_eyes()
+        self.eyes, self.strange, self.awake = np.zeros((2, 2), np.float32), 0, 0.0
+        self.canvas = np.zeros_like(room)  # new memory for each picture takes time
         self.shine = float(np.clip(0.35 + room[::8, ::8].mean() / 130, 0.45, 1))  # glass is duller in the dark
         self.edge = tuple(float(tone) for tone in self.shine * self.GLINT)
         self.skin, self.again, self.cracks = Skin(), 0.0, []
-        # One at a time, so that no picture takes long
-        self.work = [self._crack, self._learn, *(partial(self._split, reach) for reach in self.REACH)]
+        first, *later = (partial(self._split, reach) for reach in self.REACH)
+        self.work = [self._crack, self._learn, first, self._grow_veins, *later]  # a bit in each picture, or it jerks
         self.shards, self.lines = [], []
 
     def aim(self, face):
@@ -2573,6 +2714,10 @@ class Smash(Vanishing):
             face = np.float32(face)
             jump = self.face is None or np.linalg.norm(face[0] - self.face[0]) > np.linalg.norm(face[0] - face[1])
             self.face = face if jump else self.face + 0.6 * (face - self.face)
+
+    def behind(self, hands):
+        """Your hands turn green too, and they can be in other light than your face."""
+        self.fingers = [hand[3] for hand in hands.values()]
 
     @property
     def finished(self):
@@ -2585,14 +2730,16 @@ class Smash(Vanishing):
             return self.room.copy()
         if self.frozen is None:
             self.person = self.person if person is None else person
-            half = self.width // 2, self.height // 2
-            self.small = cv2.resize(frame, half, interpolation=cv2.INTER_AREA)
-            outline = cv2.resize(self.person, half, interpolation=cv2.INTER_NEAREST)
-            self.outline = cv2.convertScaleAbs(outline, alpha=255)
-            if self.work:
-                self.work.pop(0)()
-            elif not self.skin.sure and self.face is not None and self.clock > self.again:
+            quarter = self.width // 4, self.height // 4
+            self.half = cv2.resize(frame, (self.width // 2, self.height // 2), interpolation=cv2.INTER_AREA)
+            self.small = cv2.resize(self.half, quarter, interpolation=cv2.INTER_AREA)
+            self.outline = cv2.convertScaleAbs(cv2.resize(self.person, quarter), alpha=255)
+            more = self.face is not None and not self.skin.sure or len(self.fingers) > self.skin.hands
+            if not self.work and more and self.clock > self.again:
                 self._learn()
+            for _ in range(1 if dt < 0.05 else 2):  # there's more time if the webcam is slow
+                if self.work:
+                    self.work.pop(0)()
             picture = self._shake(self._turn_green(frame))
             if self.clock < self.breaks:
                 return self._draw_cracks(picture)
@@ -2603,42 +2750,141 @@ class Smash(Vanishing):
 
     # -- until it breaks
 
+    def _small_places(self):
+        """Your face and hands in a picture of a quarter of the size."""
+        return None if self.face is None else self.face / 4, [np.float32(flat) / 4 for flat in self.fingers]
+
     def _learn(self):
-        """Your skin's colour, and what each brightness of it becomes. It keeps its shading, and light on it stays
-        light."""
+        """What your skin looks like, and which colours it turns into."""
         self.again = self.clock + 0.2
-        self.skin.learn(self.small, self.outline, None if self.face is None else self.face / 2)
-        tone = np.maximum(12, self.skin.tone)
-        light = float(tone @ np.float32([0.114, 0.587, 0.299]))
-        green = self.GREEN * (36 * (1 - np.exp(-light / 40)) + 0.53 * light)
-        at = np.arange(256, dtype=np.float32)[:, None] / tone
-        table = green * np.where(at < 1, at ** 1.12, np.minimum(at, 1.15)) + np.maximum(0, at - 1.15) * tone * 0.8
-        self.green = np.clip(table, 0, 255).astype(np.uint8)[None]
+        self.skin.learn(self.small, self.outline, *self._small_places())
+        tone = np.maximum(10, self.skin.tone)
+        light = float(tone @ self.LUMA)
+        blue, green, red = np.eye(3, dtype=np.float32) / tone
+        grey, redder, bluer = self.LUMA / light, red - green, blue - green
+        # This gives 100 for the usual colour of your skin. Lips and knuckles get darker instead of redder, and blue
+        # light on you stays a bit blue
+        self.mix = 100 * np.float32([grey - 0.20 * redder + 0.35 * bluer, grey - 0.20 * redder, grey - 0.05 * redder])
+        at, stops = np.arange(256) / 100, np.float32(self.GREEN).T
+        tones = np.stack([np.interp(at, stops[0], stop) for stop in stops[1:]], -1)
+        tones **= 1 + 0.45 * np.clip((115 - light) / 65, 0, 1)  # dark colours need more green, or they look grey
+        bright = np.where(at < 1, at ** 1.2, 1 + 1.2 * (at - 1)) * (36 * (1 - np.exp(-light / 40)) + 0.45 * light)
+        self.green = np.clip(tones / (tones @ self.LUMA)[:, None] * bright[:, None], 0, 255).astype(np.uint8)[None]
+
+    def _grow_veins(self):
+        """When each spot of your skin turns green, as a map of your face that moves with it. It starts on your hands
+        and in the veins of your neck, spreads from them, and your forehead is last."""
+        rng, scale, (wide, tall) = self.rng, self.SCALE, self.MAP
+        lines = np.full((tall * scale, wide * scale), 255, np.uint8)
+        veins = [(np.float32([x, 3.0]), 0.35 * x - np.pi / 2, 4.6, 3) for x in np.linspace(-0.9, 0.9, 7)]
+        while veins:
+            start, way, far, thick = veins.pop()
+            many = max(2, int(far / 0.12))
+            ways = way + np.convolve(rng.normal(0, 0.9, many + 4), np.ones(5) / 5, "valid")
+            line = start + 0.12 * np.cumsum(np.stack([np.cos(ways), np.sin(ways)], 1), axis=0)
+            cv2.polylines(lines, [eighths(scale * (line + self.ORIGIN))], False, 0, thick, cv2.LINE_8, 3)
+            for i in rng.integers(1, many, (0, 0, 4, 8)[thick]):
+                aside = rng.choice((-1, 1)) * rng.uniform(0.5, 0.9)
+                veins.append((line[i], ways[i] + aside, far * rng.uniform(0.25, 0.5), thick - 1))
+        away = np.sqrt(np.minimum(1, cv2.distanceTransform(lines, cv2.DIST_L2, 3) / (0.30 * scale)))
+        x = np.abs(np.arange(wide * scale, dtype=np.float32) / scale - self.ORIGIN[0])
+        y = np.arange(tall * scale, dtype=np.float32)[:, None] / scale - self.ORIGIN[1]
+        beside = smoothstep((x - 1.3) / 0.5)  # that isn't your face any more
+        cloud = cv2.resize(ripples(rng, 64, 64, 6, 6), lines.shape[::-1], interpolation=cv2.INTER_CUBIC)
+        turns = 0.50 * np.clip((2.6 - y) / 3.6, 0, 1) + 0.35 * away + 0.15 * cloud
+        self.turns = np.clip(255 * (turns + (0.4 * cloud - turns) * beside), 0, 255).astype(np.uint8)
+
+    def _draw_eyes(self):
+        """The light of both eyes, and what's not skin around them. There are 64 pixels between them."""
+        x, y = np.float32(np.meshgrid(np.arange(-77, 78), np.arange(-39, 40))) / 64
+        x = np.abs(x) - 0.5
+        far = np.hypot(x, y)
+        iris = np.exp(-(np.hypot(x, 1.1 * y) / 0.085) ** 4) * smoothstep((y + 0.10) / 0.05)  # under your upper lid
+        bloom = 0.38 * np.exp(-(far / 0.15) ** 2) + 0.17 * np.exp(-(far / 0.40) ** 2)
+        bloom *= smoothstep((0.6 - far) / 0.25)
+        glow = iris[..., None] * np.float32([55, 165, 60]) + bloom[..., None] * np.float32([40, 225, 60])
+        lids = smoothstep((1 - np.hypot(x / 0.19, y / 0.075)) / 0.35)
+        return np.clip(glow, 0, 255).astype(np.uint8), lids
+
+    def _look_for_eyes(self, frame):
+        """Where your eyes are now, counted from the points of your face. If that isn't sure, or if you close them,
+        they go out."""
+        sure = 0.0
+        if self.face is not None:
+            spots, sure = irises(frame, self.face)
+            moved = (spots - self.face[:2]) / measure(self.face)[2] - self.eyes
+            strange = self.awake > 0.1 and np.linalg.norm(moved, axis=1).max() > 0.09
+            self.strange = self.strange + 1 if strange and sure > 0.5 else 0
+            if sure <= 0.5 or strange and self.strange < 4:  # they don't jump, so it's probably something else
+                sure = 0.0
+            else:
+                self.eyes += moved * (0.5 if self.awake > 0.1 and not strange else 1)
+        self.awake += (0.4 if sure > self.awake else 0.3) * (sure - self.awake)
+        self.shows = self.awake * float(smoothstep(self.clock / self.LIGHT_UP))
+
+    def _place_eyes(self):
+        """The light of your eyes and what's not skin there, and the left and top edge of both in the picture."""
+        right, left = self.face[:2] + self.eyes * measure(self.face)[2]
+        across = (left - right) / 64
+        move = np.float32([[across[0], -across[1], 0], [across[1], across[0], 0]])
+        move[:, 2] = (right + left) / 2 - move[:, :2] @ (77, 39)
+        ends = np.float32([(0, 0, 1), (154, 0, 1), (0, 78, 1), (154, 78, 1)]) @ move.T
+        x0, y0 = np.maximum(0, np.floor(ends.min(axis=0))).astype(int)
+        x1, y1 = np.minimum((self.width, self.height), np.ceil(ends.max(axis=0))).astype(int)
+        if x1 - x0 < 1 or y1 - y0 < 1:
+            return None
+        move[:, 2] -= x0, y0
+        size = int(x1 - x0), int(y1 - y0)
+        return int(x0), int(y0), cv2.warpAffine(self.glow, move, size), cv2.warpAffine(self.lids, move, size)
 
     def _turn_green(self, frame):
-        """Your skin, from the bottom to the top."""
-        if self.skin.tables is None:
-            return frame
-        skin = self.skin.find(self.small, self.outline, None if self.face is None else self.face / 2)
-        done, front = 1.12 * self.clock / min(self.SPREAD, 0.6 * self.breaks), None
-        if done < 1.12:
-            shown = cv2.LUT(self.turns, np.clip(255 / 0.12 * (done - self.LEVELS), 0, 255).astype(np.uint8))
-            front = cv2.multiply(skin, cv2.bitwise_not(shown), scale=1 / 255)
-            front = cv2.blur(cv2.multiply(front, shown, scale=1.4 / 255), (9, 9))  # brighter where it's just turning
-            skin = cv2.multiply(skin, shown, scale=1 / 255)
-        x, y, w, h = cv2.boundingRect(skin)
-        if not w or not h:
-            return frame
-        box, size = np.s_[2 * y:2 * (y + h), 2 * x:2 * (x + w)], (2 * w, 2 * h)
-        share = cv2.resize(skin[y:y + h, x:x + w], size, interpolation=cv2.INTER_LINEAR)
-        share = cv2.multiply(share, 1 / 255, dtype=cv2.CV_32F)
-        you = cv2.blendLinear(cv2.LUT(frame[box], self.green), frame[box], share, cv2.subtract(1.0, share))
-        if front is not None:
-            front = cv2.resize(front[y:y + h, x:x + w], size, interpolation=cv2.INTER_LINEAR)
-            you = cv2.add(you, cv2.merge([cv2.convertScaleAbs(front, alpha=much) for much in (0.35, 1.0, 0.45)]))
-        picture = frame.copy()
-        picture[box] = you
+        """Your skin and the light in your eyes."""
+        self._look_for_eyes(frame)
+        there = self._place_eyes() if self.shows > 0.02 else None
+        picture = self.canvas
+        np.copyto(picture, frame)
+        if self.turns is not None:
+            (x, y, w, h), share = self.skin.find(self.half, self.small, self.outline, *self._small_places())
+            if w:  # what changes is added to the picture, so it stays as sharp as it is
+                before = self.half[y:y + h, x:x + w]
+                share = self._spread(share, x, y, w, h)
+                if there:  # your eyes aren't skin
+                    left, top, lids = there[0] // 2 - x, there[1] // 2 - y, there[3][::2, ::2]
+                    part = share[max(0, top):max(0, top + len(lids)), max(0, left):max(0, left + lids.shape[1])]
+                    part *= 1 - self.awake * lids[max(0, -top):, max(0, -left):][:part.shape[0], :part.shape[1]]
+                green = cv2.addWeighted(cv2.transform(before, self.mix), 1, self._shape(x, y, w, h), 1, -128)
+                green = cv2.blendLinear(cv2.LUT(green, self.green), before, share, cv2.subtract(1.0, share))
+                more = cv2.resize(cv2.subtract(green, before, dtype=cv2.CV_16S), (2 * w, 2 * h))
+                part = picture[2 * y:2 * (y + h), 2 * x:2 * (x + w)]
+                cv2.add(part, more, part, dtype=cv2.CV_8U)
+        if there:
+            x, y, glow, lids = there
+            part = picture[y:y + len(lids), x:x + lids.shape[1]]
+            cv2.add(part, cv2.convertScaleAbs(glow, alpha=self.shows), part)
         return picture
+
+    def _spread(self, share, x, y, w, h):
+        """How green each pixel of this box in the picture of half the size is by now, if this much of it is skin."""
+        done = self.clock / min(self.SPREAD, 0.6 * self.breaks)
+        if done >= 1:
+            return share
+        middle, axes, wide = self.place if self.face is None else measure(self.face)
+        turn = axes.T * wide / (2 * self.SCALE)
+        move = np.column_stack([turn, middle / 2 - (x, y) - turn @ self.ORIGIN * self.SCALE]).astype(np.float32)
+        when = cv2.warpAffine(self.turns, move, (w, h), borderMode=cv2.BORDER_REPLICATE)
+        shown = smoothstep((done - self.LEVELS * (1 - self.SOFT)) / self.SOFT).astype(np.float32)
+        return cv2.multiply(share, cv2.LUT(when, shown))
+
+    def _shape(self, x, y, w, h):
+        """Lights and shadows on you, compared with what's around them, so that they get stronger. 128 is neither."""
+        box = np.s_[y // 2:(y + h) // 2, x // 2:(x + w) // 2]
+        wide = (self.place if self.face is None else measure(self.face))[2]
+        size = (2 * max(1, round(0.05 * wide)) + 1,) * 2
+        skin = cv2.multiply(self.skin.last[0][box], 1 / 255, dtype=cv2.CV_32F)
+        grey = cv2.transform(self.small[box], self.mix[1:2]).astype(np.float32)
+        around = cv2.blur(grey * skin, size) / (cv2.blur(skin, size) + 0.05)
+        shape = np.clip(128 + 1.1 * (grey - around) * skin, 0, 255).astype(np.uint8)
+        return cv2.resize(cv2.merge([shape] * 3), (w, h))
 
     def _shake(self, picture):
         """The slam makes the camera jump, and then it trembles more and more. Just before the end you come at it."""

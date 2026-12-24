@@ -552,6 +552,8 @@ class MSeeYou:
             if self.effect.needs_person:
                 if fresh:
                     self.you = self.eyes.you(frame, hands)
+                    if self.effect.wants_hands:
+                        self.effect.behind(dict(enumerate(hand for _, hand in self.eyes.lately)))
                 person = self.you
             if self.effect.needs_face:
                 self.effect.aim(self.eyes.face(frame))

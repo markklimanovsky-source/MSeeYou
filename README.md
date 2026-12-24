@@ -16,7 +16,7 @@ Make a character's gesture, disappear the way they would, and leave the call:
 | **Invisible Woman** | Hold both open palms up to the camera, like her force field | You turn to glass that bends the room behind you. A faint blue outline stays for a moment, then fades |
 | **The Thing** | Punch your fist into your open palm | Orange rock spreads over you from your hands. Then it cracks, and all of it comes crashing down |
 | **Spider-Man** | Make his web sign: index and little finger up, and the two between them folded onto your palm | A web shoots at the camera and sticks to it. When it falls off, nobody's there |
-| **Hulk** | Raise both fists, then slam them down | Your skin turns green while the camera shakes and cracks. Then you smash it, the picture falls down in pieces, and nobody's behind them |
+| **Hulk** | Raise both fists, then slam them down | Your eyes light up, and green creeps over your skin while the camera shakes and cracks. Then you smash it, the picture falls down in pieces, and nobody's behind them |
 | **Black Panther** | Cross your arms on your chest, with both fists up | Purple light rushes into your arms, faster and faster. Then a shock wave bursts out, carries you off, and leaves an empty room |
 | **Vision** | Hold a fingertip to the middle of your forehead | An Infinity Stone lights up there and shines from behind your finger. From it you turn see-through, and then you sink through the floor |
 | **Captain America** | Salute, with a flat hand at your eyebrow | A shield flies in from the side and past behind you. Then it comes back, slows down as it spins past the camera and flies on. Nobody's there behind it |
@@ -236,7 +236,7 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
 - Then slam them down together, fast, as if onto a table. They may leave the picture.
 - One fist, open hands, or letting your arms sink doesn't count.
 - Your own face teaches it your skin's colour. So it works best when your face is in the picture, and with
-  some light on it.
+  some light on it. Your eyes only light up if MSeeYou finds them, and not while they're closed.
 
 **Black Panther**
 

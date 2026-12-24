@@ -19,9 +19,8 @@ import numpy as np
 import sound
 import voice
 import winbits
-from effect import (Bifrost, Dust, Flames, Glass, Glyph, Illusion, OpticBlast, Phasing, Portal, Rewind,
-                    Rocks, Room, Shield, Shockwave, Shrink, Skin, Smash, Stretch, Throw, Vanishing,
-                    Web)
+from effect import (Bifrost, Dust, Flames, Glass, Glyph, Illusion, OpticBlast, Phasing, Portal, Rewind, Rocks,
+                    Room, Shield, Shockwave, Shrink, Skin, Smash, Stretch, Throw, Vanishing, Web, irises)
 from entrance import Entrance, Film
 from hands import (FINGERS, BurstDetector, CatchDetector, CrossDetector, FlipDetector, ForeheadDetector, HeldHand,
                    PalmsDetector, PinchDetector, PullDetector, PunchDetector, RingDetector, SaluteDetector,
@@ -2021,12 +2020,54 @@ def portrait(skin, hair, clothes):
     return room, frame, cv2.GaussianBlur((parts > 0).astype(np.float32), (9, 9), 0), parts == 2
 
 
+def with_eyes(frame, look, face, kind="open", iris=(32, 26, 24), aside=0.0):
+    """Brows and eyes for that portrait, at these points of the face. They can look a bit to one side, and be closed,
+    or there are only brows."""
+    skin, hair, _ = (np.float32(colour) for colour in look)
+    wide, picture = float(np.linalg.norm(face[1] - face[0])), frame.astype(np.float32)
+    across = (face[1] - face[0]) / wide
+    down, angle = np.float32([-across[1], across[0]]), float(np.degrees(np.arctan2(across[1], across[0])))
+
+    def oval(at, tall, tone, ends=(0, 360), thick=-1):
+        cv2.ellipse(picture, np.int32(16 * at).tolist(), (int(16 * tall[0] * wide), int(16 * tall[1] * wide)), angle,
+                    *ends, tuple(float(v) for v in tone), thick, cv2.LINE_AA, 4)
+    dim = 0.35 if skin.max() < 75 else 1.0
+    for at in face[:2]:
+        oval(at - 0.30 * wide * down, (0.27, 0.045), hair)
+        if kind == "closed":
+            oval(at - 0.02 * wide * down, (0.19, 0.06), 0.35 * skin, (0, 180), max(1, int(0.03 * wide)))
+        if kind == "open":
+            white = np.zeros(frame.shape[:2], np.float32)
+            cv2.ellipse(white, np.int32(16 * at).tolist(), (int(16 * 0.19 * wide), int(16 * 0.085 * wide)), angle, 0,
+                        360, 1.0, -1, cv2.LINE_8, 4)
+            ball = np.zeros_like(picture) + dim * np.float32([175, 182, 190])
+            cv2.circle(ball, np.int32(16 * (at + aside * wide * across)).tolist(), int(16 * 0.085 * wide),
+                       tuple(dim * tone for tone in iris), -1, cv2.LINE_8, 4)
+            picture = np.where(white[..., None] > 0, ball, picture)
+            oval(at, (0.195, 0.09), 0.3 * hair + 0.1 * skin, (190, 350), max(1, int(0.035 * wide)))
+    picture = cv2.GaussianBlur(picture, (0, 0), 0.02 * wide)
+    return np.clip(picture + np.random.default_rng(3).normal(0, 3, picture.shape), 0, 255).astype(np.uint8)
+
+
 class Smashes(unittest.TestCase):
     LOOKS = {"pale": ((165, 185, 225), (95, 150, 190), (235, 236, 238)),  # skin, hair and clothes
              "tanned": ((95, 125, 185), (30, 38, 55), (50, 45, 170)),
              "brown": ((60, 85, 135), (18, 18, 20), (150, 178, 200)),
              "dark": ((40, 55, 90), (15, 15, 17), (150, 150, 155)),
              "in the dark": ((38, 48, 70), (10, 12, 16), (45, 25, 20))}
+    FIST = {"Left": (None, 0, 0, np.float32([
+        (420, 645), (392, 632), (380, 612), (388, 595), (404, 590), (398, 572), (396, 580), (400, 596), (402, 610),
+        (414, 564), (413, 576), (415, 594), (416, 610), (430, 566), (430, 578), (430, 595), (430, 611), (446, 576),
+        (446, 586), (444, 600), (442, 612)]))}
+
+    @staticmethod
+    def colour(picture, x, y, size=10):
+        return picture[y - size:y + size, x - size:x + size].reshape(-1, 3).mean(axis=0)
+
+    def green(self, picture, x, y, size=10):
+        """How much greener than blue or red it is there: 1 is neither."""
+        blue, green, red = self.colour(picture, x, y, size)
+        return green / max(blue, red)
 
     def test_your_skin_turns_green_and_then_the_picture_falls_down(self):
         room, frame, mask, _ = portrait(*self.LOOKS["tanned"])
@@ -2034,8 +2075,10 @@ class Smashes(unittest.TestCase):
         before = frame.copy()
         while not effect.finished:
             self.assertLess(effect.clock, 4)
+            self.assertEqual(effect.needs_face, effect.clock < effect.breaks)
             if effect.needs_face:
                 effect.aim(FACE)
+                effect.behind(self.FIST)
             start = time.perf_counter()
             picture = effect.step(frame, mask.copy() if effect.needs_person else None, 1 / FPS)
             times.append(1000 * (time.perf_counter() - start))
@@ -2046,20 +2089,16 @@ class Smashes(unittest.TestCase):
             seen[round(effect.clock, 1)] = picture
         np.testing.assert_array_equal(frame, before)
         print(f"\n  smash: {np.median(times):.1f} ms typical, {max(times):.1f} ms worst")
-
-        def colour(now, x, y, size=12):
-            return seen[now][y - size:y + size, x - size:x + size].reshape(-1, 3).mean(axis=0)
-
-        def green(now, x, y):
-            blue, middle, red = colour(now, x, y)
-            return middle > 1.3 * max(blue, red)
-        fist, face, neck, shirt = (420, 600), (600, 330), (640, 440), (760, 640)
-        self.assertTrue(green(0.3, *fist))  # from the bottom...
-        self.assertFalse(green(0.3, 640, 240))  # ...to the top
-        for at in (fist, face, neck, (640, 240)):
-            self.assertTrue(green(1.0, *at), at)
-        for at in (shirt, (640, 185)):  # your clothes and hair stay as they are
-            np.testing.assert_allclose(colour(0.6, *at), before[at[1], at[0]], atol=25)
+        hand, neck, cheek, forehead = (420, 605, 25), (640, 430, 25), (590, 340, 25), (640, 235, 15)
+        shirt, hair = (760, 640, 12), (640, 185, 12)
+        self.assertGreater(min(self.green(seen[0.3], *at) for at in (hand, neck)), 0.95)  # from your hands and neck...
+        self.assertLess(max(self.green(seen[0.2], *at) for at in (cheek, forehead)), 0.9)
+        self.assertLess(self.green(seen[0.3], *forehead), 0.9)
+        self.assertGreater(self.green(seen[0.4], *cheek), self.green(seen[0.4], *forehead) + 0.1)  # ...to the top
+        for at in (hand, neck, cheek, forehead):
+            self.assertGreater(self.green(seen[1.0], *at), 1.25, at)
+        for at in (shirt, hair):  # they stay as they are
+            np.testing.assert_allclose(self.colour(seen[1.0], *at), self.colour(before, *at), atol=20)
 
         def changed(now, rows):
             return (np.abs(seen[now][rows].astype(int) - room[rows]).max(axis=2) > 30).mean()
@@ -2067,22 +2106,105 @@ class Smashes(unittest.TestCase):
         self.assertLess(changed(2.2, np.s_[:200]), 0.03)  # the top is gone first, because it all goes down
         self.assertGreater(changed(2.2, np.s_[500:]), 0.01)
 
+    def still(self, effect, frame, mask, face, hands, until):
+        """The picture at that moment, as if nothing shook or cracked."""
+        with mock.patch.object(Smash, "_shake", lambda self, picture: picture), \
+                mock.patch.object(Smash, "_draw_cracks", lambda self, picture: picture):
+            while effect.clock < until:
+                effect.aim(face)
+                effect.behind(hands)
+                picture = effect.step(frame, mask, 1 / FPS)
+        return picture.astype(int)
+
+    def test_it_keeps_your_own_light_and_shadows(self):
+        for name, look in self.LOOKS.items():
+            room, frame, mask, skin = portrait(*look)
+            shadow = cv2.GaussianBlur(np.float32(np.hypot(*np.mgrid[-330:390, -660:620]) < 28), (0, 0), 6)
+            frame = (frame * (1 - 0.45 * shadow[..., None])).astype(np.uint8)
+            picture = self.still(Smash(room, mask, 1, 2.0, seed=1, face=FACE), frame, mask, FACE, {}, 1.2)
+            for at in ((600, 350, 15), (640, 420, 15), (640, 245, 12)):
+                self.assertGreater(self.green(picture, *at), 1.25, (name, at))
+            dark, light = (self.colour(picture, x, 330)[1] / self.colour(frame, x, 330)[1] for x in (660, 580))
+            self.assertLess(dark, 1.05 * light, name)  # what's darker than the rest of you stays darker
+            self.assertLess(self.colour(picture, 660, 330).sum(), 0.75 * self.colour(picture, 580, 330).sum())
+            much = picture.sum(axis=2)[skin].mean() / frame.sum(axis=2)[skin].mean()
+            self.assertTrue(0.6 < much < 1.15, (name, much))  # you don't shine, also not in the dark
+            away = cv2.distanceTransform((mask == 0).astype(np.uint8), cv2.DIST_L2, 5)
+            off = np.abs(picture - frame.astype(int)).max(axis=2)
+            self.assertLess(off[(away > 0) & (away < 5)].mean(), 3, name)  # nobody can see that
+            self.assertEqual(off[away > 25].max(), 0, name)
+
+    def test_your_eyes_light_up_first_and_only_when_theyre_open(self):
+        for name, look in self.LOOKS.items():
+            for kind in ("open", "closed"):
+                room, frame, mask, _ = portrait(*look)
+                frame = with_eyes(frame, look, FACE, kind)
+                face = FACE + 0
+                face[:2] += [(-5, 9), (-9, 6)]  # it's never exact
+                effect = Smash(room, mask, 1, 2.0, seed=1, face=face)
+                early = self.still(effect, frame, mask, face, {}, 0.2)
+                more = [self.colour(early, x, y, 4) - self.colour(frame, x, y, 4) for x, y in FACE[:2].astype(int)]
+                late = self.still(effect, frame, mask, face, {}, 1.0)
+                if kind == "open":
+                    self.assertGreater(np.min(more, axis=0)[1], 90, name)
+                    self.assertLess(self.green(early, 640, 350), 0.95)  # your face isn't green yet
+                    self.assertGreater(self.colour(late, *FACE[1].astype(int), 4)[1], 150)
+                else:
+                    self.assertLess(np.max(more), 25, name)
+                for x, y in FACE[:2].astype(int):  # it's not at your brows either
+                    self.assertLess((self.colour(early, x, y - 24, 4) - self.colour(frame, x, y - 24, 4))[1], 50, name)
+
+    def test_where_your_irises_are(self):
+        rng = np.random.default_rng(8)
+        for name, look in self.LOOKS.items():
+            _, frame, _, _ = portrait(*look)
+            dark = (32, 26, 24), (35, 45, 58)
+            for i, iris in enumerate(dark if look[0][1] < 100 else (*dark, (120, 95, 70), (75, 95, 80))):
+                for size, tilt in ((1.0, 0), (0.6, 12), (1.4, -20)):
+                    turn = cv2.getRotationMatrix2D((640, 300), tilt, size)
+                    turned = cv2.warpAffine(frame, turn, (1280, 720), borderMode=cv2.BORDER_REPLICATE)
+                    face = np.float32(FACE @ turn[:, :2].T + turn[:, 2])
+                    wide, aside = np.linalg.norm(face[1] - face[0]), rng.uniform(-0.06, 0.06)
+                    points = face + 0
+                    points[:2] += wide * (rng.normal(0, 0.05, 2) + (0, 0.08) + rng.normal(0, 0.02, (2, 2)))
+                    spots, sure = irises(with_eyes(turned, look, face, "open", iris, aside), points)
+                    at = face[:2] + aside * (face[1] - face[0])
+                    self.assertLess(np.linalg.norm(spots - at, axis=1).max(), 0.1 * wide, (name, i, size))
+                    self.assertGreater(sure, 0.6, (name, i, size))
+                    for kind, limit in (("closed", 0.3), ("none", 1.01 if look[1][1] < 100 else 0.3)):
+                        _, sure = irises(with_eyes(turned, look, face, kind), points)
+                        self.assertLess(sure, limit, (name, kind, size))
+        for face in (FACE - 5000, FACE * 0 + 50, FACE * (0, 1), FACE * 3):  # it mustn't fail
+            spots, sure = irises(frame, face.astype(np.float32))
+            self.assertTrue(np.isfinite(spots).all() and 0 <= sure <= 1)
+
     def test_only_skin_turns_green(self):
-        for look, colours in self.LOOKS.items():
-            _, frame, mask, skin = portrait(*colours)
-            small = cv2.resize(frame, (640, 360), interpolation=cv2.INTER_AREA)
-            outline = cv2.convertScaleAbs(cv2.resize(mask, (640, 360)), alpha=255)
-            skin = cv2.resize(skin.astype(np.uint8), (640, 360), interpolation=cv2.INTER_NEAREST)
-            finder = Skin()
-            finder.learn(small, outline, FACE / 2)
-            self.assertTrue(finder.sure)
-            found, grown = finder.find(small, outline, FACE / 2) / 255, np.ones((9, 9), np.uint8)
-            self.assertGreater(found[cv2.erode(skin, grown) > 0].mean(), 0.9, look)
-            others = cv2.erode((outline > 250).astype(np.uint8), grown) - cv2.dilate(skin, grown).clip(0, 1) == 1
-            self.assertLess(found[others].mean(), 0.05, look)
-            self.assertEqual(found[outline == 0].max(), 0)  # nothing in the room
-            for x, y in (FACE[:2] / 2).astype(int):
-                self.assertLess(found[y, x], 0.35)  # your eyes
+        for name, look in self.LOOKS.items():
+            _, frame, mask, skin = portrait(*look)
+            for light, hands in ((None, ()), ((1.1, 1.0, 0.85), [hand[3] / 4 for hand in self.FIST.values()])):
+                if hands:  # your hand's in other light than your face
+                    frame[500:, :520] = np.clip(frame[500:, :520] * np.float32(light), 0, 255).astype(np.uint8)
+                half, small = (cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
+                               for size in ((640, 360), (320, 180)))
+                outline = cv2.convertScaleAbs(cv2.resize(mask, (320, 180), interpolation=cv2.INTER_AREA), alpha=255)
+                finder = Skin()
+                finder.learn(small, outline, FACE / 4, hands)
+                self.assertEqual((finder.sure, finder.hands), (True, len(hands)))
+                nothing = finder.find(half, small, 0 * outline, FACE / 4, hands)
+                self.assertEqual(nothing, ((0, 0, 0, 0), None))
+                finder.last = None
+                (x, y, w, h), share = finder.find(half, small, outline, FACE / 4, hands)
+                self.assertEqual((share.shape, share.dtype), ((h, w), np.float32))
+                found, grown = np.zeros((360, 640), np.float32), np.ones((17, 17), np.uint8)
+                found[y:y + h, x:x + w] = share
+                found = cv2.resize(found, (1280, 720))
+                inside = cv2.erode(skin.astype(np.uint8), grown) > 0
+                self.assertGreater(found[inside].mean(), 0.9, name)
+                self.assertGreater(found[570:630, 392:448].mean(), 0.7, (name, len(hands)))
+                others = cv2.erode((mask > 0.98).astype(np.uint8), grown) - cv2.dilate(skin.astype(np.uint8), grown)
+                self.assertLess(found[others == 1].mean(), 0.05, name)
+                room = cv2.dilate(mask, np.ones((51, 51), np.uint8)) == 0
+                self.assertEqual(found[room].max(), 0)
 
     def test_slow_steps_and_anyone_anywhere(self):
         room, frame, mask, _ = portrait(*self.LOOKS["pale"])
@@ -2091,16 +2213,20 @@ class Smashes(unittest.TestCase):
         tiny = np.zeros_like(mask)
         tiny[300:312, 700:709] = 1
         faces = (None,), (FACE,), (None, None, FACE), (FACE - (560, 0), None), (FACE + (560, 300),), (FACE * 0 + 50,)
+        far = {"Right": (None, 0, 0, self.FIST["Left"][3] + (900, 400))}
+        hands = {}, self.FIST, {**self.FIST, **far}, far, {"Left": (None, 0, 0, np.zeros((21, 2)))}
         for i, who in enumerate((np.zeros_like(mask), np.ones_like(mask), corner, corner[:, ::-1].copy(), tiny, mask)):
             for j, face in enumerate(faces):
                 effect = Smash(room, who, (-1) ** j, 0.8 + 0.3 * j, seed=i + 7 * j, face=face[0])
                 steps = 0
-                while not effect.finished:
-                    self.assertLess(effect.clock, 5)
-                    if effect.needs_face:
-                        effect.aim(face[min(steps, len(face) - 1)])
-                    picture = effect.step(frame, who if effect.needs_person else None, (0.1, 1 / 12, 0.4)[j % 3])
-                    steps += 1
+                with np.errstate(invalid="raise", divide="raise", over="raise"):
+                    while not effect.finished:
+                        self.assertLess(effect.clock, 5)
+                        if effect.needs_face:
+                            effect.aim(face[min(steps, len(face) - 1)])
+                            effect.behind(hands[(i + j + steps // 3) % len(hands)])
+                        picture = effect.step(frame, who if effect.needs_person else None, (0.1, 1 / 12, 0.4)[j % 3])
+                        steps += 1
                 np.testing.assert_array_equal(picture, room)
 
 
@@ -3455,6 +3581,7 @@ class Leaving(unittest.TestCase):
         eyes.you.side_effect = lambda frame, hands=None: self.mask
         eyes.hands.side_effect = lambda frame: self.hands()
         eyes.face.side_effect = lambda frame: None
+        eyes.lately = []
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.beeps = mock.Mock()  # or everyone at this PC would hear them
@@ -3732,6 +3859,10 @@ class Leaving(unittest.TestCase):
             self.run_for(0.4)
             self.assertEqual((self.app.state, self.presses), (state, []))
         self.assertIsInstance(self.app.effect, Smash)
+        eyes.lately = [(self.now, hand) for hand in raised(0).values()]  # they're known anyway, so nobody looks again
+        looked = eyes.hands.call_count
+        self.run_for(0.2)
+        self.assertEqual((len(self.app.effect.fingers), eyes.hands.call_count), (2, looked))
         self.run_for(6)
         self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
 
