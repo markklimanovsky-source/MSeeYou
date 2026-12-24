@@ -437,7 +437,7 @@ class MSeeYou:
                 self.say("The camera has been moved. Save the background again in Settings", 15)
         if film and not film.checked:
             film.checked, before = True, Room(WIDTH, HEIGHT)
-            before.set([film.picture(0)])
+            before.set([film.room])
             if before.moved(now, person):
                 self.say("The camera has been moved. Record yourself coming in again", 15)
 

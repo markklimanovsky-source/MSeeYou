@@ -2907,6 +2907,18 @@ class Rewinds(unittest.TestCase):
             gone = [np.abs(at(when) - room // 2).mean() for when in np.arange(2.75, 3.4, 1 / FPS)]
             self.assertLess(np.abs(np.diff(gone)).max(), 0.35 * max(gone) + 1)
 
+    def test_nothing_fades_after_you_have_left(self):
+        room, frame, mask = scene()
+        saved = cv2.rectangle(room.copy(), (60, 380), (330, 719), (20, 20, 20), -1)  # your chair stood there then
+        effect = Rewind(saved, mask, 1, self.Past(room), self.TICKS, self.glyph)
+        self.assertLess(np.abs(effect.room.astype(int) - room).mean(), 3)  # what's left is the room in your film
+        with mock.patch.object(self.glyph, "draw"):
+            at, _ = self.run_through(effect, frame)
+        light = np.maximum(effect.room, 1).astype(float)
+        for when in np.arange(2.82, 3.45, 1 / FPS):  # only the light of the spell goes away
+            shades = (at(when) / light)[effect.room.min(axis=2) > 60]
+            self.assertLess(shades.std(axis=0).max(), 0.02, when)
+
     def test_the_glyph_turns_smoothly_and_only_gets_slower(self):
         from characters import DoctorStrange
         room, frame, mask = scene()
@@ -3022,8 +3034,8 @@ class Entrances(unittest.TestCase):
             films = [cv2.imdecode(np.frombuffer(one, np.uint8), cv2.IMREAD_COLOR).astype(int) for one in films]
             self.assertEqual(times[0], 0)
             self.assertTrue((np.diff(times) > 0).all())
-            self.assertAlmostEqual(times[-1], 1.8, delta=0.4)  # you can be seen from 6.6 s on
-            for empty in films[:3]:
+            self.assertAlmostEqual(times[-1], 2.9, delta=0.4)  # from 5.6 s on, and you can be seen from 6.6 s on
+            for empty in films[:6]:
                 self.assertLess(np.abs(empty - self.room).mean(), 5)
             self.assertLess(np.abs(films[-1] - self.you).mean(), 5)
 
@@ -3048,7 +3060,7 @@ class Entrances(unittest.TestCase):
                 self.assertEqual((entrance.problem, len(beeps)), ("", 1))
                 self.assertTrue(comes < begun[0] < comes + 1, begun[0])
                 if room is not chair:  # it never stops here
-                    self.assertAlmostEqual(entrance.pictures[-1][0], 1.8, delta=0.7)
+                    self.assertAlmostEqual(entrance.pictures[-1][0], 2.8, delta=0.7)
                 first, second = (cv2.imdecode(np.frombuffer(entrance.pictures[i][1], np.uint8), cv2.IMREAD_COLOR)
                                  for i in (0, 1))
                 self.assertLess(np.abs(first.astype(int) - self.room)[:, 440:].mean(), 5)
@@ -3103,33 +3115,44 @@ class Entrances(unittest.TestCase):
                     self.assertIsNone(entrance.load(path, 640, 360))
             path.unlink()  # so it isn't open any more
 
-    def test_waiting_beside_the_picture_is_left_out(self):
+    def test_it_ends_with_the_empty_room_from_just_before_you_come_in(self):
         coat = np.float32(np.hypot(*np.mgrid[-100:260, -300:340]) < 25)  # it's taken for somebody all the time
-        room = self.room.astype(int)
 
-        def person(picture):
-            return np.float32(cv2.blur(np.float32(np.abs(picture - room).max(axis=2) > 40), (7, 7)) > 0.5)
+        def empty(at):  # your chair goes on turning after you've got up, and the webcam gets used to the light
+            turned = int(320 + 70 * np.cos(4 * np.exp(-at / 2)))
+            room = cv2.rectangle(self.room.copy(), (turned - 40, 150), (turned + 40, 359), (50, 50, 50), -1)
+            return room * (0.7 + 0.3 * ease(at, 0.3, 2.0))
         with tempfile.TemporaryDirectory() as folder:
-            for i, (waits, sees) in enumerate((
-                    (5.0, person), (5.0, lambda picture: np.maximum(person(picture), coat)), (0.0, person),
-                    (5.0, lambda picture: 0 * coat), (8.0, person))):
-                times = [0.0, *np.arange(0.1, waits + 3.5, 1 / 10)]
-                there = [ease(at, waits, 1.5) for at in times]
+            for i, (waits, takes, least, extra) in enumerate((
+                    (5.0, 1.5, 0.02, 0), (5.0, 3.0, 0.10, coat), (0.6, 0.6, 0.02, 0), (3.0, 1.5, 2.0, 0),
+                    (8.0, 0.8, 0.15, 0))):
+                def mask(at):
+                    return self.seen(ease(at, waits, takes))[1]
+
+                def sees(picture):  # somebody is only recognised if there's enough of them
+                    seen = mask(film.asked)
+                    return np.maximum(seen * (np.mean(seen > 0.5) > least), extra)
+                times = [0.0, *np.arange(0.1, waits + takes + 2, 1 / 10)]
+                pictures = []
+                for k, at in enumerate(times):
+                    there = mask(at)[..., None]
+                    picture = empty(at) * (1 - there) + self.seen(ease(at, waits, takes))[0] * there
+                    pictures.append(np.clip(picture + 0.5 * self.noise[k % 8], 0, 255).astype(np.uint8))
                 __import__("entrance").save(Path(folder) / f"{i}.zip", (
-                    (at, cv2.imencode(".jpg", self.seen(far, k)[0])[1].tobytes())
-                    for k, (at, far) in enumerate(zip(times, there))))
+                    (at, cv2.imencode(".jpg", picture)[1].tobytes()) for at, picture in zip(times, pictures)))
                 film = Film(Path(folder) / f"{i}.zip")
                 try:
                     begins, sees = film.begins, mock.Mock(side_effect=sees)
-                    film.skip_waiting(sees)
-                    self.assertLess(sees.call_count, 5 * film.long + 2)
+                    film.begin_empty(sees)
+                    self.assertLess(sees.call_count, 5 * film.long + 3)
                     if i == 3:  # nobody's recognised
                         self.assertEqual(film.begins, begins)
+                        np.testing.assert_array_equal(film.room, film.picture(0))
                         continue
-                    comes = next(at for at in np.arange(0, 12, 0.02)
-                                 if np.mean(self.seen(ease(at, waits, 1.5))[1] > 0.5) > 0.006)
-                    self.assertTrue(0.05 < comes - film.begins < 0.6, (i, comes, film.begins))
-                    self.assertLess(np.abs(film.picture(film.begins) - room).mean(), 5)  # you aren't there yet
+                    comes = next(at for at in np.arange(0, 12, 0.02) if mask(at).max() > 0.5)  # not even an arm before
+                    self.assertTrue(0 <= comes - film.begins < 0.6, (i, comes, film.begins))
+                    np.testing.assert_array_equal(film.room, film.picture(film.begins))  # so nothing has to fade
+                    self.assertLess(np.abs(film.room - empty(film.begins)).mean(), 4)
                 finally:
                     film.close()
 

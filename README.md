@@ -79,7 +79,9 @@ yourself coming in** and do what the window says:
 1. Step out of the picture and wait for the beep. If you can't hear it, count to three.
 2. Come in as you like, sit down and stay still. After a second or two it beeps again, and it's done.
 
-There's no hurry: if you wait outside of the picture for a moment, MSeeYou cuts that off.
+There's no hurry: if you wait outside of the picture for a moment, MSeeYou cuts that off. The empty room that's left at
+the end is from this film too, from just before you come in, and not the background that you saved. So nothing fades or
+jumps once you're gone.
 
 It looks best if you wear the same clothes as in the call. Do it again if the camera moves, or if you have moved
 something in your room. If it's only brighter or darker than before, MSeeYou adjusts the film. The film is up to 15

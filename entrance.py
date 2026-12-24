@@ -10,30 +10,57 @@ import numpy as np
 log = logging.getLogger("mseeyou")
 
 
+def _cells(picture):
+    """What's left of it without noise and small things."""
+    return cv2.resize(picture, (64, 36), interpolation=cv2.INTER_AREA).astype(np.float32) + 8
+
+
+def _changed(before, now):
+    """How much of the picture is something else now, from 0 to 1. Other light doesn't count, and neither does what's
+    narrow, because a chair goes on turning after you've got up."""
+    before = before * np.median(now / before, axis=(0, 1))
+    much = np.abs(now - before).max(axis=2) > np.clip(0.1 * np.median(now), 5, 12)
+    return float(cv2.morphologyEx(much.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)).mean())
+
+
 class Film:
     """Pictures and when each of them was taken. They're read one by one, because all of them together would need a lot
     of memory."""
 
-    LEAD, LEAST = 0.35, 1.5  # seconds that it begins before you can be seen, and that are left of it at least
+    LEAD, LEAST = 0.25, 1.5  # seconds that it begins before you come in, and that are left of it at least
+    STEP, BACK = 0.1, 5  # seconds between those that are compared for that, and with how many before
+    CALM = 0.015  # how much of the picture may always change from one to the other
 
     def __init__(self, path):
         self.file, self.recent, self.asked = zipfile.ZipFile(path), {}, 0.0
         self.names = sorted(self.file.namelist())
         self.times = np.array([int(name.removesuffix(".jpg")) for name in self.names]) / 1000
-        self.begins, self.long = float(self.times[1]), float(self.times[-1])  # before that, it's only the empty room
+        self.begins, self.long = float(self.times[1]), float(self.times[-1])
+        self.room = self._read(0)  # the empty one, from when you had just left it
         self.checked = False  # whether the camera is still where it was
 
-    def skip_waiting(self, sees):
-        """Let it begin just before you come into the picture, however long you've waited beside it. `sees` tells where
-        somebody is in a picture, from 0 to 1."""
-        nobody = np.mean(sees(self._read(0)) > 0.5)  # a coat on a chair looks like somebody
-        before = False
-        for at in np.arange(self.begins, self.long - self.LEAST, 0.2):
-            there = np.mean(sees(self.picture(at)) > 0.5) > nobody + 0.005
-            if there and before:
-                self.begins = max(self.begins, float(at) - 0.2 - self.LEAD)
-                return
-            before = there
+    def begin_empty(self, sees):
+        """Let it begin just before any bit of you comes into the picture, however long you've waited beside it. The
+        empty room is from then too. It has the same light, and your chair stands the same way, so nothing has to fade
+        when you're gone. `sees` tells where somebody is in a picture, from 0 to 1. It doesn't notice only an arm."""
+        nobody = np.mean(sees(self.room) > 0.5)  # a coat on a chair looks like somebody
+        times, cells, changes, before = np.arange(self.begins, self.long, self.STEP), [], [], False
+        for i, at in enumerate(times):
+            picture = self.picture(at)
+            cells.append(_cells(picture))
+            changes.append(_changed(cells[max(0, i - self.BACK)], cells[i]))
+            if i % 2 == 0:
+                there = np.mean(sees(picture) > 0.5) > nobody + 0.005
+                if there and before:
+                    break
+                before = there
+        else:
+            return
+        calm = max(self.CALM, 2 * np.percentile(changes[1:], 25))
+        last = next((i for i in range(len(changes) - 1, 0, -1) if changes[i] <= calm), 0)
+        begins = min(times[last] - self.LEAD, self.long - self.LEAST)
+        number = max(1, int(np.searchsorted(self.times, begins, "right")) - 1)
+        self.begins, self.room = float(self.times[number]), self._read(number)
 
     def picture(self, at):
         """What could be seen this many seconds after it began. In slow motion it's a mix of the two pictures around
@@ -59,15 +86,16 @@ class Film:
 
 
 def load(path, width, height, sees=None):
-    """The film in this file, or None if there's none that can be used. With `sees`, it begins when you come in."""
+    """The film in this file, or None if there's none that can be used. With `sees`, it begins when you come in, see
+    `Film.begin_empty`."""
     if not path.exists():
         return None
     film = None
     try:
         film = Film(path)
-        if film.picture(0).shape == (height, width, 3) and film.long > 0:
+        if film.room.shape == (height, width, 3) and film.long > 0:
             if sees:
-                film.skip_waiting(sees)
+                film.begin_empty(sees)
             return film
         problem = "it has another size"
     except Exception as error:
@@ -93,6 +121,7 @@ class Entrance:
     EMPTY, SEEN = 1.0, 0.02  # seconds that nobody may be seen first, and how much of the picture isn't somebody yet
     PATIENCE = 40  # seconds, until you've left, and then until you come back
     CALM, LEAD = 0.02, 4.0  # how much of the picture always counts as calm, and how long you take to be seen at most
+    EARLIER = 1.2  # seconds that it keeps from before the last calm moment
     AFTER = 0.3  # seconds that it keeps from when you sat still
     SITS, LONGEST, SHORTEST = 1.3, 15.0, 1.0  # seconds that you sit still at the end, and of all of it
     BACK = 0.4  # seconds between two pictures that are compared, to see what moves
@@ -147,12 +176,12 @@ class Entrance:
             self.state, self.since, self.beeps = "come", now, True
 
     def _come(self, now, frame, there):
-        """The film begins at the last calm moment before you're seen. Until then, you may wait beside the picture, and
-        the webcam may get used to the light without you."""
+        """The film begins a bit before the last calm moment without you. Until then, you may wait beside the picture,
+        and the webcam may get used to the light. `Film.begin_empty` takes the empty room from there."""
         self.waiting.append((now, self._jpeg(frame)))
         moved = [share for _, share in self.moved]
         calm = moved[-1] < max(self.CALM, 1.5 * np.percentile(moved, 25))  # your chair may still turn meanwhile
-        while self.waiting[0][0] < (self.lately[0][0] if calm else now - self.LEAD):
+        while self.waiting[0][0] < now - (self.EARLIER if calm else self.LEAD):
             self.waiting.popleft()
         self.seen = self.seen + 1 if there > self.nobody + 0.005 else 0
         if self.seen == 2:

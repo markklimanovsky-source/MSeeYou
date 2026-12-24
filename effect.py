@@ -3921,11 +3921,12 @@ class Rewind(Vanishing):
     TINT = np.array((0.92, 1.0, 0.82))  # blue, green and red meanwhile
 
     def __init__(self, room, person, side, film, ticks, glyph, hand=None, hours=10.2, bright=0.0, seed=None, rest=0.0):
-        """`film` is how you came in: `picture` tells what it shows after some seconds, and it's `long` seconds long.
-        You've just left at the last of the `ticks`. `hand` is the `TurningHand` that the glyph is in front of, and
-        `bright` is how much of it can be seen already."""
-        first = film.picture(0)
-        super().__init__(self._lit(first, self._gain(room, first, person)), person, side, ticks[-1] + self.FADES, seed)
+        """`film` is how you came in: `picture` tells what it shows after some seconds, from when it `begins` until it's
+        `long` seconds long, and its `room` is the empty one from when it begins. It's what stays when you've left, at
+        the last of the `ticks`. `hand` is the `TurningHand` that the glyph is in front of, and `bright` is how much of
+        it can be seen already."""
+        empty = self._lit(film.room, self._gain(room, film.room, person))
+        super().__init__(empty, person, side, ticks[-1] + self.FADES, seed)
         # The webcam got used to the light again as you came in
         self.gains = [self._gain(room, film.picture(at), person) for at in (film.begins, film.long)]
         self.film, self.ticks, self.glyph, self.hand = film, np.array(ticks), glyph, hand
@@ -4025,7 +4026,7 @@ class Rewind(Vanishing):
         if self.last is not None and left > 0:
             past = cv2.addWeighted(past, 1 - self.TRAIL, self.last, self.TRAIL, 0)
         self.last = past
-        if over > 0:  # there can still be a bit of you at the edge, or your shadow
+        if over > 0:  # it's already the same, except if nobody was recognised in the film
             past = cv2.addWeighted(past, 1 - over, self.room, over, 0)
         if grown == 1:
             return past.copy()
