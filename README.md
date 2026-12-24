@@ -21,7 +21,7 @@ Make a character's gesture, disappear the way they would, and leave the call:
 | **Vision** | Hold a fingertip to the middle of your forehead | An Infinity Stone lights up there and shines from behind your finger. From it you turn see-through, and then you sink through the floor |
 | **Captain America** | Salute, with a flat hand at your eyebrow | A shield flies in from the side and past behind you. Then it comes back, slows down as it spins past the camera and flies on. Nobody's there behind it |
 | **Doctor Strange** | Hold up two fingers, as if you wear his sling ring, and draw a circle with two fingers of your other hand | A ring of orange sparks opens where you drew it and grows until it's behind you. You leave through it, to one of ten real places, and it closes |
-| **Doctor Strange**, his other spell | Hold up an open hand, then twist it, as if you turn a doorknob | A green glyph spins with your hand and grows over the whole picture. The Time Stone turns back time to before you came in, slower and slower, like a clock that's about to stop. [You film that once](#turn-back-time) |
+| **Doctor Strange**, his other spell | Hold up an open hand, then twist it, as if you turn a doorknob | A green glyph spins with your hand and grows over the whole picture. The Time Stone turns back time to before you came in, slower and slower, like a clock that's about to stop. You film that once with **Record yourself coming in** |
 
 One character is active at a time. Choose it in MSeeYou's window.
 
@@ -71,22 +71,6 @@ Discord sometimes moves or renames settings, so the names may differ a little.
    MSeeYou like any other app.
 4. Join an empty voice channel, turn your video on and make the gesture. You should disappear and leave.
 
-### Turn back time
-
-Doctor Strange can take you back to before you came in, but MSeeYou has to see that once. Choose him, press **Record
-yourself coming in** and do what the window says:
-
-1. Step out of the picture and wait for the beep. If you can't hear it, count to three.
-2. Come in as you like, sit down and stay still. After a second or two it beeps again, and it's done.
-
-There's no hurry: if you wait outside of the picture for a moment, MSeeYou cuts that off. The empty room that's left at
-the end is from this film too, from just before you come in, and not the background that you saved. So nothing fades or
-jumps once you're gone.
-
-It looks best if you wear the same clothes as in the call. Do it again if the camera moves, or if you have moved
-something in your room. If it's only brighter or darker than before, MSeeYou adjusts the film. It shows up to 15
-seconds of you, stays on this PC and has no sound.
-
 ### 4. Optional: let the others hear the sounds
 
 Skip this if you don't mind being the only one who hears the sounds.
@@ -130,7 +114,7 @@ that time. To have a call without them, pick your normal webcam in Discord.
 | Change character | Shows the characters, twelve at a time. Scroll down for the others. Your choice is remembered |
 | Practice | Uses the webcam without Discord, so you can play with it. If Discord video is on, the gesture still leaves the call |
 | Try the effect | Plays it without the gesture. Never leaves the call, but the call can see and hear it |
-| Record yourself coming in | Only for Doctor Strange: [films you for his other spell](#turn-back-time) |
+| Record yourself coming in | Only for Doctor Strange: films you for his other spell. The window says what to do |
 | Stop, or Space | Stops the effect and brings you back. If you were leaving, you stay in the call |
 | Hide, or Esc | MSeeYou keeps running without its window until Discord closes |
 | Quit, or the red X | Closes MSeeYou. With Start with Discord on, it opens again the next time you start Discord |
@@ -278,7 +262,7 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
 - The ring opens right where you draw, so do it beside your head. Both hands have to be in the picture, and they
   shouldn't cover each other.
 - Two fingers alone do nothing, and neither do circles with only one hand.
-- To [turn back time](#turn-back-time), hold up an open hand with your palm to the camera and your fingers a bit bent,
+- To turn back time, hold up an open hand with your palm to the camera and your fingers a bit bent,
   as if there's a doorknob in it. Then twist it by a quarter turn, in either direction, slowly or fast. If you're fast,
   hold still for a moment first. Don't move it to the side while you do, and keep it in the picture.
 - The glyph appears while you twist. If you stop halfway, it goes away again and nothing happens.
