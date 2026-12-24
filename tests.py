@@ -4463,7 +4463,7 @@ class Leaving(unittest.TestCase):
         self.assertIn("Got it", app.status(self.now))
         self.assertTrue(app.character.film.checked)
         self.move_to(1)
-        self.assertTrue(app.film_file.exists() and app.room.saved and app.room_file.exists())
+        self.assertTrue(app.film_file.exists())
         film = app.character.film
         self.assertTrue(2 < film.long < 3.5)
         app.message_until = 0
@@ -4667,17 +4667,19 @@ class Leaving(unittest.TestCase):
                 self.run_for(0.2)
             self.choose_picture(str(app.place_file.with_name("a.png")))
 
-    def test_a_new_film_replaces_a_background_that_no_longer_fits(self):
+    def test_a_film_leaves_your_background_alone(self):
         app = self.app
         app.choose("strange")
-        room = scene()[0]
-        for before, renewed in ((room, False), (np.roll(room, 40, axis=1), True)):
+        self.film_yourself()
+        self.assertIn("Got it", app.status(self.now))
+        self.assertFalse(app.room.saved or app.room_file.exists())  # you haven't saved one
+        for before in (scene()[0], np.roll(scene()[0], 40, axis=1)):  # it would fit, or it wouldn't
             app.room.set([before])
+            app.room.save(app.room_file)
+            saved = app.room.picture.copy(), app.room_file.read_bytes()
             self.film_yourself()
-            self.assertIn("Got it", app.status(self.now))
-            np.testing.assert_allclose(app.room.picture, room if renewed else before, atol=1)
-            app.message_until = 0
-            self.run_for(12)
+            np.testing.assert_array_equal(app.room.picture, saved[0])
+            self.assertEqual(app.room_file.read_bytes(), saved[1])
 
     def test_it_says_so_when_the_camera_has_been_moved(self):
         app = self.app
@@ -4697,6 +4699,7 @@ class Leaving(unittest.TestCase):
     def test_the_film_no_longer_fits_when_the_camera_has_moved(self):
         app = self.app
         app.choose("strange")
+        app.room.set([scene()[0]])
         self.film_yourself()
         app.load_film()  # as after a restart
         self.assertFalse(app.character.film.checked)

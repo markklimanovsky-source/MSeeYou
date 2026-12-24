@@ -505,11 +505,6 @@ class MSeeYou:
             log.warning("The film: %s", problem)
             self.say("Couldn't save the film. Try it again")
             self.load_film()
-        nobody = np.zeros((HEIGHT, WIDTH), np.float32)  # there wasn't at the beginning
-        if not self.room.saved or self.room.moved(filming.first, nobody):
-            self.room.set([filming.first])
-            self.room_checked = True
-            self.room.save(self.room_file)
 
     def begin(self, now, frame, hands=None, name=None, test=False):
         """Start to disappear. `hands` are those in the picture, if you know them, and `name` is the one that

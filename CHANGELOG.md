@@ -9,6 +9,8 @@ project had a repository.
   on your PC. From then on it's always the one in the portal, until you press "Remove it" and the ten places take turns
   again. It doesn't matter which shape it has: it's never stretched, and you see as much of it as the ring has room for.
   MSeeYou keeps a copy, so you can move or delete the file.
+- Recording yourself coming in for **Doctor Strange** no longer replaces the empty background that you've saved. Only
+  "Save background" does that now. Turning back time has its own empty room, from the recording.
 
 ## 0.7.1
 
