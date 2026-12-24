@@ -526,7 +526,7 @@ class DoctorStrange:
               "valley": ((0.40, 0.70), SEEDS), "sunrise": ((0.27, 0.53), SEEDS),
               "terraces": ((0.50, 0.60), SEEDS), "desert": ((0.50, 0.36), SAND)}
     # When the clock ticks in his own sound: quickly at first, then slower and slower. It stops after 5.2 seconds
-    TICKS = 0.02 + 5.2 * (Rewind.SLOWS ** (np.arange(13) / 12) - 1) / (Rewind.SLOWS - 1)
+    TICKS = 0.02 + 5.2 * (9 ** (np.arange(13) / 12) - 1) / 8
     SHOWS = 20, 45  # degrees that your hand has to turn until the glyph can be seen, and until it's bright
     SHUTS = 4.2  # seconds until the ring has closed, if there's no sound that tells
 

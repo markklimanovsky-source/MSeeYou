@@ -14,12 +14,26 @@ class Film:
     """Pictures and when each of them was taken. They're read one by one, because all of them together would need a lot
     of memory."""
 
+    LEAD, LEAST = 0.35, 1.5  # seconds that it begins before you can be seen, and that are left of it at least
+
     def __init__(self, path):
         self.file, self.recent, self.asked = zipfile.ZipFile(path), {}, 0.0
         self.names = sorted(self.file.namelist())
         self.times = np.array([int(name.removesuffix(".jpg")) for name in self.names]) / 1000
         self.begins, self.long = float(self.times[1]), float(self.times[-1])  # before that, it's only the empty room
         self.checked = False  # whether the camera is still where it was
+
+    def skip_waiting(self, sees):
+        """Let it begin just before you come into the picture, however long you've waited beside it. `sees` tells where
+        somebody is in a picture, from 0 to 1."""
+        nobody = np.mean(sees(self._read(0)) > 0.5)  # a coat on a chair looks like somebody
+        before = False
+        for at in np.arange(self.begins, self.long - self.LEAST, 0.2):
+            there = np.mean(sees(self.picture(at)) > 0.5) > nobody + 0.005
+            if there and before:
+                self.begins = max(self.begins, float(at) - 0.2 - self.LEAD)
+                return
+            before = there
 
     def picture(self, at):
         """What could be seen this many seconds after it began. In slow motion it's a mix of the two pictures around
@@ -44,14 +58,16 @@ class Film:
         self.file.close()
 
 
-def load(path, width, height):
-    """The film in this file, or None if there's none that can be used."""
+def load(path, width, height, sees=None):
+    """The film in this file, or None if there's none that can be used. With `sees`, it begins when you come in."""
     if not path.exists():
         return None
     film = None
     try:
         film = Film(path)
         if film.picture(0).shape == (height, width, 3) and film.long > 0:
+            if sees:
+                film.skip_waiting(sees)
             return film
         problem = "it has another size"
     except Exception as error:

@@ -3663,20 +3663,20 @@ class Glyph:
 
 class Rewind(Vanishing):
     """Time turns back to before you came in. A green glyph turns with your hand. Then it grows over the whole picture,
-    and in it you come in backwards, slower and slower, until your chair is empty at the last tick of a clock."""
+    and in it you come in backwards, slower and slower. You're gone at the last tick of a clock."""
 
     needs_person = False
     GROWS, FADES = (0.30, 1.15), 0.60  # seconds when it starts to grow and when it's large, and how long it fades
     LARGE, FULL, FAINT = 0.85, 1.0, 0.45  # its radius then, in picture heights, and its light before and after that
-    SLOWS = 9  # how many times slower everything is at the last tick than at the beginning
-    TURNS, BACK = np.radians(260), 2.0  # how far it turns in that time, and how many hours its hands go back
+    SLOWS = 3  # how many times slower everything is at the last tick than at the beginning
+    TURNS, BACK = np.radians(380), 2.0  # how far it turns in that time, and how many hours its hands go back
     FLASH = 0.35  # how much brighter it gets with a tick
     TRAIL = 0.35  # how much of each picture can still be seen in the next one
     TINT = np.array((0.92, 1.0, 0.82))  # blue, green and red meanwhile
 
     def __init__(self, room, person, side, film, ticks, glyph, hand=None, hours=10.2, bright=0.0, seed=None, rest=0.0):
         """`film` is how you came in: `picture` tells what it shows after some seconds, and it's `long` seconds long.
-        Your chair is empty at the last of the `ticks`. `hand` is the `TurningHand` that the glyph is in front of, and
+        You've just left at the last of the `ticks`. `hand` is the `TurningHand` that the glyph is in front of, and
         `bright` is how much of it can be seen already."""
         first = film.picture(0)
         super().__init__(self._lit(first, self._gain(room, first, person)), person, side, ticks[-1] + self.FADES, seed)
@@ -3736,7 +3736,7 @@ class Rewind(Vanishing):
         self._move(now, dt)
         at = self.at + (np.array([self.width / 2, self.height / 2]) - self.at) * grown
         radius = self.radius * (self.LARGE * self.height / self.radius) ** grown
-        picture = self._look_back(frame, now, at, radius, grown)
+        picture = self._look_back(frame, now, at, radius, grown, over)
         spell = float(smoothstep((now - starts) / 0.5)) * (1 - over)
         if spell > 0:
             shades = np.arange(256)[:, None] * (1 - spell * (1 - self.TINT))
@@ -3768,7 +3768,7 @@ class Rewind(Vanishing):
             return 0.0
         return self.FLASH * min(1.0, (self.ticks[i] - self.ticks[i - 1]) / 0.4) * np.exp(-(now - self.ticks[i]) / 0.09)
 
-    def _look_back(self, frame, now, at, radius, grown):
+    def _look_back(self, frame, now, at, radius, grown, over):
         """The past, inside the glyph. Outside of it, it's still now."""
         if now <= self.GROWS[0]:
             return frame.copy()
@@ -3779,6 +3779,8 @@ class Rewind(Vanishing):
         if self.last is not None and left > 0:
             past = cv2.addWeighted(past, 1 - self.TRAIL, self.last, self.TRAIL, 0)
         self.last = past
+        if over > 0:  # there can still be a bit of you at the edge, or your shadow
+            past = cv2.addWeighted(past, 1 - over, self.room, over, 0)
         if grown == 1:
             return past.copy()
         inside = np.zeros((self.height // 4, self.width // 4), np.float32)

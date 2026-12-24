@@ -2775,8 +2775,11 @@ class Rewinds(unittest.TestCase):
             self.assertEqual(where[when >= 2.8].max(), self.Past.begins)  # ...until the last tick
             speed = -np.diff(where[when < 2.8]) * FPS
             self.assertLess(np.diff(speed).max(), 0)  # ...slower and slower...
-            self.assertGreater(speed.min(), 0.1)  # ...without a stop
+            self.assertTrue(2 < speed[0] / speed[-1] < 3.5)  # ...but it doesn't nearly stop, or your chair would be
+            # empty for a long time. When you're gone, it's soon the room alone, without a jump
             np.testing.assert_array_equal(at(3.45), room // 2)
+            gone = [np.abs(at(when) - room // 2).mean() for when in np.arange(2.75, 3.4, 1 / FPS)]
+            self.assertLess(np.abs(np.diff(gone)).max(), 0.35 * max(gone) + 1)
 
     def test_the_glyph_turns_smoothly_and_only_gets_slower(self):
         from characters import DoctorStrange
@@ -2965,11 +2968,44 @@ class Entrances(unittest.TestCase):
             film = entrance.load(path, 640, 360)  # the old one is still there
             self.assertAlmostEqual(film.long, 1.9)
             film.close()
+            entrance.save(path, (pictures[0], (0.1, b"rubbish"), *pictures[2:]))
+            with self.assertLogs("mseeyou", "WARNING"):  # only one of its pictures is broken
+                self.assertIsNone(entrance.load(path, 640, 360, lambda picture: 0 * picture[..., 0]))
             for rubbish in (b"", b"PK rubbish", path.read_bytes()[:5000]):
                 path.write_bytes(rubbish)
                 with self.assertLogs("mseeyou", "WARNING"):
                     self.assertIsNone(entrance.load(path, 640, 360))
             path.unlink()  # so it isn't open any more
+
+    def test_waiting_beside_the_picture_is_left_out(self):
+        coat = np.float32(np.hypot(*np.mgrid[-100:260, -300:340]) < 25)  # it's taken for somebody all the time
+        room = self.room.astype(int)
+
+        def person(picture):
+            return np.float32(cv2.blur(np.float32(np.abs(picture - room).max(axis=2) > 40), (7, 7)) > 0.5)
+        with tempfile.TemporaryDirectory() as folder:
+            for i, (waits, sees) in enumerate((
+                    (5.0, person), (5.0, lambda picture: np.maximum(person(picture), coat)), (0.0, person),
+                    (5.0, lambda picture: 0 * coat), (8.0, person))):
+                times = [0.0, *np.arange(0.1, waits + 3.5, 1 / 10)]
+                there = [ease(at, waits, 1.5) for at in times]
+                __import__("entrance").save(Path(folder) / f"{i}.zip", (
+                    (at, cv2.imencode(".jpg", self.seen(far, k)[0])[1].tobytes())
+                    for k, (at, far) in enumerate(zip(times, there))))
+                film = Film(Path(folder) / f"{i}.zip")
+                try:
+                    begins, sees = film.begins, mock.Mock(side_effect=sees)
+                    film.skip_waiting(sees)
+                    self.assertLess(sees.call_count, 5 * film.long + 2)
+                    if i == 3:  # nobody's recognised
+                        self.assertEqual(film.begins, begins)
+                        continue
+                    comes = next(at for at in np.arange(0, 12, 0.02)
+                                 if np.mean(self.seen(ease(at, waits, 1.5))[1] > 0.5) > 0.006)
+                    self.assertTrue(0.05 < comes - film.begins < 0.6, (i, comes, film.begins))
+                    self.assertLess(np.abs(film.picture(film.begins) - room).mean(), 5)  # you aren't there yet
+                finally:
+                    film.close()
 
 
 class Webcams(unittest.TestCase):

@@ -79,6 +79,8 @@ yourself coming in** and do what the window says:
 1. Step out of the picture and wait for the beep. If you can't hear it, count to three.
 2. Come in as you like, sit down and stay still. After a second or two it beeps again, and it's done.
 
+There's no hurry: if you wait outside of the picture for a moment, MSeeYou cuts that off.
+
 It looks best if you wear the same clothes as in the call. Do it again if the camera moves, or if you have moved
 something in your room. If it's only brighter or darker than before, MSeeYou adjusts the film. The film is up to 15
 seconds long, stays on this PC and has no sound.
@@ -310,8 +312,8 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
 - Captain America's shield hits the camera when his sound is loudest, between 0.8 and 2.5 seconds after the salute. It
   passes behind you after a third of that time, and it's gone a second after it hit the camera.
 - Doctor Strange's ring has closed when his sound is loudest, between 1.8 and 5 seconds after you've drawn it.
-- When he turns back time, everything gets slower and slower, and your chair is empty at the last tick of the clock. In
-  your own sound, MSeeYou looks for short noises like that. If there are too few, it takes 5.2 seconds.
+- When he turns back time, everything gets slower and slower, and you're out of the picture at the last tick of the
+  clock. In your own sound, MSeeYou looks for short noises like that. If there are too few, it takes 5.2 seconds.
 - Your voice breaks up and dies away in the call. Windows has one level per microphone, so this
   turns it down for every program for a few seconds, then puts it back. If MSeeYou is cut off in
   the middle, the level is put back the next time it starts.

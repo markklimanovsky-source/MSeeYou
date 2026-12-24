@@ -463,7 +463,7 @@ class MSeeYou:
         """How you came in, for the characters that use it. A new film doesn't have to be `checked` any more."""
         for character in self.characters.values():
             if hasattr(character, "film"):
-                film = entrance.load(self.film_file, WIDTH, HEIGHT)
+                film = entrance.load(self.film_file, WIDTH, HEIGHT, self.eyes.person)
                 if film:
                     film.checked = checked
                 character.filmed(film)
