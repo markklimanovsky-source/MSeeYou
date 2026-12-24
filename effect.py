@@ -4095,10 +4095,11 @@ class Slices(Vanishing):
     needs_person = False
     CUTS = 0.42, 0.68  # seconds until each blade is halfway through the picture
     SWEEP, FADES = 0.09, 0.15  # seconds that a blade takes to go through it, and until its light is gone
-    WIDE = 15  # pixels, of that light
+    WIDE, JOLT = 15, 7  # pixels: how wide that light is, and how far the camera is jolted
     LEAN = 0.52, 0.64  # radians that the cuts may lean
     APART = 1.12  # seconds from when it slides apart until the last piece is out of the picture
     WAITS = 0.0, 0.05, 0.13, 0.28  # ...and until the left, right, upper and lower one starts to
+    ORDER = 3, 0, 1, 2  # the lower one is the furthest back
     CREEPS, FALLS = 60.0, 1750.0  # pixels a second at first. After a second, it has fallen this much further
     PAPER = (246, 249, 250)
 
@@ -4106,6 +4107,13 @@ class Slices(Vanishing):
         """It slides apart after `falls` seconds. The cuts cross at `spot`, in pixels, or on your chest."""
         super().__init__(room, person, side, falls + self.APART, seed)
         self.falls, self.rest, self.frozen = falls, rest, None
+        self._plan(person, spot)
+        self.middles = np.float32([piece.mean(axis=0) for piece in self.pieces])
+        self.marks = [self._mark(line) for line in self.lines]
+        self.shine = float(np.clip(0.45 + room[::8, ::8].mean() / 150, 0.6, 1))  # paper isn't bright in the dark
+
+    def _plan(self, person, spot):
+        """Where the cuts are, the pieces between them, and how each of them moves."""
         size, rng = np.float32([self.width, self.height]), self.rng
         if spot is None:
             _, x0, x1, y0, y1 = self._extent(person)
@@ -4113,19 +4121,17 @@ class Slices(Vanishing):
         self.spot = np.clip(np.float32(spot), size * (0.36, 0.48), size * (0.64, 0.68))
         # The first cut goes down to the side that everything moves to, and the second one to the other side
         lean = rng.uniform(*self.LEAN, 2)
-        self.ways = np.float32([(side * np.cos(lean[0]), np.sin(lean[0])), (-side * np.cos(lean[1]), np.sin(lean[1]))])
-        self.lines = [self._through(way) for way in self.ways]
+        self.ways = np.float32([(self.side * np.cos(lean[0]), np.sin(lean[0])),
+                                (-self.side * np.cos(lean[1]), np.sin(lean[1]))])
+        self.lines = [self._through(way, self.spot) for way in self.ways]
         left, right = self.ways[np.argsort(self.ways[:, 0])]  # the ways down to each side
         above = np.float32([(-left[1], left[0]), (right[1], -right[0])])  # each cut's side that's further up
         corners = np.float32([(0, 0), (self.width, 0), (self.width, self.height), (0, self.height)])
         self.pieces = [clip(clip(corners, self.spot, one * above[0]), self.spot, other * above[1])
                        for one, other in ((1, -1), (-1, 1), (1, 1), (-1, -1))]
-        self.middles = np.float32([piece.mean(axis=0) for piece in self.pieces])
         self.moves = np.float32([left, right, (0, 1), (0, 1)])  # the outer two slide down along the cuts
         self.turns = np.float32([-0.42, 0.42, *rng.choice((-1, 1), 2) * rng.uniform(0.10, 0.22, 2)])
         self.tips = rng.uniform(0.35, 0.75, 4)  # how far each one tips over, in radians
-        self.marks = [self._mark(line) for line in self.lines]
-        self.shine = float(np.clip(0.45 + room[::8, ::8].mean() / 150, 0.6, 1))  # paper isn't bright in the dark
 
     @property
     def finished(self):
@@ -4142,11 +4148,11 @@ class Slices(Vanishing):
             self.frozen = frame.copy()
         return self._fall(self.clock - self.falls)
 
-    def _through(self, way):
-        """Both ends of a cut, a bit outside of the picture."""
-        far = [(edge - at) / step for edge, at, step in zip((self.width, self.height), self.spot, way)]
-        far += [-at / step for at, step in zip(self.spot, way)]
-        return self.spot + np.float32([[max(f for f in far if f < 0) - 60], [min(f for f in far if f > 0) + 60]]) * way
+    def _through(self, way, spot):
+        """Both ends of a cut through this spot, a bit outside of the picture."""
+        far = [(edge - at) / step for edge, at, step in zip((self.width, self.height), spot, way)]
+        far += [-at / step for at, step in zip(spot, way)]
+        return spot + np.float32([[max(f for f in far if f < 0) - 60], [min(f for f in far if f > 0) + 60]]) * way
 
     def _mark(self, line):
         """The pixels of a hairline, and how much of it is in each."""
@@ -4156,26 +4162,34 @@ class Slices(Vanishing):
         return spots, mark[spots][:, None] / np.float32(255)
 
     def _cut(self, frame):
-        """The light of the blades, and the hairlines that they leave."""
-        picture, light = frame.copy(), None
-        for when, line, way, (spots, much) in zip(self.CUTS, self.lines, self.ways, self.marks):
+        """The hairlines that the blades leave, and their light."""
+        picture = frame.copy()
+        for when, way, (spots, much) in zip(self.CUTS, self.ways, self.marks):
             late = self.clock - when + self.SWEEP / 2
             if late <= 0:
                 continue
             if late < 0.12:  # the camera feels it
-                x, y = 7 * np.exp(-late / 0.04) * way
+                x, y = self.JOLT * np.exp(-late / 0.04) * way
                 picture = cv2.warpAffine(picture, np.float32([[1, 0, x], [0, 1, y]]), (self.width, self.height),
                                          borderMode=cv2.BORDER_REPLICATE)
-            head = late / self.SWEEP
-            if head >= 1:
+            if late >= self.SWEEP:
                 picture[spots] = (picture[spots] * (1 - 0.45 * much) + 0.45 * much * 235 * self.shine).astype(np.uint8)
+        self._add_light(picture)
+        return picture
+
+    def _add_light(self, picture):
+        """What the blades look like while they go through it, and shortly afterwards."""
+        light = None
+        for when, line, way in zip(self.CUTS, self.lines, self.ways):
+            head = (self.clock - when) / self.SWEEP + 0.5
             fade = float(1 - smoothstep((head - 1) * self.SWEEP / self.FADES))
-            if fade > 0:
+            if head > 0 and fade > 0:
                 light = np.zeros((self.height // 4, self.width // 4, 3), np.float32) if light is None else light
                 self._draw_light(picture, light, line, way, min(1.0, head), max(0.0, 0.8 * head - 0.7), fade)
+        if light is None and len(self.sparks):
+            light = np.zeros((self.height // 4, self.width // 4, 3), np.float32)
         if light is not None:
             self._glow(picture, light)
-        return picture
 
     def _draw_light(self, picture, light, line, way, head, tail, fade):
         """A thin blade of light from `tail` to `head`, which are shares of the way through the picture."""
@@ -4190,16 +4204,19 @@ class Slices(Vanishing):
     def _fall(self, late):
         """The room, and in front of it the pieces of the photo with their shadows."""
         picture = cv2.convertScaleAbs(self.room, alpha=0.72 + 0.28 * float(smoothstep(late / 0.6)))
-        for i in (3, 0, 1, 2):  # the lower one is the furthest back
-            since = max(0.0, late - self.WAITS[i])
-            at = self.middles[i] + (self.CREEPS * since + self.FALLS * since ** 3) * self.moves[i]
-            self._draw_piece(picture, i, at, self.turns[i] * since ** 2, self.tips[i] * since ** 2)
+        for i in self.ORDER:
+            self._draw_piece(picture, i, *self._place(i, max(0.0, late - self.WAITS[i])))
         return picture
 
-    def _draw_piece(self, picture, i, at, turned, tipped):
+    def _place(self, i, since):
+        """Where the middle of a piece is by then, how far it has turned and tipped over, and its size."""
+        at = self.middles[i] + (self.CREEPS * since + self.FALLS * since ** 3) * self.moves[i]
+        return at, self.turns[i] * since ** 2, self.tips[i] * since ** 2, 1.0
+
+    def _draw_piece(self, picture, i, at, turned, tipped, size):
         """A piece of paper whose middle is `at`, turned a bit, and tipped over, so that it looks less high."""
         c, s = np.cos(turned), np.sin(turned)
-        shape = np.float32([[c, -s * np.cos(tipped)], [s, c * np.cos(tipped)]])
+        shape = np.float32([[c, -s * np.cos(tipped)], [s, c * np.cos(tipped)]]) * size
         corners = (self.pieces[i] - self.middles[i]) @ shape.T + at
         low = np.maximum(0, np.floor(corners.min(axis=0)) - 3).astype(int)
         high = np.minimum((self.width, self.height), np.ceil(corners.max(axis=0)) + 34).astype(int)
@@ -4220,3 +4237,104 @@ class Slices(Vanishing):
         cv2.copyTo(tile, mask, part)
         edge = tuple(self.shine * n for n in self.PAPER)
         cv2.polylines(part, [eighths(corners - low)], True, edge, 3, cv2.LINE_AA, 3)
+
+
+class Slashes(Slices):
+    """Three slashes tear through the picture side by side, the way that your fist went. It's only a photo here too: the
+    four strips of it fly apart right away, and nobody's behind them."""
+
+    CUTS = 0.12, 0.10, 0.14  # seconds until each slash is halfway through the picture, from the upper one down
+    SWEEP, FADES, WIDE, JOLT = 0.10, 0.20, 13, 16
+    GAP, FAN = 0.135, 0.030  # how far apart they are, in picture heights, and by how many radians they spread
+    STEEP = 0.17, 0.66  # radians that they go down or up, at least and at most
+    APART = 1.0
+    WAITS, ORDER = (0.03, 0.01, 0.0, 0.0), (3, 2, 1, 0)  # from the upper strip down
+    ALONG = -160, 520, -260, 240  # pixels a second that each strip flies along the slashes...
+    AWAY = -330, -150, 120, 330  # ...and away from them
+    NEARER = 0.10, 0.45, 0.60, 0.25  # how much larger it gets in a second, because it comes at you
+    WEIGHT = 3500.0  # pixels a second that it falls faster, each second
+    SPARKS, SPARK = 700, (150, 214, 255)  # a second at the tip of each slash, and their colour
+    SHUTTER = 0.022  # seconds that the camera takes for a picture, so each spark is a short line
+
+    def __init__(self, room, person, side, falls=0.27, seed=None, rest=0.0, path=None, face=None):
+        """`path` is where your fist was, and where it went, in pixels. `face` are the pixels of your eyes, nose, mouth
+        and ears, or None."""
+        self.face = face
+        super().__init__(room, person, side, falls, seed, rest, path)
+
+    def _plan(self, person, path):
+        high, rng = self.height, self.rng
+        _, x0, x1, y0, y1 = self._extent(person)
+        if path is None:  # from one side to the other then, and down
+            path = np.float32([(self.side, -0.5), (-self.side, 0.5)]) + ((x0 + x1) / 2, y0 + 0.65 * (y1 - y0))
+        path = np.float32(path)
+        way = path[1] - path[0]
+        across, down = 1 if way[0] >= 0 else -1, 1 if way[1] >= 0 else -1
+        lean = np.clip(np.arctan2(abs(way[1]), abs(way[0])), *self.STEEP) + self.FAN * np.array([-1, 0, 1])
+        self.ways = np.float32([(across * np.cos(one), down * np.sin(one)) for one in lean])
+        out = np.float32([-across * self.ways[1][1], across * self.ways[1][0]])  # away from them, downwards
+        # Your face stays in one piece, or that would be creepy. So this is how far down the upper one has to be
+        if self.face is None:
+            middle, wide, tall = ((x0 + x1) / 2, y0 + 0.28 * (y1 - y0)), 0.13 * (y1 - y0), 0.25 * (y1 - y0)
+        else:
+            eyes, mouth = np.mean(self.face[:2], axis=0), np.float32(self.face[3])
+            middle, tall = (eyes + mouth) / 2, 1.25 * np.linalg.norm(mouth - eyes)
+            wide = max(1.2 * np.linalg.norm(np.subtract(*self.face[:2])), tall)
+        chin = np.float32(middle) @ out + np.hypot(wide * out[0], tall * out[1])
+        lowest = max(corner @ out for corner in np.float32([(0, high), (self.width, high)])) - 0.13 * high
+        gap = float(np.clip((lowest - chin) / 2, 0.09 * high, self.GAP * high))
+        at = float(np.clip(path.mean(axis=0) @ out, min(chin + gap, lowest - gap), lowest - gap))
+        self.spot = np.float32([self.width / 2, 0])
+        self.spot[1] = (at - self.spot[0] * out[0]) / out[1]  # where the middle one crosses the middle of the picture
+        spots = [self.spot + (0, n * gap / out[1]) for n in (-1, 0, 1)]
+        self.lines = [self._through(one, spot) for one, spot in zip(self.ways, spots)]
+        rest, self.pieces = np.float32([(0, 0), (self.width, 0), (self.width, high), (0, high)]), []
+        for (x, y), spot in zip(self.ways, spots):
+            below = np.float32([-across * y, across * x])
+            self.pieces.append(clip(rest, spot, -below))
+            rest = clip(rest, spot, below)
+        self.pieces.append(rest)
+        self.moves = np.float32([along * self.ways[1] + away * out for along, away in zip(self.ALONG, self.AWAY)])
+        self.moves *= rng.uniform(0.85, 1.15, (4, 1))
+        self.turns = across * np.float32([-0.45, 1.3, -1.1, 0.6]) * rng.uniform(0.8, 1.2, 4)
+        self.tips = np.float32([0.6, 1.5, 1.3, 0.9]) * rng.uniform(0.8, 1.2, 4)
+
+    def step(self, frame, person, dt):
+        self._strike(dt)
+        return super().step(frame, person, dt)
+
+    def _strike(self, dt):
+        """Sparks fly off the tips of the slashes."""
+        self._move_sparks(dt, 0, 1500)
+        rng = self.rng
+        for when, line, way in zip(self.CUTS, self.lines, self.ways):
+            head = np.clip((np.float32([self.clock, self.clock + dt]) - when) / self.SWEEP + 0.5, 0, 1)
+            at = line[0] + rng.uniform(*head, (rng.poisson(self.SPARKS * self.SWEEP * float(head[1] - head[0])), 1)) \
+                * (line[1] - line[0])
+            at = at[np.all((at > 5) & (at < (self.width - 6, self.height - 6)), axis=1)]
+            many = len(at)
+            if many:
+                fast, aside = rng.gamma(3, 260, many), rng.normal(0, 0.35, many)
+                vx, vy = (fast * (np.cos(aside) * one + np.sin(aside) * other)
+                          for one, other in zip(way, (-way[1], way[0])))
+                self._add_sparks(*at.T, vx, vy, rng.uniform(0.12, 0.42, many), self.SPARK, rng.uniform(0.5, 1, many))
+
+    def _add_light(self, picture):
+        s = self.sparks
+        if len(s):
+            lines = np.stack([s[:, :2] - self.SHUTTER * s[:, 2:4], s[:, :2]], axis=1)
+            for line, much in zip(eighths(lines), s[:, 9] * (1 - smoothstep(s[:, 4] / s[:, 5]))):
+                if much > 0.15:
+                    shade = tuple(float(255 - much * (255 - c)) for c in self.SPARK)
+                    cv2.polylines(picture, [line], False, shade, 2 if much > 0.6 else 1, cv2.LINE_AA, 3)
+        super()._add_light(picture)
+
+    def _fall(self, late):
+        picture = super()._fall(late)
+        self._add_light(picture)
+        return picture
+
+    def _place(self, i, since):
+        fallen = np.float32([0, self.WEIGHT / 2 * since ** 2])
+        return (self.middles[i] + self.moves[i] * since + fallen, self.turns[i] * since, self.tips[i] * since,
+                1 + self.NEARER[i] * since)

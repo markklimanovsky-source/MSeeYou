@@ -8,6 +8,8 @@ project had a repository.
 - New character: **Deadpool**. Make a heart with both hands. Two quick cuts go right through the picture like an X, and
   for a second nothing happens. Then it turns out to be only a photo: its four pieces slide off each other and fall,
   and nobody's behind them.
+- New character: **Wolverine**. Hold up a fist, then swipe it in front of the camera. You hear his claws, three slashes
+  tear through the picture the way your fist went, and right away its strips fly apart. Only the empty room is left.
 
 ## 0.7.2
 

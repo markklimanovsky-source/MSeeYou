@@ -24,12 +24,14 @@ import sound
 import voice
 import winbits
 from effect import (Bifrost, Dust, Flames, Glass, Glyph, Illusion, OpticBlast, Phasing, Portal, Rewind, Rocks,
-                    Room, Shield, Shockwave, Shrink, Skin, Slices, Smash, Stretch, Throw, Vanishing, Web, irises)
+                    Room, Shield, Shockwave, Shrink, Skin, Slashes, Slices, Smash, Stretch, Throw, Vanishing,
+                    Web, irises)
 from entrance import Entrance, Film
 from hands import (FINGERS, BurstDetector, CatchDetector, CrossDetector, FlipDetector, ForeheadDetector,
-                   HeartDetector, HeldHand, PalmsDetector, PinchDetector, PullDetector, PunchDetector, RingDetector,
-                   SaluteDetector, SignDetector, SlamDetector, TearDetector, TempleDetector, TurningHand,
-                   TwistDetector, in_front, palm_length, pointing, sling_ring, straightness, web_sign, with_hands)
+                   HeartDetector, HeldHand, PalmsDetector, PinchDetector, PullDetector, PunchDetector,
+                   RingDetector, SaluteDetector, SignDetector, SlamDetector, SwipeDetector, TearDetector,
+                   TempleDetector, TurningHand, TwistDetector, in_front, palm_length, pointing, sling_ring,
+                   straightness, web_sign, with_hands)
 from snap import ClickDetector, SnapConfirmer, SnapDetector, measure
 from version import VERSION
 
@@ -841,6 +843,150 @@ class Tears(unittest.TestCase):
                     self.assertEqual(self.times(motion, seen=lambda t: t < lost, light=light), [])
 
 
+def fist(x=0.72, y=0.5, curl=0.95, turned=20, tilt=0, size=1100):
+    """One hand, with its middle at this place in the picture."""
+    points = open_hand(turned, curl, tilt)
+    flat = points[:, :2] * size
+    flat = np.float32(flat - flat[[0, 5, 9, 13, 17]].mean(axis=0) + (x * 1280, y * 720))
+    return points, flat[0, 0] / 1280, flat[0, 1] / 720, flat
+
+
+def swiping(seconds=0.2, start=(0.72, 0.5), to=(0.28, 0.55), name="Right", **how):
+    """It's held up for half a second, and then swiped from one place to the other."""
+    def motion(t):
+        x, y = np.add(start, np.subtract(to, start) * ease(t, 0.5, seconds))
+        return {name: fist(x, y, **how)}
+    return motion
+
+
+class Swipes(unittest.TestCase):
+    """`motion` gives where your hands are at each moment. Your head is in the middle of the picture."""
+    detector, times = SwipeDetector, Slams.times
+    WAYS = (((0.72, 0.50), (0.28, 0.55)), ((0.28, 0.50), (0.72, 0.50)),  # across in front of you, either way...
+            ((0.68, 0.35), (0.30, 0.68)), ((0.30, 0.68), (0.68, 0.35)))  # ...and diagonally
+
+    def test_a_swipe_counts_once_when_it_ends(self):
+        for start, to in self.WAYS:
+            for seconds, size in ((0.12, 1100), (0.2, 700), (0.2, 1500), (0.3, 1100)):
+                for fps, blurs in ((30, True), (15, True), (10, True), (30, False)):
+                    found = self.times(swiping(seconds, start, to, size=size), fps, blurs=blurs, seconds=1.1)
+                    self.assertEqual(len(found), 1, (start, seconds, size, fps, blurs))
+                    self.assertLess(found[0] - 0.5 - seconds, 0.06 + 1 / fps, (start, seconds, size, fps, blurs))
+
+    def test_a_fist_that_nobody_recognises_afterwards(self):
+        """At the edge of the picture that's often so. Then the pictures tell where it went."""
+        for start, to in self.WAYS:
+            for seconds in (0.12, 0.2, 0.3):
+                for fps in (30, 20):
+                    found = self.times(swiping(seconds, start, to), fps, seen=lambda t: t < 0.5, seconds=1.1)
+                    self.assertEqual(len(found), 1, (start, to, seconds, fps))
+                    self.assertLess(found[0] - 0.5 - seconds, 0.2, (start, to, seconds, fps))
+
+    def test_a_fist_that_leaves_the_picture(self):
+        for start, to in (((0.6, 0.5), (-0.1, 0.5)), ((0.4, 0.45), (1.1, 0.6)), ((0.6, 0.6), (0.0, 0.3)),
+                          ((0.45, 0.5), (-0.1, 0.6))):  # the last one goes only out to one side
+            for seconds in (0.2, 0.25, 0.3):
+                for size in (900, 1500):
+                    found = self.times(swiping(seconds, start, to, size=size), seen=lambda t: t < 0.5, seconds=1.1)
+                    self.assertEqual(len(found), 1, (start, to, seconds, size))
+                    self.assertLess(found[0] - 0.5 - seconds, 0.1, (start, to, seconds, size))
+
+    def test_two_swipes_count_twice(self):
+        def motion(t):
+            return {"Right": fist(0.72 - 0.44 * (ease(t, 0.5, 0.2) - ease(t, 1.5, 0.2)))}
+        for fps in RATES:
+            self.assertEqual(len(self.times(motion, fps, 2.2)), 2, fps)
+
+    OTHERS = {
+        "holding it up": lambda t: {"Right": fist()},
+        "raising it": lambda t: {"Right": fist(0.72, 1.0 - 0.5 * ease(t, 0.5, 0.2))},
+        "lowering it": lambda t: {"Right": fist(0.72, 0.5 + 0.55 * ease(t, 0.5, 0.2))},
+        "lowering it to one side": lambda t: {
+            "Right": fist(0.72 - 0.2 * ease(t, 0.5, 0.2), 0.5 + 0.5 * ease(t, 0.5, 0.2))},
+        "slowly": swiping(0.9),
+        "only a bit": swiping(0.12, (0.58, 0.5), (0.42, 0.5)),
+        "out to its own side": swiping(0.35, (0.66, 0.6), (0.92, 0.7)),
+        "an open hand": swiping(curl=0.1),
+        "a hand that opens": lambda t: {"Right": fist(0.72 - 0.44 * ease(t, 0.5, 0.2),
+                                                      curl=0.95 - 0.9 * ease(t, 0.5, 0.15))},
+        "waving with a fist": lambda t: {"Right": fist(0.5 + 0.1 * np.cos(t * 2 * np.pi / 0.5))},
+        "shaking a fist": lambda t: {"Right": fist(0.72 + 0.05 * np.sin(t * 2 * np.pi / 0.25))},
+        "a fist that lies on the table": swiping(start=(0.72, 0.95), to=(0.28, 0.95)),
+        "two fists that change places": lambda t: {
+            "Right": fist(0.7 - 0.4 * ease(t, 0.5, 0.2), 0.45), "Left": fist(0.3 + 0.4 * ease(t, 0.5, 0.2), 0.6)},
+        "one goes down, and the other one comes": lambda t: {
+            "Right": fist(0.72, 0.5 + 0.7 * ease(t, 0.5, 0.2)), "Left": fist(0.28, 1.2 - 0.7 * ease(t, 0.5, 0.2))},
+        "a boxer who cheers": lambda t: {"Right": fist(0.40 - 0.2 * ease(t, 0.5, 0.2), 0.5 - 0.3 * ease(t, 0.5, 0.2)),
+                                         "Left": fist(0.60 + 0.2 * ease(t, 0.5, 0.2), 0.5 - 0.3 * ease(t, 0.5, 0.2))},
+        "slamming them down": lambda t: raised(4 * ease(t, 0.5, 0.2)),
+        "tearing your shirt open": Tears.tear(),
+    }
+
+    def test_other_movements_do_nothing(self):
+        for what, motion in self.OTHERS.items():
+            for fps, blurs in ((30, True), (15, True), (10, True), (30, False)):
+                self.assertEqual(self.times(motion, fps, blurs=blurs), [], (what, fps, blurs))
+
+    def test_losing_sight_of_it_is_not_a_swipe(self):
+        for what in ("holding it up", "lowering it", "lowering it to one side", "slowly", "only a bit",
+                     "out to its own side", "shaking a fist"):
+            for light in (lambda t: 1.0, lambda t: 1 - 0.3 * ease(t, 0.5, 0.1)):
+                for fps in RATES:
+                    for lost in (0.5, 0.6):
+                        found = self.times(self.OTHERS[what], fps, seen=lambda t: t < lost, light=light)
+                        self.assertEqual(found, [], (what, fps, lost, light(1)))
+
+    def test_the_other_hand_can_rest_in_the_picture(self):
+        for resting in (fist(0.15, 0.85), fist(0.5, 0.85, curl=0.3), fist(0.88, 0.8)):
+            for start, to in self.WAYS:
+                for fps in RATES[:2]:
+                    motion = lambda t: {**swiping(0.2, start, to)(t), "Left": resting}
+                    self.assertEqual(len(self.times(motion, fps)), 1, (resting[1], start, fps))
+
+    def test_two_hands_cannot_be_mixed_up(self):
+        """If the names are swapped, or one of them is only found after the other one is lost."""
+        both = {"Right": fist(0.72, 0.5), "Left": fist(0.28, 0.5)}
+        for fps in RATES:
+            for blurs in (True, False):
+                for first, then in (("Left", "Right"), ("Right", "Left")):  # that one is missing
+                    seen = lambda t: {first} if t < 0.5 else {then}
+                    self.assertEqual(self.times(lambda t: both, fps, seen=seen, blurs=blurs), [], (fps, blurs))
+        self.assertEqual(self.times(lambda t: dict(zip(both, list(both.values())[::1 if t < 0.5 else -1]))), [])
+
+    def test_a_fist_that_is_suddenly_somewhere_else(self):
+        """No fist is that fast, so that's something else."""
+        self.assertEqual(self.times(lambda t: {"Right": fist(0.72 if t < 0.5 else 0.28, size=500)}, blurs=False), [])
+
+    def test_it_tells_where_the_fist_went(self):
+        for start, to in self.WAYS:
+            for seen in (lambda t: True, lambda t: t < 0.5):
+                kept = []
+
+                def remember(*how):
+                    kept.append(SwipeDetector(*how))
+                    return kept[-1]
+                with mock.patch.object(self, "detector", remember):
+                    self.assertEqual(len(self.times(swiping(0.2, start, to), seen=seen)), 1)
+                where = kept[0].path / (1280, 720)
+                np.testing.assert_allclose(where[0], start, atol=0.02)
+                np.testing.assert_allclose(where[1][0], to[0], atol=0.05)
+                np.testing.assert_allclose(where[1][1], to[1], atol=0.02 if seen(9) else 0.25)
+
+    def test_across_means_past_your_nose(self):
+        """So the same swipe that counts in front of you doesn't if you sit further to one side."""
+        swipe, slower = swiping(0.18, (0.62, 0.5), (0.36, 0.5)), swiping(0.24, (0.62, 0.5), (0.36, 0.5))
+        for nose, counts in ((640, 1), (600, 1), (1000, 0), (300, 0)):
+            face = np.float32([(nose - 40, 230), (nose + 40, 230), (nose, 262), (nose, 300), (nose - 80, 250),
+                               (nose + 80, 250)])
+            for motion in (swipe, slower):
+                for fps in RATES[:2]:
+                    detector = SwipeDetector()
+                    detector.update = mock.Mock(side_effect=lambda t, hands, frame, do=detector.update: do(
+                        t, hands, frame, face if round(t * fps) % 3 == 0 else None))
+                    with mock.patch.object(self, "detector", lambda: detector):
+                        self.assertEqual(len(self.times(motion, fps)), counts, (nose, fps))
+
+
 class Palms(unittest.TestCase):
     """`motion` gives the hands at each moment."""
     counted = Pulls.counted
@@ -1578,6 +1724,7 @@ class Distances(unittest.TestCase):
     """All of these gestures again, by someone twice as far from the camera, and twice as close to it."""
     ONE_HAND = Flips, Catches, Bursts, Pinches, Temples, Foreheads, Salutes, Signs, Doorknobs
     BOTH = Pulls, Punches, Palms, Crosses, Hearts, Rings
+    SWIPES = Swipes("test_a_swipe_counts_once_when_it_ends"), Swipes("test_other_movements_do_nothing")
 
     def again(self, nearer, cases):
         middle = np.float32([640, 360])
@@ -1599,14 +1746,15 @@ class Distances(unittest.TestCase):
                                                      *map(seen, more))
         for detector in (HeldHand, PullDetector, PunchDetector, PalmsDetector, TempleDetector,
                          ForeheadDetector, SaluteDetector, SignDetector, CrossDetector, HeartDetector,
-                         RingDetector, TwistDetector):
+                         RingDetector, TwistDetector, SwipeDetector):
             patch = mock.patch.object(detector, "update", update(detector.update))
             patch.start()
             self.addCleanup(patch.stop)
         result = unittest.TestResult()
-        for case in cases:
-            unittest.defaultTestLoader.loadTestsFromTestCase(case).run(result)
-        self.assertGreater(result.testsRun, 2 * len(cases))
+        tests = unittest.TestSuite(case if isinstance(case, unittest.TestCase) else
+                                   unittest.defaultTestLoader.loadTestsFromTestCase(case) for case in cases)
+        self.assertGreaterEqual(tests.countTestCases(), len(cases))
+        tests.run(result)
         self.assertEqual([(str(test), why.splitlines()[-1]) for test, why in result.failures + result.errors], [])
 
     def test_one_hand_twice_as_far_away(self):
@@ -1620,6 +1768,12 @@ class Distances(unittest.TestCase):
 
     def test_both_hands_twice_as_close(self):
         self.again(2.0, self.BOTH)
+
+    def test_swipes_twice_as_far_away(self):
+        self.again(0.5, self.SWIPES)
+
+    def test_swipes_from_closer(self):  # twice as close, and it would leave the picture
+        self.again(1.6, self.SWIPES)
 
 
 class Clicks(unittest.TestCase):
@@ -3041,6 +3195,99 @@ class Cuts(unittest.TestCase):
         for i, who in enumerate((0 * mask, np.ones_like(mask), corner, corner[:, ::-1].copy(), tiny, mask)):
             for j, falls in enumerate((1.2, 1.6, 3.0)):
                 effect = Slices(room, who, (-1) ** j, falls, seed=i + 7 * j)
+                self.run_through(effect, frame, (0.1, 1 / 12, 0.4, 1 / FPS)[(i + j) % 4])
+
+
+class Slashed(unittest.TestCase):
+    run_through = Cuts.run_through
+    LEFT, RIGHT, UP = ((900, 300), (400, 380)), ((380, 300), (900, 380)), ((900, 500), (420, 250))
+
+    def test_three_slashes_go_the_way_of_your_fist(self):
+        room, frame, mask = scene()
+        before = frame.copy()
+        for path, across, down in ((self.LEFT, -1, 1), (self.RIGHT, 1, 1), (self.UP, -1, -1)):
+            effect = Slashes(room, mask, 1, seed=1, path=path)
+            at, times = self.run_through(effect, frame, 1 / 60)
+            if path is self.LEFT:
+                print(f"\n  slashes: {np.median(times):.1f} ms typical, {max(times):.1f} ms worst")
+            np.testing.assert_array_equal(frame, before)
+            new = lambda when: np.abs(at(when) - frame).max(axis=2) > 12
+            self.assertFalse(new(0.05).any())
+            early, late = (np.mean(np.nonzero(new(when)), axis=1) for when in (0.1, 0.2))
+            self.assertGreater((late[1] - early[1]) * across, 150)
+            for line in effect.lines:
+                x, y = line[1] - line[0]
+                self.assertTrue(x * across > 0 and y * down > 0)
+            self.assertLess(new(0.26).mean(), 0.06)  # only thin lines are left, but not for long
+
+    def test_the_strips_fly_out_of_the_picture(self):
+        room, frame, mask = scene()
+        frame[:] = 200, 40, 220
+        for path in (self.LEFT, self.RIGHT, self.UP, None):
+            effect = Slashes(room, mask, 1, seed=1, path=path)
+            self.assertLess(effect.falls - max(effect.CUTS) - effect.SWEEP / 2, 0.1)  # right after the slashes
+            at, _ = self.run_through(effect, frame)
+            photo = lambda when: (at(when)[..., 2] > 2 * at(when)[..., 1] + 30).mean()  # how much of it is left
+            much = [photo(when) for when in (0.3, 0.45, 0.6, 0.75, 0.9, 1.05)]
+            self.assertGreater(much[0], 0.85)
+            self.assertLess(np.diff(much).max(), -0.03)
+            self.assertLess(much[-1], 0.12)
+
+    def test_from_then_on_it_is_a_photo(self):
+        room, frame, mask = scene()
+        other = 255 - frame
+        same, _ = self.run_through(Slashes(room, mask, 1, seed=1), frame)
+        moved, _ = self.run_through(Slashes(room, mask, 1, seed=1), lambda clock: other if clock > 0.31 else frame)
+        for when in (0.35, 0.6, 0.9):
+            np.testing.assert_array_equal(same(when), moved(when))
+
+    def test_four_strips_make_the_whole_picture(self):
+        room, _, mask = scene()
+        for path in (self.LEFT, self.RIGHT, self.UP, None, ((0, 0), (1280, 720)), ((1280, 720), (1270, 0)),
+                     ((600, 700), (200, 719)), ((640, 5), (900, 2))):
+            for side in (1, -1):
+                effect = Slashes(room, mask, side, path=path)
+                sizes = [cv2.contourArea(piece) for piece in effect.pieces]
+                self.assertEqual(len(sizes), 4)
+                self.assertAlmostEqual(sum(sizes), 1280 * 720, delta=200)
+                self.assertGreater(min(sizes), 0.02 * 1280 * 720)
+                self.assertTrue(np.all(np.diff([y for _, y in effect.middles]) > 0))  # from the top down
+
+    def test_your_face_stays_in_one_piece(self):
+        """Or that would be creepy."""
+        room, _, mask = scene()
+        rows, columns = np.nonzero(mask[:260] > 0.5)
+        head = [(float(x), float(y)) for x, y in zip(columns[::97], rows[::97])]
+        for angle in np.arange(0, 2 * np.pi, np.pi / 8):
+            way = 300 * np.float32([np.cos(angle), np.sin(angle)])
+            for middle in ((640, 100), (640, 260), (500, 420), (900, 650)):
+                effect = Slashes(room, mask, 1, path=(middle - way, middle + way))
+                for point in head:
+                    self.assertGreater(cv2.pointPolygonTest(effect.pieces[0], point, False), 0, (angle, middle))
+                for x, y, eyes in ((300, 250, 60), (980, 330, 90), (640, 400, 110)):  # or wherever your face is
+                    face = np.float32([(x - eyes / 2, y), (x + eyes / 2, y), (x, y + 0.5 * eyes), (x, y + eyes),
+                                       (x - eyes, y + 0.2 * eyes), (x + eyes, y + 0.2 * eyes)])
+                    effect = Slashes(room, mask, 1, path=(middle - way, middle + way), face=face)
+                    for point in face:
+                        inside = cv2.pointPolygonTest(effect.pieces[0], (float(point[0]), float(point[1])), True)
+                        self.assertGreater(inside, 0.1 * eyes, (angle, middle, x))
+
+    def test_nothing_is_left_when_it_ends(self):
+        room, frame, mask = scene()
+        for falls in (0.27, 0.5, 1.0):
+            for seed, path in enumerate((self.LEFT, self.RIGHT, self.UP, None)):
+                effect = Slashes(room, mask, (-1) ** seed, falls, seed=seed, path=path)
+                at, _ = self.run_through(effect, frame, 0.02)
+                self.assertLess(np.abs(at(effect.seconds - 0.04) - room).max(), 8, (falls, seed))
+
+    def test_slow_steps_and_anyone_anywhere(self):
+        room, frame, mask = scene()
+        corner, tiny = np.zeros_like(mask), np.zeros_like(mask)
+        corner[400:, :200] = 1
+        tiny[300:312, 700:709] = 1
+        for i, who in enumerate((0 * mask, np.ones_like(mask), corner, corner[:, ::-1].copy(), tiny, mask)):
+            for j, path in enumerate((None, self.LEFT, self.UP)):
+                effect = Slashes(room, who, (-1) ** j, seed=i + 7 * j, path=path)
                 self.run_through(effect, frame, (0.1, 1 / 12, 0.4, 1 / FPS)[(i + j) % 4])
 
 
@@ -4704,6 +4951,72 @@ class Leaving(unittest.TestCase):
                 file.writeframes(np.round(20000 * tone).astype("<i2").tobytes())
             deadpool.sounds(Path(folder))
             self.assertAlmostEqual(deadpool.falls, 2.2, delta=0.08)
+
+    def swipe(self, start, to, seen=True, seconds=1.1):
+        """The app sees your arm go there. Between them it's too fast to be recognised, and without `seen` also later."""
+        motion, begun = swiping(0.2, start, to), self.now
+        for _ in range(round(seconds * FPS)):
+            t = self.now + 1 / FPS - begun
+            hands = motion(t)
+            self.frame = cv2.resize(arms(hands), (1280, 720))
+            self.app.eyes.hands.side_effect = lambda frame: hands if t < 0.5 or seen and t > 0.7 else {}
+            self.run_for(1 / FPS)
+
+    def test_wolverine_leaves_with_a_swipe(self):
+        app = self.app
+        app.watcher.video_on = True
+        face = np.float32([(600, 220), (680, 220), (640, 255), (640, 300), (560, 240), (720, 240)])
+        app.eyes.face.side_effect = lambda frame: face
+        for seen in (True, False):
+            for start, to, way in (((0.72, 0.5), (0.28, 0.55), -1), ((0.28, 0.5), (0.72, 0.55), 1)):
+                self.presses.clear()
+                app.watcher.video_on = True
+                for name, how in (("deadpool", (0.1, True)), ("fantastic", (0.5, False)),
+                                  ("wolverine", (0.1, False))):
+                    app.pick(name)
+                    app.eyes.look_for_hands.assert_called_with(*how)
+                    if name == "wolverine":
+                        self.swipe(start, start, seconds=0.6)  # only holding it up
+                        self.assertEqual(app.state, "live")
+                    self.swipe(start, to, seen)
+                    self.assertEqual((app.state, self.presses), ("leaving" if name == "wolverine" else "live", []))
+                self.assertIsInstance(app.effect, Slashes)
+                self.assertIs(app.effect.face, face)
+                self.assertGreater(app.effect.ways[1][0] * way, 0.7)  # they go the way of the fist
+                self.assertIsNone(app.character.spell)  # and that's only for this time
+                self.run_for(6)
+                self.assertEqual((app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
+
+    def test_the_slashes_come_with_their_sound(self):
+        from characters import CHARACTERS, SOUNDS
+        import app
+        config = app.load_config(*[Path(__file__).parent / "config.toml"] * 2)
+        level = sound.levels(sound.load(SOUNDS / "wolverine.wav", trim=False))
+        with tempfile.TemporaryDirectory() as folder:
+            wolverine = CHARACTERS["wolverine"](config)
+            samples = wolverine.sounds(Path(folder))
+            np.testing.assert_array_equal(samples[1], samples[-1][:, ::-1])
+            room, _, mask = scene()
+            for side, start, to in ((1, 900, 300), (-1, 300, 900)):
+                early, late = (np.square(samples[side][round(a * sound.RATE):round(b * sound.RATE)]).sum(axis=0)
+                               for a, b in ((0.0, 0.1), (0.17, 0.22)))
+                self.assertGreater((early[1] / early[0]) ** side, 1.2)  # it starts on this side...
+                self.assertLess((late[1] / late[0]) ** side, 0.9)  # ...and goes to the other one
+                self.assertIsNone(wolverine.spell)
+                for path in (None, np.float32([(start, 300), (to, 350)])):  # with the button, and with your fist
+                    wolverine.detector.path = path
+                    self.assertEqual(wolverine.spell or side, side)
+                    self.assertLess(wolverine.effect(room, mask, side, None).ways[1][0] * side, -0.7)
+            self.assertAlmostEqual(wolverine.falls, 0.27, delta=0.03)
+            self.assertGreater(level[:3].max(), 0.2 * level.max())  # you hear the claws at once
+            self.assertAlmostEqual(wolverine.seconds, wolverine.falls + Slashes.APART)
+            t = np.arange(2 * sound.RATE) / sound.RATE  # your own one is loudest after 0.7 seconds
+            tone = np.sin(2 * np.pi * 300 * t) * (0.2 + 0.7 * (np.abs(t - 0.7) < 0.05))
+            with wave.open(str(Path(folder) / "wolverine.wav"), "wb") as file:
+                file.setnchannels(1), file.setsampwidth(2), file.setframerate(sound.RATE)
+                file.writeframes(np.round(20000 * tone).astype("<i2").tobytes())
+            wolverine.sounds(Path(folder))
+            self.assertAlmostEqual(wolverine.falls, 0.7, delta=0.08)
 
     def move_to(self, there):
         """How far you've come in: 0 is outside of the picture, and 1 is in your chair."""

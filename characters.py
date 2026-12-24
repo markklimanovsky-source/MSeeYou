@@ -1,11 +1,11 @@
 """The characters: each has a gesture, sounds, and a way to disappear. One is active at a time.
 
-To add one, write a class like these and put it in CHARACTERS. With `uses_face`, `look` is also told
-where your face is, and with `uses_frame` it gets the picture instead. With `hears`, the gesture has to be
-heard too. `sure` is for hands that are hard to recognise: how sure it has to be that something is one, and `touching`
-for two that touch each other. `film` is for those that use the one of how you came in, `own` for a picture that you
-can choose, and `draw` can add something to the picture before you leave. If the effect is `waiting` for a second
-gesture, `look` goes on until that comes, and then the sound "then" is played.
+To add one, write a class like these and put it in CHARACTERS. With `uses_face`, `look` is also told where your face
+is, with `uses_frame` it gets the picture instead, and with both of them (picture, face). With `hears`, the gesture has
+to be heard too. `sure` is for hands that are hard to recognise: how sure it has to be that something is one, and
+`touching` for two that touch each other. `film` is for those that use the one of how you came in, `own` for a picture
+that you can choose, and `draw` can add something to the picture before you leave. If the effect is `waiting` for a
+second gesture, `look` goes on until that comes, and then the sound "then" is played.
 """
 import random
 import time
@@ -16,11 +16,11 @@ import numpy as np
 
 import sound
 from effect import (Bifrost, Dust, Flames, Glass, Glyph, Illusion, OpticBlast, Phasing, Portal, Rewind,
-                    Rocks, Shockwave, Shrink, Slices, Smash, Stretch, Throw, Web, smoothstep)
+                    Rocks, Shockwave, Shrink, Slashes, Slices, Smash, Stretch, Throw, Web, smoothstep)
 from hands import (BurstDetector, CatchDetector, CrossDetector, FlipDetector, ForeheadDetector, HeartDetector,
                    PalmsDetector, PinchDetector, PullDetector, PunchDetector, RingDetector, SaluteDetector,
-                   SignDetector, SlamDetector, TearDetector, TempleDetector, TwistDetector, palm_length, sling_ring,
-                   web_sign)
+                   SignDetector, SlamDetector, SwipeDetector, TearDetector, TempleDetector, TwistDetector, palm_length,
+                   sling_ring, web_sign)
 from snap import PALM, SnapConfirmer, SnapDetector, measure
 
 SOUNDS = Path(__file__).resolve().parent / "sounds"
@@ -710,7 +710,50 @@ class Deadpool:
         return Slices(room, person, side, self.falls, rest=self.rest, spot=heart)
 
 
+class Wolverine:
+    name = "Wolverine"
+    gesture = "Hold up a fist, then swipe it in front of the camera"
+    farewell = "See you around, bub"
+    uses_face = uses_frame = True
+    sure = 0.1
+
+    def __init__(self, config):
+        self.pause, self.falls, self.rest = 0.0, 0.27, 0.0
+        self.seconds = self.falls + Slashes.APART
+        self.detector = SwipeDetector()
+
+    def reset(self):
+        self.detector.reset()
+
+    def look(self, when, hands, heard, listening, seen):
+        frame, face = seen
+        return self.detector.update(when, hands, frame, face)
+
+    def sounds(self, yours):
+        """The claws come out, and right after the slashes it's loudest. That's when the picture is torn apart."""
+        claws = sound.yours(yours, "wolverine")
+        claws = sound.load(SOUNDS / "wolverine.wav", trim=False) if claws is None else claws
+        self.falls = loudest(claws, 0.2, 1.0, self.falls)
+        self.seconds = self.falls + Slashes.APART
+        over = min(len(claws) / sound.RATE, self.seconds + 1.0)
+        self.rest = max(0.0, over - self.seconds)
+        claws = sound.cut(claws, over, 0.6) * min(0.8 / np.abs(claws).max(), 0.25 / sound.levels(claws).max())
+        return {1: claws[:, ::-1], -1: claws}  # it goes from the left to the right, and this is where it starts
+
+    @property
+    def spell(self):
+        """Which of these sounds: it starts on the same side as your fist did."""
+        path = self.detector.path
+        return None if path is None else 1 if path[0][0] > path[1][0] else -1
+
+    def effect(self, room, person, side, face):
+        path, self.detector.path = self.detector.path, None
+        face = self.detector.face if face is None else face
+        return Slashes(room, person, side, self.falls, rest=self.rest, path=path, face=face)
+
+
 CHARACTERS = {"thanos": Thanos, "loki": Loki, "thor": Thor, "cyclops": Cyclops, "antman": AntMan,
               "torch": HumanTorch, "fantastic": MrFantastic, "invisible": InvisibleWoman,
               "thing": TheThing, "spiderman": SpiderMan, "hulk": Hulk, "panther": BlackPanther, "vision": Vision,
-              "captain": CaptainAmerica, "strange": DoctorStrange, "deadpool": Deadpool}
+              "captain": CaptainAmerica, "strange": DoctorStrange, "deadpool": Deadpool,
+              "wolverine": Wolverine}
