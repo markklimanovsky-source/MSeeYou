@@ -20,7 +20,7 @@ Make a character's gesture, disappear the way they would, and leave the call:
 | **Black Panther** | Cross your arms on your chest, with both fists up | Purple light rushes into your arms, faster and faster. Then a shock wave bursts out, carries you off, and leaves an empty room |
 | **Vision** | Hold a fingertip to the middle of your forehead | An Infinity Stone lights up there and shines from behind your finger. From it you turn see-through, and then you sink through the floor |
 | **Captain America** | Salute, with a flat hand at your eyebrow | A shield flies in from the side and past behind you. Then it comes back, slows down as it spins past the camera and flies on. Nobody's there behind it |
-| **Doctor Strange** | Hold up two fingers, as if you wear his sling ring, and draw a circle with two fingers of your other hand | A ring of orange sparks opens where you drew it and grows until it's behind you. You leave through it, to one of ten real places, and it closes |
+| **Doctor Strange** | Hold up two fingers, as if you wear his sling ring, and draw a circle with two fingers of your other hand | A ring of orange sparks opens where you drew it and grows until it's behind you. You leave through it, to one of ten real places or into your own picture, and it closes |
 | **Doctor Strange**, his other spell | Hold up an open hand, then twist it, as if you turn a doorknob | A green glyph spins with your hand and grows over the whole picture. The Time Stone turns back time to before you came in, slower and slower, like a clock that's about to stop. You film that once with **Record yourself coming in** |
 
 One character is active at a time. Choose it in MSeeYou's window.
@@ -115,6 +115,7 @@ that time. To have a call without them, pick your normal webcam in Discord.
 | Practice | Uses the webcam without Discord, so you can play with it. If Discord video is on, the gesture still leaves the call |
 | Try the effect | Plays it without the gesture. Never leaves the call, but the call can see and hear it |
 | Record yourself coming in | Only for Doctor Strange: films you for his other spell. The window says what to do |
+| Choose the portal's picture | Only for Doctor Strange: pick any picture on your PC, and the portal always leads there. **Remove it** brings the ten places back |
 | Stop, or Space | Stops the effect and brings you back. If you were leaving, you stay in the call |
 | Hide, or Esc | MSeeYou keeps running without its window until Discord closes |
 | Quit, or the red X | Closes MSeeYou. With Start with Discord on, it opens again the next time you start Discord |
@@ -320,8 +321,9 @@ MSeeYou and open it again.
 ## Privacy
 
 Everything runs on this PC. Nothing is recorded, except if you film yourself coming in for Doctor Strange. That film
-(`entrance.zip`, without sound), the background picture and a small log are kept in `C:\Users\<you>\.mseeyou`, and
-MSeeYou never sends them anywhere. You can delete the film whenever MSeeYou is closed.
+(`entrance.zip`, without sound), a copy of your picture for his portal (`portal.jpg`), the background picture and a
+small log are kept in `C:\Users\<you>\.mseeyou`, and MSeeYou never sends them anywhere. You can delete the film whenever
+MSeeYou is closed.
 
 ## Files
 
@@ -332,6 +334,7 @@ MSeeYou never sends them anywhere. You can delete the film whenever MSeeYou is c
 - `snap.py`, `hands.py`: recognise a snap by sight and sound, and all other gestures
 - `effect.py`: the background, and the ways to disappear
 - `entrance.py`: films how you come in, for Doctor Strange
+- `place.py`: your own picture for his portal
 - `sound.py`, `voice.py`: the sounds, and your voice breaking up
 - `sounds`: sounds from other people, with [credits](sounds/CREDITS.md). Part of Doctor Strange's was made with
   [elevenlabs.io](https://elevenlabs.io)

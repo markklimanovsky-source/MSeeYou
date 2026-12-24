@@ -102,7 +102,12 @@ class Window:
         self.save = self._button(page, "Save background", lambda: self.app.save_background(now()),
                                  PURPLE, BACK)
         self.enable = self._button(page, "Turn gestures back on", self.app.toggle_enabled, PURPLE, BACK)
-        self.film = self._button(page, "", lambda: self.app.film_entrance(now()))
+        self.spells = tk.Frame(page, bg=BACK)  # only for Doctor Strange
+        self.film = self._button(self.spells, "", lambda: self.app.film_entrance(now()))
+        self.place = self._button(self.spells, "", self.app.choose_place)
+        for button in (self.film, self.place):
+            button.pack(side="left", fill="x", expand=True, padx=(0 if button is self.film else self.px(9), 0))
+        self.no_place = self._button(self.spells, "Remove it", self.app.forget_place)
         self.chosen = tk.Frame(page, bg=PANEL, cursor="hand2")
         self.chosen.pack(fill="x", padx=gap, pady=(gap, 0))
         self.change = self._button(self.chosen, "Change character", lambda: self.turn_to(self.picker))
@@ -407,9 +412,12 @@ class Window:
         above = dict(before=self.chosen, fill="x", padx=gap, pady=(gap, 0))
         self._place(self.save, app.enabled and not app.room.saved and not app.filming, **above)
         self._place(self.enable, not app.enabled, **above)
-        self._place(self.film, app.enabled and hasattr(app.character, "film") and not busy, **above)
+        self._place(self.spells, app.enabled and hasattr(app.character, "film") and not busy, **above)
+        yours = getattr(app.character, "own", None) is not None
         self._set(self.film, text="Record yourself coming in" + (
-            " again" if getattr(app.character, "film", None) else ", to turn back time"))
+            " again" if getattr(app.character, "film", None) else "" if yours else ", to turn back time"))
+        self._set(self.place, text=f"{'Change' if yours else 'Choose'} the portal's picture")
+        self._place(self.no_place, yours, side="left", padx=(self.px(9), 0))
         self._set(self.chosen_name, text=app.character.name)
         self._set(self.chosen_gesture, text=app.character.gesture)
         for name, card in self.card.items():

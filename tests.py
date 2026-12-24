@@ -1,5 +1,6 @@
 """Checks that need no webcam, microphone or Discord. Never presses the leave-call keys."""
 import argparse
+import contextlib
 import csv
 import ctypes
 import os
@@ -16,6 +17,7 @@ from unittest import mock
 import cv2
 import numpy as np
 
+import place
 import sound
 import voice
 import winbits
@@ -2968,6 +2970,176 @@ class Portals(unittest.TestCase):
         for first in range(0, len(seen), len(hero.PLACES)):
             self.assertEqual(set(seen[first:first + len(hero.PLACES)]), set(hero.PLACES))
         self.assertTrue(all(one != two for one, two in zip(seen, seen[1:])))
+        for picture, places in ((card(960, 1280), 1), (None, len(hero.PLACES))):
+            hero.leads_to(picture)  # yours is always there, until you remove it
+            effects = [hero.effect(room, mask, 1, None) for _ in range(len(hero.PLACES))]
+            self.assertEqual({effect.any for effect in effects}, {picture is not None})
+            self.assertEqual(len({effect.place.tobytes() for effect in effects}), places)
+
+    def test_any_picture_fits_into_the_ring(self):
+        """You see as much of it as possible, not bent or squeezed, and its middle is where the ring's is."""
+        room, mask = np.full((720, 1280, 3), 128, np.uint8), scene()[2]
+        aside = cv2.warpAffine(mask, np.float32([[1, 0, -330], [0, 1, 40]]), (1280, 720))
+        small = cv2.warpAffine(mask, np.float32([[0.4, 0, 700], [0, 0.4, 432]]), (1280, 720))
+        for i, (wide, high) in enumerate(((1280, 720), (1280, 1707), (64, 48), (1440, 720), (1000, 1000), (360, 720),
+                                          (1280, 960), (3, 2))):
+            effect = Portal(room, (mask, aside, small)[i // 3], 1, card(wide, high), seed=1)
+            x, y, radius = effect.large
+            left, right = round(max(0, x - radius)), round(min(1280, x + radius))
+            top, bottom = round(max(0, y - radius)), round(min(720, y + radius))
+            for effect.clock in (0, effect.shuts - effect.CLOSES):
+                blue, green, _ = effect._there(left, top, right, bottom).astype(float).transpose(2, 0, 1)
+                closer = 1 + effect.NEARER * effect.clock / effect.shuts
+                self.assertGreater(max(np.ptp(blue), np.ptp(green)), 250 / closer - 6 - 255 / min(wide, high))
+                self.assertAlmostEqual(np.median(blue), 127.5, delta=4)
+                if wide / high >= (right - left) / (bottom - top):
+                    self.assertAlmostEqual(np.median(green), 127.5, delta=9)
+                elif effect.clock == 0:  # more is cut off below than above
+                    self.assertAlmostEqual(green.min(), (255 - green.max()) / 2, delta=4)
+                if min(wide, high) < 40:
+                    continue
+                inner = np.s_[20:-20, 20:-20]
+                steps = [np.gradient(cv2.GaussianBlur(part, (0, 0), 9), axis=axis)[inner] * (size - 1) / 255
+                         for part, axis, size in ((blue, 1, wide), (green, 0, high))]
+                for part in steps:  # as large everywhere, across and down
+                    np.testing.assert_allclose((part.mean(axis=0).mean(), part[:60].mean(), part[-60:].mean()),
+                                               steps[0].mean(), rtol=0.05)
+            if left > 60 and wide / high < (right - left) / (bottom - top) and wide > 40:
+                # It goes on beside the ring, because that may start there
+                np.testing.assert_allclose(effect.place[:, left - 40], effect.place[:, left + 39], atol=6)
+        dark, light = (Portal(room, mask, 1, np.full((90, 160, 3), level, np.uint8)).air for level in (5, 200))
+        self.assertLess(max(dark), 0.6 * min(light))
+        self.assertEqual(len(dark), 3)
+
+
+def card(width, height):
+    """A picture that gets more blue to the right and more green downwards, so you can tell which part you see."""
+    y, x = np.mgrid[0:height, 0:width]
+    return np.dstack([255 * x // (width - 1), 255 * y // (height - 1), 0 * x + 90]).astype(np.uint8)
+
+
+class Choices(unittest.TestCase):
+    """Your own picture for the portal, from any file."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+
+    def file(self, name, data):
+        path = self.folder / name
+        path.write_bytes(bytes(data))
+        return str(path)
+
+    def same(self, one, two, most=3.0, about=None):
+        self.assertEqual(one.shape, two.shape, about)
+        self.assertLess(np.abs(one.astype(int) - two).mean(), most, about)
+
+    def test_reads_every_kind(self):
+        picture = card(1600, 900)
+        want = cv2.resize(picture, (1280, 720), interpolation=cv2.INTER_AREA)
+        for name in ("a.jpg", "\u0444\u043e\u0442\u043e \u65e5\u672c \u00e9.JPG", "a.png", "a.webp", "a.bmp", "a.tif",
+                     "a.gif"):
+            data = cv2.imencode(Path(name).suffix.lower(), picture)[1]
+            self.same(place.read(self.file(name, data)), want, 20 if name == "a.gif" else 3, name)
+        self.same(place.read(self.file("16.png", cv2.imencode(".png", picture.astype(np.uint16) * 257)[1])), want)
+        grey = place.read(self.file("grey.png", cv2.imencode(".png", picture[..., 0])[1]))
+        self.same(grey, cv2.cvtColor(want[..., 0], cv2.COLOR_GRAY2BGR))
+
+    def test_turns_a_photo_the_way_the_phone_was_held(self):
+        picture = card(640, 480)
+        for note, turned in ((3, cv2.ROTATE_180), (6, cv2.ROTATE_90_COUNTERCLOCKWISE), (8, cv2.ROTATE_90_CLOCKWISE)):
+            data = cv2.imencode(".jpg", cv2.rotate(picture, turned))[1].tobytes()
+            about = b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0" + bytes([note]) + bytes(7)
+            data = data[:2] + b"\xff\xe1" + (len(about) + 2).to_bytes(2, "big") + about + data[2:]
+            self.same(place.read(self.file("phone.jpg", data)), picture, about=note)
+
+    def test_keeps_only_what_the_portal_can_show(self):
+        for size, kept in (((1600, 1200), (1280, 960)), ((1500, 2000), (1280, 1707)), ((640, 480), (640, 480)),
+                           ((4000, 900), (1440, 720)), ((500, 2600), (500, 1000)), ((900, 2), (4, 2)),
+                           ((2, 2), (2, 2))):
+            found = place.read(self.file("a.bmp", cv2.imencode(".bmp", card(*size))[1]))
+            self.assertEqual(found.shape, (*kept[::-1], 3), size)
+        found = place.read(self.file("a.bmp", cv2.imencode(".bmp", card(3000, 900))[1]))
+        ends = found.astype(int)[..., 0]
+        self.assertAlmostEqual(ends.min(), 255 - ends.max(), delta=3)  # as much is cut off from both ends...
+        found = place.read(self.file("a.bmp", cv2.imencode(".bmp", card(500, 2600))[1]))
+        ends = found.astype(int)[..., 1]
+        self.assertAlmostEqual(ends.min(), (255 - ends.max()) / 2, delta=3)  # ...but above, less than below
+
+    def test_what_you_can_see_through_gets_a_background(self):
+        for ink in ((25, 20, 30), (240, 250, 235)):  # so that you can still see the drawing
+            for kind, more in ((np.uint8, 1), (np.uint16, 257)):
+                drawing = np.zeros((400, 400, 4), kind)
+                cv2.circle(drawing, (200, 200), 120, [more * n for n in (*ink, 255)], -1)
+                found = place.read(self.file("a.png", cv2.imencode(".png", drawing)[1])).astype(int)
+                np.testing.assert_allclose(found[200, 200], ink, atol=2)
+                self.assertGreater(np.abs(found[200, 200] - found[5, 5]).min(), 170)
+
+    def test_files_that_are_no_pictures(self):
+        for name, data in (("text.jpg", b"This is no picture"), ("empty.png", b""), ("notes.txt", b"Hello")):
+            self.assertIsNone(place.read(self.file(name, data)), name)
+
+    def test_windows_reads_the_others(self):
+        picture = card(1600, 1200)
+        file = self.file("a.png", cv2.imencode(".png", picture)[1])
+        wide, high, colours = winbits.picture_of(file, 400)
+        self.assertEqual((wide, high), (400, 300))
+        self.same(np.frombuffer(colours, np.uint8).reshape(high, wide, 4)[..., :3],
+                  cv2.resize(picture, (400, 300), interpolation=cv2.INTER_AREA))
+        with mock.patch.object(place, "_decoded", return_value=None) as opencv:
+            self.same(place.read(file), cv2.resize(picture, (1280, 960), interpolation=cv2.INTER_AREA))
+            with mock.patch.object(place, "LARGEST", 1000):  # it isn't even tried
+                self.assertIsNotNone(place.read(file))
+        opencv.assert_called_once()
+        self.assertIsNone(winbits.picture_of(str(self.folder / "missing.png"), 400))
+
+    def test_keeps_it(self):
+        path = self.folder / "portal.jpg"
+        self.assertIsNone(place.load(path))
+        for picture in (card(1280, 720), card(960, 1280)):  # a new one replaces it
+            place.keep(picture, path)
+            self.same(place.load(path), picture)
+        self.assertEqual([file.name for file in self.folder.iterdir()], ["portal.jpg"])
+        for broken in (b"", b"broken"):
+            path.write_bytes(broken)
+            self.assertIsNone(place.load(path))
+
+    def test_choosing_one(self):
+        path = self.folder / "portal.jpg"
+        good = self.file("good.png", cv2.imencode(".png", card(320, 240))[1])
+        for answer, words in ((None, ""), (self.file("bad.jpg", b"text"), "JPG or PNG"),
+                              (OSError("No"), "Try it again"), (str(self.folder / "gone.jpg"), "Try it again"),
+                              (good, "")):
+            with mock.patch.object(winbits, "ask_for_file", side_effect=[answer]) as ask, \
+                    self.assertLogs("mseeyou") if "again" in words else contextlib.nullcontext():
+                picture, problem = place.choose(5, path)
+            self.assertEqual(ask.call_args[0][0], 5)
+            self.assertIn(words, problem)
+            self.assertEqual((picture is None, path.exists()), (answer != good, answer == good))
+            self.assertEqual(bool(problem), bool(words))
+        self.same(picture, card(320, 240))
+
+    def test_asks_windows_for_a_file(self):
+        size, seen = ctypes.sizeof(winbits._OPENFILENAMEW), []
+        self.assertEqual(size, 152)
+
+        def asks(what):
+            what = what._obj
+            kinds, file = (ctypes.c_void_p.from_buffer(what, getattr(type(what), part).offset).value
+                           for part in ("kinds", "file"))
+            seen.append((what.size, what.owner, what.title, ctypes.wstring_at(kinds, 22), os.path.isdir(what.folder)))
+            ctypes.memmove(file, ctypes.create_unicode_buffer(answer), 2 * len(answer) + 2)
+            return bool(answer)
+        with mock.patch.object(winbits, "comdlg32", mock.Mock(GetOpenFileNameW=asks)) as windows:
+            windows.CommDlgExtendedError.return_value = 0
+            for answer in ("C:\\a\\\u65e5.jpg", ""):
+                found = winbits.ask_for_file(9, "Choose", (("Some", "*.a;*.b"), ("All", "*.*")))
+                self.assertEqual(found, answer or None)
+            windows.CommDlgExtendedError.return_value = 0x3002
+            with self.assertRaisesRegex(OSError, "3002"):
+                winbits.ask_for_file(9, "Choose", (("All", "*.*"),))
+        self.assertEqual(seen[0], (size, 9, "Choose", "Some\0*.a;*.b\0All\0*.*\0\0", True))
 
 
 class Glyphs(unittest.TestCase):
@@ -4410,6 +4582,91 @@ class Leaving(unittest.TestCase):
                 self.run_for(app.effect.seconds + app.effect.rest + 1.5)
                 self.assertEqual((app.state, self.presses), ("live", []))
 
+    def choose_picture(self, answer, meanwhile=lambda: None):
+        """What happens if you choose this file in Windows' dialog, and do something while it's open."""
+        app, opened, done = self.app, threading.Event(), threading.Event()
+        app.window = mock.Mock(handle=7)
+
+        def ask(window, title, kinds):
+            self.assertEqual(window, 7)
+            opened.set()
+            done.wait(20)
+            return answer
+        with mock.patch.object(winbits, "ask_for_file", side_effect=ask) as dialog:
+            app.choose_place()
+            self.assertTrue(opened.wait(20))
+            meanwhile()
+            self.assertFalse(app.asked)
+            done.set()
+            ends = time.perf_counter() + 20
+            while not app.asked and time.perf_counter() < ends:
+                time.sleep(0.01)
+        app.asked.popleft()()
+        self.assertEqual((dialog.call_count, app.choosing), (1, False))
+
+    def test_your_own_picture_is_always_behind_the_portal(self):
+        app = self.app
+        app.choose("strange")
+        app.practice_until = float("inf")
+        self.run_for(1)
+        folder = app.place_file.parent
+        for i in range(2):
+            cv2.imwrite(str(folder / f"{i}.png"), card(1600, 1200)[:, ::1 - 2 * i])
+
+        def meanwhile():  # others still see you, and you can't choose or remove one now
+            self.assertIs(self.run_for(1), self.frame)
+            app.choose_place()
+            app.forget_place()
+        self.choose_picture(str(folder / "0.png"), meanwhile)
+        self.assertIn("always leads there", app.status(self.now))
+        app.message_until = 0
+
+        def leads_to(app, picture):
+            """Try it twice, and see where."""
+            for _ in range(2):
+                app.try_effect(self.now)
+                self.run_for(0.5)
+                self.assertIsInstance(app.effect, Portal)
+                own = app.effect._fitted(picture) if picture is not None else None
+                self.assertEqual(app.effect.any, picture is not None)
+                if own is not None:
+                    self.assertLess(np.abs(app.effect.place / app.effect.place.max() - own / 255.0).mean(), 0.03)
+                app.stop(self.now)
+        first = cv2.resize(card(1600, 1200), (1280, 960), interpolation=cv2.INTER_AREA)
+        leads_to(app, first)
+        app.message_until = 0
+        for other in (None, str(folder / "missing.png")):  # you've changed your mind, or it isn't there
+            with self.assertLogs("mseeyou") if other else contextlib.nullcontext():
+                self.choose_picture(other)
+            self.assertEqual("Try it again" in app.status(self.now), other is not None)
+            leads_to(app, first)
+            app.message_until = 0
+        self.choose_picture(str(folder / "1.png"))
+        leads_to(app, first[:, ::-1])
+
+        again = type(app)(app.config, self.args, None)  # after a restart
+        self.assertLess(np.abs(again.characters["strange"].own.astype(int) - first[:, ::-1]).mean(), 3)
+        app.forget_place()
+        self.assertIn("somewhere else each time", app.status(self.now))
+        self.assertFalse(app.place_file.exists())
+        leads_to(app, None)
+        self.assertIsNone(type(app)(app.config, self.args, None).characters["strange"].own)
+        self.assertEqual(self.presses, [])
+
+    def test_after_choosing_a_picture_you_see_the_portal_first(self):
+        app = self.app
+        app.choose("strange")
+        self.film_yourself()
+        cv2.imwrite(str(app.place_file.with_name("a.png")), card(320, 240))
+        for spells in (("time", "portal"), ("portal", "time"), ("portal", "time", "portal")):
+            for spell in spells:
+                app.try_effect(self.now)
+                self.run_for(0.8)
+                self.assertEqual((app.state, app.character.spell), ("leaving", spell))
+                app.stop(self.now)
+                self.run_for(0.2)
+            self.choose_picture(str(app.place_file.with_name("a.png")))
+
     def test_a_new_film_replaces_a_background_that_no_longer_fits(self):
         app = self.app
         app.choose("strange")
@@ -4863,7 +5120,15 @@ class Menu(unittest.TestCase):
                             for page in window.pages:
                                 self.assertLessEqual(page.winfo_reqwidth(), window.size[0])
                             self.assertLess(window.root.winfo_reqheight(), 680 * window.scale)
-        window.capturing = False
+        window.capturing, app.state, app.enabled = False, "live", True
+        app.choose("strange")
+        for app.character.film, app.character.own in ((None, None), (None, card(9, 9)), (mock.Mock(), None),
+                                                      (mock.Mock(), card(9, 9))):
+            window.refresh(self.now)
+            window.root.update_idletasks()
+            self.assertLessEqual(window.main.winfo_reqwidth(), window.size[0])
+            self.assertLessEqual(sum(part.winfo_reqwidth() + window.px(9) for part in window.spells.winfo_children()
+                                     if part.winfo_manager()), window.size[0] - 2 * window.px(12) + window.px(9))
         for text in ("Discord video is on. Hold up an open hand, then turn it around to leave",
                      "Still in the call? Discord's Disconnect keybind must be Ctrl + Shift + Alt + L",
                      "Discord video is on. Hold up an open hand, then make a fist to leave",
@@ -4910,14 +5175,14 @@ class Menu(unittest.TestCase):
         for name in app.characters:
             app.choose(name)
             window.refresh(self.now)
-            self.assertEqual(bool(window.film.winfo_manager()), name == "strange", name)
+            self.assertEqual(bool(window.spells.winfo_manager()), name == "strange", name)
         app.choose("strange")
         window.refresh(self.now)
         self.assertIn("to turn back time", window.film["text"])
         window.film.invoke()
         self.assertIsNotNone(app.filming)
         window.refresh(self.now)
-        self.assertEqual([bool(part.winfo_manager()) for part in (window.film, window.save, window.stop,
+        self.assertEqual([bool(part.winfo_manager()) for part in (window.spells, window.save, window.stop,
                                                                   window.everyday)], [False, False, True, False])
         self.assertEqual(window.stop["text"], "Stop (Space)")
         self.key(0x20)
@@ -4927,7 +5192,31 @@ class Menu(unittest.TestCase):
         self.assertEqual(window.film["text"], "Record yourself coming in again")
         app.enabled = False
         window.refresh(self.now)
-        self.assertFalse(window.film.winfo_manager())
+        self.assertFalse(window.spells.winfo_manager())
+
+    def test_choosing_the_portals_picture(self):
+        window, app = self.window, self.app
+        app.choose("strange")
+        window.refresh(self.now)
+        self.assertEqual((window.place["text"], bool(window.no_place.winfo_manager())),
+                         ("Choose the portal's picture", False))
+        with mock.patch.object(place, "choose", return_value=(card(320, 240), "")) as choose:
+            window.place.invoke()
+            ends = time.perf_counter() + 20
+            while not app.asked and time.perf_counter() < ends:
+                time.sleep(0.01)
+        (handle, file), _ = choose.call_args
+        self.assertEqual((choose.call_count, handle.value, file), (1, window.handle.value, app.place_file))
+        app.asked.popleft()()
+        window.refresh(self.now)
+        self.assertEqual([window.film["text"], window.place["text"], bool(window.no_place.winfo_manager())],
+                         ["Record yourself coming in", "Change the portal's picture", True])
+        window.no_place.invoke()
+        self.assertIsNone(app.character.own)
+        window.refresh(self.now)
+        self.assertEqual((window.place["text"], bool(window.no_place.winfo_manager())),
+                         ("Choose the portal's picture", False))
+        self.assertIn("to turn back time", window.film["text"])
 
     def test_choosing_a_character(self):
         window, app = self.window, self.app

@@ -5,6 +5,11 @@ project had a repository.
 
 ## Unreleased
 
+- **Doctor Strange**'s portal can lead into your own picture. Press "Choose the portal's picture" and pick any picture
+  on your PC. From then on it's always the one in the portal, until you press "Remove it" and the ten places take turns
+  again. It doesn't matter which shape it has: it's never stretched, and you see as much of it as the ring has room for.
+  MSeeYou keeps a copy, so you can move or delete the file.
+
 ## 0.7.1
 
 - **Hulk** has two steps now. First pretend to tear your shirt open: grab it in the middle of your chest with both

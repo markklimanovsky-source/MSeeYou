@@ -1,4 +1,5 @@
 """Windows-only plumbing: camera names, the leave-call hotkey, and "is Discord watching?"."""
+import contextlib
 import ctypes
 import os
 import subprocess
@@ -725,3 +726,90 @@ def put_in_start_menu(on):
         if hr != 0:
             raise OSError(f"Could not save the shortcut (0x{hr & 0xFFFFFFFF:08X})")
     _shortcut(write)
+
+
+# ---------------------------------------------------------------- choosing a picture
+
+comdlg32 = ctypes.WinDLL("comdlg32")
+gdi32 = ctypes.WinDLL("gdi32")
+
+
+class _OPENFILENAMEW(ctypes.Structure):
+    _fields_ = [("size", wt.DWORD), ("owner", wt.HWND), ("instance", wt.HINSTANCE), ("kinds", wt.LPCWSTR),
+                ("own_kind", wt.LPWSTR), ("own_size", wt.DWORD), ("kind", wt.DWORD), ("file", wt.LPWSTR),
+                ("file_size", wt.DWORD), ("name", wt.LPWSTR), ("name_size", wt.DWORD), ("folder", wt.LPCWSTR),
+                ("title", wt.LPCWSTR), ("flags", wt.DWORD), ("name_at", wt.WORD), ("ending_at", wt.WORD),
+                ("ending", wt.LPCWSTR), ("data", wt.LPARAM), ("hook", ctypes.c_void_p), ("template", wt.LPCWSTR),
+                ("reserved", ctypes.c_void_p), ("reserved_too", wt.DWORD), ("more_flags", wt.DWORD)]
+
+
+@contextlib.contextmanager
+def _with_com():
+    """What Windows' dialogs and its programs for pictures need in each thread."""
+    works = ole32.CoInitializeEx(None, 6) >= 0
+    try:
+        yield
+    finally:
+        if works:
+            ole32.CoUninitialize()
+
+
+def ask_for_file(window, title, kinds):
+    """Let you choose a file in Windows' own dialog, in front of `window`. `kinds` are the name and the endings of each
+    kind. It waits for you, so it needs a thread of its own. Returns the path, or None if you've changed your mind."""
+    with _with_com():
+        # Each part ends with a zero, and the list with another one
+        names = ctypes.create_unicode_buffer("".join(f"{part}\0" for kind in kinds for part in kind))
+        file, folder = ctypes.create_unicode_buffer(32768), ctypes.create_unicode_buffer(260)
+        shell32.SHGetFolderPathW(None, 0x27, None, 0, folder)  # your pictures
+        ask = _OPENFILENAMEW(size=ctypes.sizeof(_OPENFILENAMEW), owner=window, kind=1, title=title,
+                             kinds=ctypes.cast(names, wt.LPCWSTR), folder=folder.value or None,
+                             file=ctypes.cast(file, wt.LPWSTR), file_size=len(file),
+                             flags=0x8180C)  # it has to exist, no "read-only", and we stay in our own folder
+        if comdlg32.GetOpenFileNameW(ctypes.byref(ask)):
+            return file.value
+        problem = comdlg32.CommDlgExtendedError()
+        if problem:
+            raise OSError(f"Windows couldn't ask for a file (0x{problem:04X})")
+        return None
+
+
+class _BITMAP(ctypes.Structure):
+    _fields_ = [("kind", wt.LONG), ("width", wt.LONG), ("height", wt.LONG), ("bytes_in_row", wt.LONG),
+                ("planes", wt.WORD), ("bits", wt.WORD), ("data", ctypes.c_void_p)]
+
+
+u32.GetDC.restype = wt.HDC
+u32.GetDC.argtypes = [wt.HWND]
+u32.ReleaseDC.argtypes = [wt.HWND, wt.HDC]
+gdi32.GetObjectW.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_void_p]
+gdi32.GetDIBits.argtypes = [wt.HDC, wt.HANDLE, wt.UINT, wt.UINT, ctypes.c_void_p, ctypes.c_void_p, wt.UINT]
+gdi32.DeleteObject.argtypes = [wt.HANDLE]
+
+
+def picture_of(path, size):
+    """What the Explorer shows for this file, up to `size` pixels wide and high: its width, its height, and blue,
+    green, red and another byte for each pixel. Windows knows more kinds of pictures than OpenCV, such as an iPhone's.
+    It's None if there's only an icon for it."""
+    item, bitmap = ctypes.c_void_p(), ctypes.c_void_p()
+    with _with_com():
+        if shell32.SHCreateItemFromParsingName(
+                os.path.abspath(path), None, _guid("BCC18B79-BA16-442F-80C4-8A59C30C463B"), ctypes.byref(item)) != 0:
+            return None
+        there = _call(item, 3, wt.SIZE(size, size), 8, ctypes.byref(bitmap),  # GetImage, and 8 means no icon
+                      types=(wt.SIZE, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p))) == 0
+        _release(item)
+    if not there:
+        return None
+    screen = u32.GetDC(None)
+    try:
+        about = _BITMAP()
+        gdi32.GetObjectW(bitmap, ctypes.sizeof(about), ctypes.byref(about))
+        wide, high = about.width, about.height
+        colours = ctypes.create_string_buffer(max(1, 4 * wide * high))
+        head = (ctypes.c_int32 * 10)(40, wide, -high, 1 | 32 << 16)  # rows from above, with 32 bits for a pixel
+        rows = gdi32.GetDIBits(screen, bitmap, 0, high, colours, head, 0)
+        return (wide, high, colours.raw) if rows and rows == high else None
+    finally:
+        u32.ReleaseDC(None, screen)
+        gdi32.DeleteObject(bitmap)

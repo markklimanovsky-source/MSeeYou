@@ -3,8 +3,9 @@
 To add one, write a class like these and put it in CHARACTERS. With `uses_face`, `look` is also told
 where your face is, and with `uses_frame` it gets the picture instead. With `hears`, the gesture has to be
 heard too. `sure` is for hands that are hard to recognise: how sure it has to be that something is one. `film` is
-for those that use the one of how you came in, and `draw` can add something to the picture before you leave. If the
-effect is `waiting` for a second gesture, `look` goes on until that comes, and then the sound "then" is played.
+for those that use the one of how you came in, `own` for a picture that you can choose, and `draw` can add something
+to the picture before you leave. If the effect is `waiting` for a second gesture, `look` goes on until that comes, and
+then the sound "then" is played.
 """
 import random
 import time
@@ -536,7 +537,7 @@ class DoctorStrange:
     gesture = "Hold up two fingers and draw a circle with the other hand, or twist a doorknob"
     uses_face = False
     sure = 0.1  # fingers that draw are often blurred, or they point at the camera
-    film = None
+    film = own = None
 
     SNOW, SEEDS, SAND, LEAVES = (240, 238, 232), (205, 232, 236), (150, 188, 214), (45, 135, 225)
     # Where the ring can lead: which point of that picture is furthest away, and what the wind blows out of it
@@ -552,7 +553,7 @@ class DoctorStrange:
     def __init__(self, config):
         self.pause, self.shuts, self.ticks = 0.0, self.SHUTS, self.TICKS
         self.rests = {"portal": 0.0, "time": 0.0}
-        self.spell, self.no_film = "portal", False  # the last one, and whether it couldn't be
+        self.spell, self.new, self.no_film = "portal", None, False  # the last one, one to try, and if it couldn't be
         self.ring, self.twist = RingDetector(), TwistDetector()
         self.place, self.next = None, []
         self.glyph = self.hand = self.seen = None
@@ -644,26 +645,34 @@ class DoctorStrange:
 
     def filmed(self, film):
         """There's a new film, or None. If you try the effect now, you'll see it."""
-        self.film, self.spell = film, "portal"
+        self.film, self.new = film, "time" if film else None
+
+    def leads_to(self, picture):
+        """The ring leads into this picture from now on. If it's None, it leads somewhere else each time."""
+        self.own, self.new = picture, "portal"
 
     def another(self):
-        """When you try the effect, you see one spell after the other."""
-        self.spell = "time" if self.spell == "portal" and self.film else "portal"
-        self.hand, self.bright = None, 0.0
+        """When you try the effect, you see one spell after the other, but first what's new."""
+        self.spell = self.new or ("time" if self.spell == "portal" and self.film else "portal")
+        self.new, self.hand, self.bright = None, None, 0.0
 
     def effect(self, room, person, side, face):
         if self.spell == "time":
             return Rewind(room, person, side, self.film, self.ticks, self.glyph, self.hand, self._time(), self.bright,
                           rest=self.rest)
-        # It leads somewhere else each time. Every place comes up once before one comes up again
+        there = (self.own, None, None) if self.own is not None else self._somewhere()
+        circle, self.ring.circle = self.ring.circle, None
+        return Portal(room, person, side, *there, self.shuts, rest=self.rest, circle=circle)
+
+    def _somewhere(self):
+        """It leads somewhere else each time. Every place comes up once before one comes up again."""
         if not self.next:
             self.next = random.sample(list(self.PLACES), len(self.PLACES))
             if self.next[-1] == self.place:
                 self.next.reverse()
         self.place = self.next.pop()
         picture = cv2.imdecode(np.fromfile(PICTURES / f"{self.place}.jpg", np.uint8), cv2.IMREAD_COLOR)
-        circle, self.ring.circle = self.ring.circle, None
-        return Portal(room, person, side, picture, *self.PLACES[self.place], self.shuts, rest=self.rest, circle=circle)
+        return picture, *self.PLACES[self.place]
 
 
 CHARACTERS = {"thanos": Thanos, "loki": Loki, "thor": Thor, "cyclops": Cyclops, "antman": AntMan,

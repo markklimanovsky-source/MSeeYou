@@ -3535,28 +3535,36 @@ class Portal(Vanishing):
     THREADS = ((0, 58, 225), 8, 3.0), ((0, 92, 255), 5, 4.5), ((12, 122, 255), 3, 6.0), ((112, 214, 255), 2, 2.5)
     YOU = (255 * smoothstep((Vanishing.LEVELS - 0.15) / 0.60)).astype(np.uint8)
     GLIDE = 0.26  # how much closer the ground in front of the camera gets
+    NEARER = 0.10  # how much larger any other picture gets instead
     SHINES, WRAPS, TINTS = 0.40, 0.28, 0.35  # how much light from there falls on the room, on your edge, and on you
     BLOWS = 170  # flakes a second that the wind blows out
 
-    def __init__(self, room, person, side, place, far=(0.5, 0.45), air=(240, 238, 232), shuts=2.2, seed=None,
-                 rest=0.0, circle=None):
+    def __init__(self, room, person, side, place, far=None, air=None, shuts=2.2, seed=None, rest=0.0, circle=None):
         """`place` is a picture of where it goes, `far` is the point in it that's furthest away, in shares of its size,
-        and `air` is the colour of what's in the wind there. It has closed after `shuts` seconds. `circle` is what you
-        drew: its middle and radius in pixels, 1 if it went clockwise or else -1, and at which angle your finger is."""
+        and `air` is the colour of what's in the wind there. Without these two it can be any picture, in any size. It
+        has closed after `shuts` seconds. `circle` is what you drew: its middle and radius in pixels, 1 if it went
+        clockwise or else -1, and at which angle your finger is."""
         super().__init__(room, person, side, shuts + self.FALL, seed)
         self.shuts, self.rest, self.person, self.burst = shuts, rest, person, False
         self.waves = self.rng.uniform(0, 2 * np.pi, (len(self.THREADS), 3))
-        self.far, self.air = (round(far[0] * self.width), round(far[1] * self.height)), air
         self.flakes = np.zeros((0, 6), np.float32)  # x y, how fast they get closer, age, life, size
         self.memory = {}
         self._plan(person, circle)
         # A photo is sharper than a webcam, and in a dark room it would be too bright
         lit = float(np.clip(0.60 + room[::16, ::16].mean() / 210, 0.70, 1.0))
-        place = cv2.resize(place, (self.width, self.height), interpolation=cv2.INTER_AREA)
+        self.any = far is None
+        if self.any:
+            place, self.far = self._fitted(place), tuple(self.large[:2])
+        else:
+            place = cv2.resize(place, (self.width, self.height), interpolation=cv2.INTER_AREA)
+            self.far = round(far[0] * self.width), round(far[1] * self.height)
         self.place = cv2.convertScaleAbs(cv2.GaussianBlur(place, (0, 0), 0.9), alpha=lit)
         self.shine = cv2.resize(self.place, (self.width // 16, self.height // 16), interpolation=cv2.INTER_AREA)
         light = self.shine.reshape(-1, 3).mean(axis=0) + 12
         self.tint = (light / light.mean() - 1) * self.TINTS
+        if air is None:  # dust, in the light that's there
+            air = tuple((0.55 + 0.45 * light / light.max()) * min(240, 110 + light.max()))
+        self.air = air
 
     @property
     def finished(self):
@@ -3608,6 +3616,20 @@ class Portal(Vanishing):
         self.last = np.array([middle, h - self.AWAY * 0.72 * (h - y0)])
         self.cut = [edge.mean() > 0.04 for edge in (solid[:, 4], solid[:, -5], solid[4])]  # left, right and above
 
+    def _fitted(self, picture):
+        """Any picture, so that you see as much of it as the ring has room for. Beside that it goes on as in a mirror,
+        because the ring may start there."""
+        (x, y, radius), (high, wide) = self.large, picture.shape[:2]
+        left, right, bottom = max(0, x - radius), min(self.width, x + radius), min(self.height, y + radius)
+        top = max(0, y - radius)
+        size = max((right - left) / wide, (bottom - top) / high)
+        wide, high = max(1, round(size * wide)), max(1, round(size * high))
+        picture = cv2.resize(picture, (wide, high), interpolation=cv2.INTER_AREA if size < 1 else cv2.INTER_CUBIC)
+        # If it's too high, more is cut off below, because that's where you are
+        move = np.float32([[1, 0, round((left + right - wide) / 2)], [0, 1, round(top - (high - bottom + top) / 3)]])
+        return cv2.warpAffine(picture, move, (self.width, self.height), flags=cv2.INTER_NEAREST,
+                              borderMode=cv2.BORDER_REFLECT)
+
     def _size(self, now):
         """How large you are: you walk away from the camera. But where the picture cuts you off mustn't be seen in the
         ring, so there you only get smaller as it closes."""
@@ -3644,6 +3666,11 @@ class Portal(Vanishing):
     def _there(self, left, top, right, bottom):
         """The other place. The camera glides into it, so the ground comes closer, but not what's far away."""
         view, (x, y) = self._new("view", bottom - top, right - left), self.far
+        if self.any:  # nobody knows what's ground in it, and bent, it would look odd
+            size = 1 + self.NEARER * self.clock / self.shuts
+            move = np.float32([[size, 0, (1 - size) * x - left], [0, size, (1 - size) * y - top]])
+            return cv2.warpAffine(self.place, move, (right - left, bottom - top), dst=view,
+                                  borderMode=cv2.BORDER_REPLICATE)
         above = int(np.clip(y - top, 0, bottom - top))
         view[:above] = self.place[top:top + above, left:right]
         if above < bottom - top:

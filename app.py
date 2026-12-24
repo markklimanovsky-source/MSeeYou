@@ -29,6 +29,7 @@ from mediapipe.tasks import python as tasks
 from mediapipe.tasks.python import vision
 
 import entrance
+import place
 import sound
 import winbits
 from characters import CHARACTERS
@@ -249,6 +250,10 @@ class MSeeYou:
                            for name, c in self.characters.items()}
         self.film_file = DATA / "entrance.zip"
         self.load_film()
+        self.place_file = DATA / "portal.jpg"
+        yours = place.load(self.place_file)
+        if yours is not None:
+            self.lead_to(yours)
         self.choice_file = DATA / "character.txt"
         choice = self.choice_file.read_text().strip() if self.choice_file.exists() else ""
         self.choose(choice if choice in self.characters else next(iter(self.characters)))
@@ -273,6 +278,8 @@ class MSeeYou:
         self.in_start_menu = winbits.in_start_menu()
         self.capture_at, self.captured = None, []
         self.filming = self.shown = None  # you coming in, and the last picture that others saw
+        self.choosing = False  # a picture for the portal
+        self.asked = deque()  # by other threads, for the main one
         self.trace = None
         if args.trace:
             self.trace = csv.writer(open(args.trace, "w", newline=""))
@@ -677,6 +684,35 @@ class MSeeYou:
             self.filming = entrance.Entrance(now)
             self.say("Starting the webcam...", 3)
 
+    def choose_place(self):
+        """Ask for your own picture for the portal. Another thread waits for you, or Discord's picture would freeze."""
+        def ask(window):
+            picture, problem = place.choose(window, self.place_file)
+            self.asked.append(lambda: self.chosen_place(picture, problem))
+        if not self.choosing:
+            self.choosing = True
+            threading.Thread(target=ask, args=(self.window.handle,), daemon=True).start()
+
+    def chosen_place(self, picture, problem):
+        self.choosing = False
+        if picture is not None:
+            self.lead_to(picture)
+            self.say("The portal always leads there now. To see it, press Try the effect", 8)
+        elif problem:
+            self.say(problem, 8)
+
+    def forget_place(self):
+        """Without your picture, it leads somewhere else each time."""
+        if not self.choosing:
+            self.lead_to(None)
+            self.place_file.unlink(missing_ok=True)
+            self.say("The portal leads somewhere else each time again")
+
+    def lead_to(self, picture):
+        for character in self.characters.values():
+            if hasattr(character, "own"):
+                character.leads_to(picture)
+
     def stop(self, now):
         """Cancel the effect, and stay in the call if you were leaving. Or finish filming yourself."""
         if self.filming:
@@ -765,11 +801,10 @@ class MSeeYou:
         if problem:
             self.say(f"{problem}. Choose another key in Settings", 15)
         self.watcher.start()
-        asked = deque()  # by the icon's menu, which has a thread of its own
         tray = winbits.Tray(icon if icon.exists() else None, instance.ask_to_show, lambda: [
             ("Open MSeeYou", False, instance.ask_to_show),
-            ("Enabled", self.enabled, lambda: asked.append(self.toggle_enabled)),
-            ("Quit", False, lambda: asked.append(self.quit))])
+            ("Enabled", self.enabled, lambda: self.asked.append(self.toggle_enabled)),
+            ("Quit", False, lambda: self.asked.append(self.quit))])
         blank = np.full((HEIGHT, WIDTH, 3), 24, np.uint8)
         ends = time.perf_counter() + self.args.seconds if self.args.seconds else float("inf")
         look, slow = 0.0, deque(maxlen=20000)
@@ -780,8 +815,8 @@ class MSeeYou:
                 now = time.perf_counter()
                 picture = self.tick(now)
                 self.output.send(blank if picture is None else picture)
-                while asked:
-                    asked.popleft()()
+                while self.asked:
+                    self.asked.popleft()()
                 if instance.asked_to_show():
                     self.window.open()
                     self.with_discord = self.args.background
