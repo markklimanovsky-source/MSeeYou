@@ -5,6 +5,14 @@ project had a repository.
 
 ## Unreleased
 
+- **Hulk** has two steps now. First pretend to tear your shirt open: grab it in the middle of your chest with both
+  fists, and pull them quickly apart. You hear it rip, he roars, your eyes light up, you turn green, and the camera
+  comes closer. You stay in the call like that. Then raise both fists and slam them down. The cracks don't come one by
+  one any more: they race from one spot to every edge at once, and a moment later the camera falls to pieces. If you
+  don't slam within 20 seconds, you calm down again.
+- The Hulk has a sound of its own for the slam. You can replace it with `smash.mp3`, and `hulk.mp3` is the one for when
+  he gets angry.
+
 ## 0.7.0
 
 - **Doctor Strange** can turn back time. Film yourself once as you come in and sit down, with the button "Record

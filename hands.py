@@ -2,8 +2,8 @@
 close into a fist. A fist that bursts open. A thumb and index finger that pinch. Two fingers held beside
 an eye, or a fingertip that rests on the forehead. Fingers that make a sign. A hand that twists like one at a
 doorknob. And with both hands: something invisible that's pulled apart, two open palms, a fist that's punched
-into a palm, two fists that are slammed down, two crossed forearms, or a circle that's drawn beside a hand with
-two fingers up.
+into a palm, a shirt that's torn open, two fists that are slammed down, two crossed forearms, or a circle that's
+drawn beside a hand with two fingers up.
 
 There's no click to back these up, so they're strict: a wave moves the hand and keeps the same side
 to the camera, and hands that move while you talk are rarely open, still and square to it first.
@@ -40,6 +40,7 @@ OUT = np.linspace(-0.55, 1.5, 42, dtype=np.float32)  # how much further out than
 Look = namedtuple("Look", "t x y size side straight up index others gap")
 # Of the palm: where it is, how long, how straight its fingers are, how far they reach past the knuckles, and where to
 Middle = namedtuple("Middle", "at size straight reach fingers")
+Fist = namedtuple("Fist", "at size reach")  # where its middle is in the picture, its size, how far its fingers reach
 BESIDE = np.stack(np.meshgrid(np.linspace(0.55, 1.35, 9), np.linspace(-0.45, 0.45, 9)), axis=-1).reshape(-1, 2)
 WITHIN = np.stack(np.meshgrid(np.linspace(-0.3, 0.3, 7), np.linspace(-0.3, 0.3, 7)), axis=-1).reshape(-1, 2)
 
@@ -1147,6 +1148,157 @@ class CrossDetector:
                 and abs(knuckle2[1] - knuckle[1]) < self.LEVEL * palm
                 and min(size, size2) > 0.5 * max(size, size2) and (far + far2) / 2 < self.REACH)
         return wrist - ways[0] * meet[0] * palm if fits else None
+
+
+class TearDetector:
+    """Both fists hold your shirt in front of your chest, and tear it open. Fists are hard to recognise there, and
+    they blur on their way. So it's enough if one was seen before and one is seen afterwards, when the pictures tell
+    that the other one has gone the other way."""
+
+    CLOSED = 1.15  # how far the fingers reach while they hold it: up to 1.0. One of both may look open
+    OPEN, SURELY = 1.35, 1.05  # ...and afterwards: of both, or of one. Hands that open on their way measured from 1.1
+    BESIDE, LEVEL = 2.9, 1.0  # how far apart they are at most while they hold it, and how much higher one is
+    HIDDEN = 1.3  # ...and how far about, if only one of them is seen
+    HOLD, STILL = 0.20, 0.55  # seconds that they hold it, and how far each may drift meanwhile
+    UNSEEN = 0.12  # seconds that they may go unseen meanwhile
+    LATE = 0.45  # seconds after that until it counts, at most
+    OUT, WIDER = 0.9, 2.8  # how far each of them goes outwards at least, and both together
+    STEEP = 0.8  # how far up or down it goes at most, compared with that
+    EVENLY = 3.0  # how much further one goes than the other at most, if only one was seen before
+    FAST = 10.0  # palm lengths a second that they get further apart. Pulling a rubber band measured up to 8
+    SEEMS = 0.4, 1.7  # how small and how large one can look then, compared with before
+    SMALL = 160, 90  # pixels of the pictures to compare
+    CHANGED = 8.0  # how much a place changes when a fist leaves it or gets there, from 0 to 255
+    LEAN = 0.6  # how far your head may move aside meanwhile, or it's all of you that moves
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.past = deque()  # (time, the fists or hands from left to right, small picture)
+        self.held = None  # when they last held it, where they were, how large, and how far they had drifted apart
+
+    def update(self, t, hands, frame):
+        """Returns the name of one of the hands, or None."""
+        while self.past and t - self.past[0][0] > 1.0:
+            self.past.popleft()
+        small = cv2.resize(frame, self.SMALL, interpolation=cv2.INTER_AREA).astype(np.float32)
+        self.past.append((t, self._fists(hands), small))
+        recent = [(when, fists) for when, fists, _ in self.past if fists and t - when <= self.HOLD + self.UNSEEN]
+        held = None
+        if recent and t - recent[-1][0] <= self.UNSEEN:
+            held = self._both(t, [(when, fists) for when, fists in recent if len(fists) == 2]) or self._one(recent)
+        if held or self.held and t - self.held[0] > self.LATE:
+            self.held = held
+        elif self.held and self._torn(t):
+            self.reset()
+            return next(iter(hands), "Right")
+        return None
+
+    @staticmethod
+    def _fists(hands):
+        fists = sorted((Fist(flat[list(PALM)].mean(axis=0), palm_length(flat), reach(flat))
+                        for *_, flat in hands.values()), key=lambda fist: fist.at[0])
+        if len(fists) == 2 and np.linalg.norm(fists[1].at - fists[0].at) < 0.3 * max(fists[0].size, fists[1].size):
+            return [min(fists, key=lambda fist: fist.reach)]  # it's the same one twice
+        return fists
+
+    def _both(self, t, pairs):
+        """If they hold it now, when they were last seen, where, how large, and how far they have drifted apart."""
+        if len(pairs) < 2 or t - pairs[-1][0] > self.UNSEEN:
+            return None
+        left, right = (self._still([fists[side] for _, fists in pairs]) for side in (0, 1))
+        if left is None or right is None or min(left.reach, right.reach) > self.CLOSED:
+            return None
+        size = max(left.size, right.size)  # from the front a fist often looks too small
+        across, down = (right.at - left.at) / size
+        if not 0.2 < across < self.BESIDE or abs(down) > self.LEVEL \
+                or min(left.size, right.size) < self.SEEMS[0] * size:
+            return None
+        when, (one, other) = pairs[-1]
+        return when, (left.at, right.at), size, (other.at - one.at)[0] / size - across
+
+    def _one(self, recent):
+        """The same if only one of them can be seen well."""
+        if len(recent) < 3 or recent[-1][0] - recent[0][0] < self.HOLD - 0.02:
+            return None
+        looks = [min(fists, key=lambda fist: fist.reach) for _, fists in recent]
+        others = [fist for (_, fists), look in zip(recent, looks) for fist in fists if fist is not look]
+        fist = self._still(looks)
+        if fist is None or fist.reach > self.CLOSED:
+            return None
+        size = max(fist.size, np.median([other.size for other in others] or [0]))
+        if any(np.linalg.norm(other.at - fist.at) > self.BESIDE * size for other in others):
+            return None
+        return recent[-1][0], (fist.at,), size, 2 * np.linalg.norm(looks[-1].at - fist.at) / size
+
+    def _still(self, looks):
+        """A fist or hand that's held still, or None."""
+        fist = Fist(*(np.median(values, axis=0) for values in zip(*looks)))
+        return fist if np.linalg.norm(looks[-1].at - fist.at) < self.STILL * fist.size else None
+
+    def _torn(self, t):
+        """Whether both have quickly gone outwards since then."""
+        _, places, size, _ = self.held
+        fists = [fist for fist in self.past[-1][1] if self.SEEMS[0] < fist.size / size < self.SEEMS[1]]
+        far = sorted(fist.reach for fist in fists)
+        if not fists or far[-1] > self.OPEN and far[0] > self.SURELY:
+            return False
+        if len(places) == 2:
+            return self._apart(t, places, fists)
+        beside = np.float32([self.HIDDEN * size, 0])  # the one that was seen can be the left or the right one
+        return any(self._apart(t, (left, left + beside), fists) for left in (places[0] - beside, places[0]))
+
+    def _apart(self, t, places, fists):
+        """The same if they were at these places."""
+        when, known, size, drifted = self.held
+        if len(fists) == 2:
+            ways = [(fist.at - place) / size for fist, place in zip(fists, places)]
+        else:  # then the other one went just as far
+            side = int(fists[0].at[0] > (places[0][0] + places[1][0]) / 2)
+            way = (fists[0].at - places[side]) / size
+            ways = [way, way * (-1, 1)][::1 - 2 * side]
+        (left, down), (right, down2) = ways
+        less, more = sorted((-left, right))
+        if (less < self.OUT or less + more < self.WIDER or less + more - drifted < self.FAST * (t - when)
+                or len(known) == 1 and more > self.EVENLY * less
+                or abs(down) > -self.STEEP * left or abs(down2) > self.STEEP * right or abs(down2 - down) > 1.2):
+            return False
+        # One that wasn't recognised before could also have been there all the time
+        if len(known) == 1 and not all(self._changed(fist.at, when) for fist in fists):
+            return False
+        if len(fists) == 2:
+            return True
+        other, there = places[1 - side], size * ways[1 - side]
+        seen = [fist for then, seen, _ in self.past if t - then < 0.09 for fist in seen]
+        return (all(np.linalg.norm(fist.at - other) > size for fist in seen) and self._changed(other, when)
+                and any(self._changed(other + far * there, when) for far in (max(0.7, 1.1 / less), 1.0, 1.3))
+                and self._leaned((places[0] + places[1]) / 2, when) < self.LEAN)
+
+    def _changed(self, place, when):
+        """Whether this place looks different since then."""
+        x, y, half = (self.SMALL[0] / WIDTH * value for value in (*place, self.held[2] / 2))
+        box = np.s_[max(0, int(y - half)):max(0, int(y + half) + 1), max(0, int(x - half)):max(0, int(x + half) + 1)]
+        before = [small for then, _, small in self.past if then <= when][-7:]
+        before = np.stack(before[:-2] or before[:1])  # in the last ones your arms can already be on their way
+        change = self.past[-1][2] - before.mean(axis=0)
+        change -= np.median(change[::4, ::4])  # the light may change too
+        if min(change[box].shape) < 2:  # that's outside the picture
+            return False
+        moved = np.abs(np.diff(before[:, box[0], box[1]], axis=0)).mean(axis=(1, 2, 3)).max(initial=0)
+        return np.abs(change[box]).mean() > max(self.CHANGED, 2.5 * moved)
+
+    def _leaned(self, middle, when):
+        """How far your head has gone to the side since then, if your fists were around this spot."""
+        x, y, size = (self.SMALL[0] / WIDTH * value for value in (*middle, self.held[2]))
+        before = [small for then, _, small in self.past if then <= when][-1]
+        rows = slice(max(0, int(y - 4.5 * size)), max(0, int(y - 1.5 * size)))
+        left, right = max(0, int(x - 1.5 * size)), max(0, int(x + 1.5 * size))
+        head, aside = before[rows, left:right], min(left, int(4 * size))
+        if min(head.shape[:2]) < 8:
+            return np.inf
+        around = self.past[-1][2][rows, left - aside:right + int(4 * size)]
+        return abs(int(cv2.matchTemplate(around, head, cv2.TM_CCOEFF_NORMED).argmax()) - aside) / size
 
 
 class SlamDetector:

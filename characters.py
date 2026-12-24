@@ -3,7 +3,8 @@
 To add one, write a class like these and put it in CHARACTERS. With `uses_face`, `look` is also told
 where your face is, and with `uses_frame` it gets the picture instead. With `hears`, the gesture has to be
 heard too. `sure` is for hands that are hard to recognise: how sure it has to be that something is one. `film` is
-for those that use the one of how you came in, and `draw` can add something to the picture before you leave.
+for those that use the one of how you came in, and `draw` can add something to the picture before you leave. If the
+effect is `waiting` for a second gesture, `look` goes on until that comes, and then the sound "then" is played.
 """
 import random
 import time
@@ -17,7 +18,7 @@ from effect import (Bifrost, Dust, Flames, Glass, Glyph, Illusion, OpticBlast, P
                     Rocks, Shockwave, Shrink, Smash, Stretch, Throw, Web, smoothstep)
 from hands import (BurstDetector, CatchDetector, CrossDetector, FlipDetector, ForeheadDetector, PalmsDetector,
                    PinchDetector, PullDetector, PunchDetector, RingDetector, SaluteDetector, SignDetector,
-                   SlamDetector, TempleDetector, TwistDetector, palm_length, sling_ring, web_sign)
+                   SlamDetector, TearDetector, TempleDetector, TwistDetector, palm_length, sling_ring, web_sign)
 from snap import PALM, SnapConfirmer, SnapDetector, measure
 
 SOUNDS = Path(__file__).resolve().parent / "sounds"
@@ -373,35 +374,53 @@ class SpiderMan:
 
 
 class Hulk:
+    """He has two gestures: the first one makes you angry, and with the second one you leave."""
+
     name = "Hulk"
-    gesture = "Raise both fists, then slam them down"
-    farewell = "Hulk smash!"
+    gesture = "Tear your shirt open, then slam your fists down"
     uses_face, uses_frame = False, True
+    sure = 0.2  # fists in front of your chest are hard to see
 
     def __init__(self, config):
-        self.pause, self.breaks, self.rest = 0.0, 1.5, 0.0
+        self.pause, self.breaks, self.rest = 0.0, 0.45, 0.0
         self.seconds = self.breaks + Smash.FALL
-        self.detector = SlamDetector()
+        self.tear, self.slam = TearDetector(), SlamDetector()
+        self.smash = None
+
+    @property
+    def angry(self):
+        """Whether your shirt is torn open, but the camera still whole."""
+        return self.smash is not None and self.smash.waiting
+
+    @property
+    def farewell(self):
+        return "Now raise both fists, and slam them down" if self.angry else "Hulk smash!"
 
     def reset(self):
-        self.detector.reset()
+        self.tear.reset()
+        self.slam.reset()
+        self.smash = None
 
     def look(self, when, hands, heard, listening, frame):
-        return self.detector.update(when, hands, frame)
+        return (self.slam if self.angry else self.tear).update(when, hands, frame)
 
     def sounds(self, yours):
-        """It starts with the slam. The camera breaks when it's loudest after that."""
-        roar = sound.yours(yours, "hulk")
+        """First a roar. The other one starts with the slam, and the glass falls when it's loudest after that."""
+        roar, smash = (sound.yours(yours, key) for key in ("hulk", "smash"))
         roar = sound.load(SOUNDS / "hulk.wav") if roar is None else roar
-        self.breaks = loudest(roar, 0.8, 2.5, self.breaks)
+        smash = sound.load(SOUNDS / "smash.wav") if smash is None else smash
+        self.breaks = loudest(smash, 0.3, 1.0, self.breaks)
         self.seconds = self.breaks + Smash.FALL
-        over = min(len(roar) / sound.RATE, self.seconds + 1.0)
+        over = min(len(smash) / sound.RATE, self.seconds + 1.0)
         self.rest = max(0.0, over - self.seconds)
-        roar = sound.cut(roar, over, 0.5) * min(0.8 / np.abs(roar).max(), 0.25 / sound.levels(roar).max())
-        return {1: roar, -1: roar}
+        roar, smash = (samples * min(0.8 / np.abs(samples).max(), 0.25 / sound.levels(samples).max())
+                       for samples in (sound.cut(roar, 6.0, 0.5), sound.cut(smash, over, 0.5)))
+        return {1: roar, -1: roar, "then": smash}
 
     def effect(self, room, person, side, face):
-        return Smash(room, person, side, self.breaks, rest=self.rest, face=face)
+        self.slam.reset()
+        self.smash = Smash(room, person, side, self.breaks, rest=self.rest, face=face)
+        return self.smash
 
 
 class BlackPanther:

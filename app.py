@@ -365,7 +365,7 @@ class MSeeYou:
         if self.state == "live":
             return self.live(now, when, frame, fresh)
         if self.state == "leaving":
-            return self.vanish(now, frame, fresh)
+            return self.vanish(now, when, frame, fresh)
         return self.gone(now)
 
     def live(self, now, when, frame, fresh):
@@ -512,15 +512,13 @@ class MSeeYou:
         columns = person.sum(axis=0)
         middle = float((columns * np.arange(WIDTH)).sum() / max(1e-6, columns.sum())) / WIDTH
         side = 1 if hand is None or hand[1] >= middle else -1
-        self.on_air = self.watcher.video_on and not test
-        self.for_real = self.on_air and not self.args.no_disconnect
-        self.presses = 0
+        self.presses, self.test = 0, test
         self.started = self.trying = False
+        self.check_call()
         if test and hasattr(self.character, "another"):
             self.character.another()
         if self.sounds:
-            sounds = self.sounds.get(getattr(self.character, "spell", None), self.sounds[side])
-            sound.play(sounds, self.config["sound_volume"], to_call=self.watcher.video_on or test)
+            self.play(self.sounds.get(getattr(self.character, "spell", None), self.sounds[side]))
         face = self.eyes.face(frame)
         self.effect = self.character.effect(self.room.render(frame, person), person, side, face)
         if hand is not None:
@@ -534,10 +532,25 @@ class MSeeYou:
         self.enter("leaving", now)
         self.last_step = now + self.character.pause
 
-    def vanish(self, now, frame, fresh):
+    def check_call(self):
+        """Whether you're on video, and leave the call in the end."""
+        self.on_air = self.watcher.video_on and not self.test
+        self.for_real = self.on_air and not self.args.no_disconnect
+
+    def play(self, samples):
+        sound.play(samples, self.config["sound_volume"], to_call=self.watcher.video_on or self.test)
+
+    def goes_on(self, when, frame, hands):
+        """Whether you make the second gesture now, for a character that has two."""
+        if self.test:  # you've clicked a button, so your hand is on the mouse
+            return self.effect.clock >= self.effect.SOON
+        return self.enabled and hands is not None \
+            and self.character.look(when, hands, self.mic.heard, self.must_hear, frame)
+
+    def vanish(self, now, when, frame, fresh):
         if now < self.last_step:
             return frame
-        if not self.started:
+        if not self.started and not self.effect.waiting:
             self.started = True
             if self.on_air and self.config["voice_dust"]:
                 self.voice = VoiceDust(self.character.seconds, self.mic_record)
@@ -546,7 +559,7 @@ class MSeeYou:
         person = None
         if self.effect.clock < self.effect.seconds:
             hands = None
-            if fresh and self.effect.needs_hands:  # the webcam is often slower than this
+            if fresh and (self.effect.needs_hands or self.effect.waiting):  # the webcam is often slower than this
                 hands = self.eyes.hands(frame)
                 self.effect.behind(hands)
             if self.effect.needs_person:
@@ -557,8 +570,18 @@ class MSeeYou:
                 person = self.you
             if self.effect.needs_face:
                 self.effect.aim(self.eyes.face(frame))
+            if self.effect.waiting and self.goes_on(when, frame, hands):
+                self.check_call()  # you may have turned your video on or off since
+                log.info("%s goes on (%s)", self.character.name,
+                         "leaving the call afterwards" if self.for_real else "practice")
+                self.effect.room = self.room.render(frame, person)  # the light may have changed too
+                self.effect.go_on()
+                if self.sounds:
+                    self.play(self.sounds["then"])
         picture = self.effect.step(frame, person, dt)
-        if self.effect.finished:
+        if self.effect.calm:
+            self.come_back(now)
+        elif self.effect.finished:
             self.enter("gone", now)
         return picture
 
@@ -603,6 +626,8 @@ class MSeeYou:
 
     def pick(self, name):
         """Switch to another character and remember it."""
+        if name != self.choice:
+            self.stop_waiting()
         if self.state in ("idle", "live") and name != self.choice:
             if self.filming:
                 self.filming, self.practice_until = None, self.practice_before
@@ -610,9 +635,15 @@ class MSeeYou:
             self.choice_file.write_text(name)
             log.info("Character: %s", self.character.name)
 
+    def stop_waiting(self):
+        """Show you as you are again, if you've only made the first of two gestures."""
+        if self.state == "leaving" and self.effect.waiting:
+            self.come_back(self.since)
+
     def toggle_enabled(self):
         """Turn gestures off or on. The webcam keeps working, because Discord gets it from here."""
         self.enabled = not self.enabled
+        self.stop_waiting()
         if self.enabled:
             self.off_file.unlink(missing_ok=True)
             if self.state != "idle" and self.must_hear:

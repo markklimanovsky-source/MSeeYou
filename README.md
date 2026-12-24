@@ -16,7 +16,7 @@ Make a character's gesture, disappear the way they would, and leave the call:
 | **Invisible Woman** | Hold both open palms up to the camera, like her force field | You turn to glass that bends the room behind you. A faint blue outline stays for a moment, then fades |
 | **The Thing** | Punch your fist into your open palm | Orange rock spreads over you from your hands. Then it cracks, and all of it comes crashing down |
 | **Spider-Man** | Make his web sign: index and little finger up, and the two between them folded onto your palm | A web shoots at the camera and sticks to it. When it falls off, nobody's there |
-| **Hulk** | Raise both fists, then slam them down | Your eyes light up, and green creeps over your skin while the camera shakes and cracks. Then you smash it, the picture falls down in pieces, and nobody's behind them |
+| **Hulk** | Tear your shirt open, then slam both fists down | Your eyes light up, green creeps over your skin, and the camera comes closer. You stay like that until you slam your fists down. Then cracks race across the whole camera at once, it falls to pieces, and nobody's behind them |
 | **Black Panther** | Cross your arms on your chest, with both fists up | Purple light rushes into your arms, faster and faster. Then a shock wave bursts out, carries you off, and leaves an empty room |
 | **Vision** | Hold a fingertip to the middle of your forehead | An Infinity Stone lights up there and shines from behind your finger. From it you turn see-through, and then you sink through the floor |
 | **Captain America** | Salute, with a flat hand at your eyebrow | A shield flies in from the side and past behind you. Then it comes back, slows down as it spins past the camera and flies on. Nobody's there behind it |
@@ -234,9 +234,13 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
 
 **Hulk**
 
-- Raise both fists beside your head, and hold them there for a moment. Both must be in the picture.
-- Then slam them down together, fast, as if onto a table. They may leave the picture.
-- One fist, open hands, or letting your arms sink doesn't count.
+- First pretend to tear your shirt open. Grab it in the middle of your chest with both fists, hold them there for a
+  moment, and pull them quickly apart. Both must be in the picture, so if you sit close, grab it a little higher.
+- You turn green, but you stay in the call. When you want to leave, raise both fists beside your head, and slam them
+  down together, fast, as if onto a table. They may leave the picture.
+- If you don't slam them down within 20 seconds, you calm down and look like yourself again.
+- Pulling slowly, opening your hands on the way, one fist, or letting your arms sink doesn't count.
+- When you only try him with the button, he slams by himself after two seconds.
 - Your own face teaches it your skin's colour. So it works best when your face is in the picture, and with
   some light on it. Your eyes only light up if MSeeYou finds them, and not while they're closed.
 
@@ -296,9 +300,10 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
 - To use your own sound, save it in `C:\Users\<you>\.mseeyou` as `snap.mp3` for Thanos, `loki.mp3`
   for Loki, `thor.mp3` for Thor, `cyclops.mp3` for Cyclops, `antman.mp3` for Ant-Man, `torch.mp3` for the Human
   Torch, `fantastic.mp3` for Mr. Fantastic, `invisible.mp3` for the Invisible Woman, `thing.mp3` for the
-  Thing, `spiderman.mp3` for Spider-Man, `hulk.mp3` for the Hulk, `panther.mp3` for Black Panther, `vision.mp3` for
-  Vision, `captain.mp3` for Captain America, `strange.mp3` for Doctor Strange's ring or `rewind.mp3` for turning back
-  time. WAV and M4A work too. The first 6 seconds are used. Then quit MSeeYou and open it again.
+  Thing, `spiderman.mp3` for Spider-Man, `hulk.mp3` for the Hulk when he gets angry, `smash.mp3` for his slam,
+  `panther.mp3` for Black Panther, `vision.mp3` for Vision, `captain.mp3` for Captain America, `strange.mp3` for Doctor
+  Strange's ring or `rewind.mp3` for turning back time. WAV and M4A work too. The first 6 seconds are used. Then quit
+  MSeeYou and open it again.
 - Thor's and Cyclops' beams start when their sound gets loud, and end when it stops being loud.
 - Ant-Man starts to shrink when his sound gets loud, and is gone about half a second later.
 - The Human Torch burns for as long as his sound is loud, between 1.7 and 3 seconds.
@@ -306,7 +311,8 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
 - The Invisible Woman is glass for as long as her sound is loud, between 1 and 2.5 seconds.
 - The Thing breaks when his sound is loudest, between 0.6 and 2 seconds after the punch.
 - Spider-Man's web is shot when his sound gets loud, at most 1.5 seconds after the sign.
-- The Hulk smashes the camera when his sound is loudest, between 0.8 and 2.5 seconds after the slam.
+- The Hulk has two sounds: one when you tear your shirt open, and one that starts with the slam. The camera falls to
+  pieces when the second one is loudest, between 0.3 and 1 second after the slam.
 - Black Panther's shock wave bursts out when his sound is loudest, between 0.8 and 2.5 seconds after you've
   crossed your arms.
 - Vision is gone when his sound stops being loud, between 2.4 and 4 seconds after the touch. The stone shines

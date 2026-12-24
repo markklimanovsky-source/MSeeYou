@@ -24,8 +24,8 @@ from effect import (Bifrost, Dust, Flames, Glass, Glyph, Illusion, OpticBlast, P
 from entrance import Entrance, Film
 from hands import (FINGERS, BurstDetector, CatchDetector, CrossDetector, FlipDetector, ForeheadDetector, HeldHand,
                    PalmsDetector, PinchDetector, PullDetector, PunchDetector, RingDetector, SaluteDetector,
-                   SignDetector, SlamDetector, TempleDetector, TurningHand, TwistDetector, in_front, palm_length,
-                   pointing, sling_ring, straightness, web_sign, with_hands)
+                   SignDetector, SlamDetector, TearDetector, TempleDetector, TurningHand, TwistDetector, in_front,
+                   palm_length, pointing, sling_ring, straightness, web_sign, with_hands)
 from snap import ClickDetector, SnapConfirmer, SnapDetector, measure
 from version import VERSION
 
@@ -485,6 +485,17 @@ def raised(down=0.0, curl=(0.95, 0.95), apart=0.36, top=0.42, size=1100, turned=
     return hands
 
 
+def gripping(apart=1.6, y=0.72, curl=(0.95, 0.95), turned=(20, 160), lean=30, size=1100, at=0.5):
+    """Two fists that hold a shirt, with their middles this many palm lengths apart. They lean towards each other."""
+    hands = {}
+    for name, way, turn, bent, high in zip(("Right", "Left"), (-1, 1), turned, curl, np.broadcast_to(y, 2)):
+        points = open_hand(turn, bent, tilt=-way * lean)
+        flat = points[:, :2] * size
+        flat += (at * 1280 + way * apart * 0.0905 * size / 2, high * 720) - flat[[0, 5, 9, 13, 17]].mean(axis=0)
+        hands[name] = points, flat[0, 0] / 1280, flat[0, 1] / 720, np.float32(flat)
+    return hands
+
+
 def arms(hands):
     """A small picture of someone who holds two fists there, or whatever the hands are."""
     picture = np.full((180, 320, 3), (128, 120, 112), np.uint8)
@@ -644,10 +655,12 @@ def palms(apart=0.5, y=0.6, curl=(0, 0), turned=(0, 0), x=0.5):
 
 class Slams(unittest.TestCase):
     """`motion` gives where your hands are at each moment."""
+    detector = SlamDetector
 
     def times(self, motion, fps=FPS, seconds=1.4, blurs=True, seen=lambda t: True, light=lambda t: 1.0):
-        """When it counts. With `blurs`, hands that move aren't recognised. While `seen` is False, none are."""
-        rng, detector, found = np.random.default_rng(3), SlamDetector(), []
+        """When it counts. With `blurs`, hands that move aren't recognised. While `seen` is False, none are, or not
+        the ones whose names it gives."""
+        rng, detector, found = np.random.default_rng(3), self.detector(), []
         noise = rng.normal(0, 4, (200, 340, 3))
         for i in range(int(seconds * fps)):
             t = i / fps
@@ -657,7 +670,8 @@ class Slams(unittest.TestCase):
             hands = {}
             for name, (points, *place) in moments[0].items():
                 blur = np.linalg.norm(place[2][0] - moments[-1].get(name, (points, *place))[3][0])
-                if seen(t) and place[1] < 1.02 and not (blurs and blur > 0.15 * palm_length(place[2])):
+                if (seen(t) is True or seen(t) and name not in seen(t)) and place[1] < 1.02 \
+                        and not (blurs and blur > 0.15 * palm_length(place[2])):
                     hands[name] = points + rng.normal(0, 0.003, (21, 3)), *place
             a, b = rng.integers(0, 20, 2)
             picture = np.mean([arms(moment) for moment in moments], axis=0) * light(t) + noise[a:a + 180, b:b + 320]
@@ -719,6 +733,81 @@ class Slams(unittest.TestCase):
                 for lost in (0.5, 0.6):
                     self.assertEqual(self.times(motion, fps, seen=lambda t: t < lost, light=light), [],
                                      (what, fps, lost))
+
+
+class Tears(unittest.TestCase):
+    """`motion` gives where your hands are at each moment."""
+    detector, times = TearDetector, Slams.times
+
+    @staticmethod
+    def tear(seconds=0.2, apart=1.6, to=6.0, **grip):
+        return lambda t: gripping(apart + (to - apart) * ease(t, 0.5, seconds), **grip)
+
+    def test_a_tear_counts_once_when_your_fists_are_apart(self):
+        for seconds in (0.12, 0.2, 0.3):
+            for apart, to, y, lean, size in ((1.6, 6.0, 0.72, 30, 1100), (1.1, 5.0, 0.62, 80, 1100),
+                                             (2.4, 7.5, 0.80, 10, 1100), (1.6, 5.5, 0.75, 40, 2000),  # near...
+                                             (1.6, 6.0, 0.66, 30, 550)):  # ...and far from the camera
+                motion = self.tear(seconds, apart, to, y=y, lean=lean, size=size)
+                for fps, blurs in ((30, True), (15, True), (10, True), (30, False)):
+                    found = self.times(motion, fps, blurs=blurs)
+                    self.assertEqual(len(found), 1, (seconds, apart, size, fps, blurs))
+                    self.assertLess(found[0] - 0.5 - seconds, 0.03 + 1 / fps, (seconds, apart, size, fps, blurs))
+
+    def test_two_tears_count_twice(self):
+        def motion(t):
+            return gripping(1.6 + 4.4 * (ease(t, 0.5, 0.2) - ease(t, 1.1, 0.4) + ease(t, 2, 0.2)))
+        for fps in RATES:
+            self.assertEqual(len(self.times(motion, fps, 2.6)), 2, fps)
+
+    def test_one_fist_that_nobody_recognises(self):
+        """In front of your chest that's often so. Then the pictures tell where it went."""
+        names = "Left", "Right"
+        for before in ((), *zip(names)):  # these are never seen until you tear it...
+            for after in ((), *zip(names)):  # ...and these aren't afterwards
+                def seen(t):
+                    return (before if t < 0.5 else after) or True
+                for fps in RATES[:2]:
+                    for seconds in (0.15, 0.25):
+                        found = self.times(self.tear(seconds), fps, seen=seen)
+                        self.assertEqual(len(found), 1, (before, after, fps, seconds))
+                        self.assertLess(found[0] - 0.5 - seconds, 0.2, (before, after, fps, seconds))
+
+    OTHERS = {
+        "holding it": lambda t: gripping(),
+        "pulling at it slowly": lambda t: gripping(1.6 + 4.4 * ease(t, 0.3, 1.0)),
+        "only a bit": lambda t: gripping(1.6 + 1.2 * ease(t, 0.5, 0.12)),
+        "opening your hands": lambda t: gripping(1.6 + 4.4 * ease(t, 0.5, 0.2),
+                                                 curl=(0.95 - 0.9 * ease(t, 0.5, 0.15),) * 2),
+        "open hands": lambda t: gripping(1.6 + 4.4 * ease(t, 0.5, 0.2), curl=(0.1, 0.1)),
+        "one hand": lambda t: {"Right": gripping(1.6 + 4.4 * ease(t, 0.5, 0.2))["Right"], "Left": gripping()["Left"]},
+        "both to one side": lambda t: gripping(at=0.5 + 0.2 * ease(t, 0.5, 0.2)),
+        "letting go": lambda t: gripping(1.6 + 0.8 * ease(t, 0.5, 0.25), y=0.72 + 0.4 * ease(t, 0.5, 0.25)),
+        "throwing them up": lambda t: gripping(1.6 + 2.5 * ease(t, 0.5, 0.25), y=0.72 - 0.5 * ease(t, 0.5, 0.25)),
+        "one up and one down": lambda t: gripping(1.6 + 2.5 * ease(t, 0.5, 0.2), y=(0.72 - 0.3 * ease(t, 0.5, 0.2),
+                                                                                    0.72 + 0.2 * ease(t, 0.5, 0.2))),
+        "bringing them together": lambda t: gripping(6 - 4.4 * ease(t, 0.5, 0.2)),
+        "fists that were apart": lambda t: gripping(4 + 4 * ease(t, 0.5, 0.2)),
+        "slamming them down": lambda t: raised(4 * ease(t, 0.5, 0.2)),
+    }
+
+    def test_other_movements_do_nothing(self):
+        for what, motion in self.OTHERS.items():
+            for fps, blurs in ((30, True), (15, True), (10, True), (30, False)):
+                self.assertEqual(self.times(motion, fps, blurs=blurs), [], (what, fps, blurs))
+
+    def test_other_movements_with_one_fist_that_nobody_recognises(self):
+        for what in set(self.OTHERS) - {"fists that were apart", "both to one side"}:  # you can't know that then
+            for hidden in (("Left",), ("Right",)):
+                for fps, since, until in ((30, 0, 9), (15, 0.5, 9), (30, 0, 0.5)):
+                    found = self.times(self.OTHERS[what], fps, seen=lambda t: hidden if since <= t < until else True)
+                    self.assertEqual(found, [], (what, fps, hidden, since, until))
+
+    def test_losing_sight_of_them_is_not_a_tear(self):
+        for light in (lambda t: 1.0, lambda t: 1 - 0.3 * ease(t, 0.5, 0.1)):
+            for lost in (0.5, 0.6):
+                for motion in (self.OTHERS["holding it"], self.OTHERS["letting go"]):
+                    self.assertEqual(self.times(motion, seen=lambda t: t < lost, light=light), [])
 
 
 class Palms(unittest.TestCase):
@@ -2069,47 +2158,109 @@ class Smashes(unittest.TestCase):
         blue, green, red = self.colour(picture, x, y, size)
         return green / max(blue, red)
 
-    def test_your_skin_turns_green_and_then_the_picture_falls_down(self):
-        room, frame, mask, _ = portrait(*self.LOOKS["tanned"])
-        effect, times, seen = Smash(room, mask, 1, 1.5, seed=2, rest=0.2, face=FACE), [], {}
-        before = frame.copy()
+    def run_through(self, effect, frame, mask, slam, dt=1 / FPS, face=FACE, hands=None):
+        """Every picture by when it's shown, and how long each took. You slam your fists down at `slam`, or never."""
+        shown, times, breaks = {}, [], np.inf
         while not effect.finished:
-            self.assertLess(effect.clock, 4)
-            self.assertEqual(effect.needs_face, effect.clock < effect.breaks)
+            if effect.waiting and effect.clock >= slam - 1e-6:
+                effect.go_on()
+                breaks = effect.clock + effect.breaks
+            self.assertLess(effect.clock, effect.WAITS + 5)
+            self.assertEqual((effect.needs_face, effect.needs_person), (effect.clock < breaks,) * 2)
             if effect.needs_face:
-                effect.aim(FACE)
-                effect.behind(self.FIST)
+                effect.aim(face)
+                effect.behind(hands or {})
             start = time.perf_counter()
-            picture = effect.step(frame, mask.copy() if effect.needs_person else None, 1 / FPS)
+            picture = effect.step(frame, mask.copy() if effect.needs_person else None, dt)
             times.append(1000 * (time.perf_counter() - start))
-            self.assertEqual((picture.shape, picture.dtype), (room.shape, np.uint8))
-            self.assertEqual(effect.needs_person, effect.clock < effect.breaks)
+            self.assertEqual((picture.shape, picture.dtype), (effect.room.shape, np.uint8))
             if effect.clock >= effect.seconds:
-                np.testing.assert_array_equal(picture, room)
-            seen[round(effect.clock, 1)] = picture
+                np.testing.assert_array_equal(picture, effect.room)
+            shown[round(effect.clock, 2)] = picture
+        return shown, times
+
+    def test_your_skin_turns_green_and_after_the_slam_the_picture_falls_down(self):
+        room, frame, mask, _ = portrait(*self.LOOKS["tanned"])
+        effect, before = Smash(room, mask, 1, 0.45, seed=2, rest=0.2, face=FACE), frame.copy()
+        effect.CLOSER = 0  # so that everything stays where it is
+        shown, times = self.run_through(effect, frame, mask, 2.0, 0.05, hands=self.FIST)
         np.testing.assert_array_equal(frame, before)
         print(f"\n  smash: {np.median(times):.1f} ms typical, {max(times):.1f} ms worst")
+        seen = {t: shown[min(shown, key=lambda when: abs(when - t))] for t in (0.2, 0.3, 0.4, 0.6, 1.3, 2.7, 3.2)}
         hand, neck, cheek, forehead = (420, 605, 25), (640, 430, 25), (590, 340, 25), (640, 235, 15)
         shirt, hair = (760, 640, 12), (640, 185, 12)
-        self.assertGreater(min(self.green(seen[0.3], *at) for at in (hand, neck)), 0.95)  # from your hands and neck...
+        self.assertGreater(min(self.green(seen[0.4], *at) for at in (hand, neck)), 0.95)  # from your hands and neck...
         self.assertLess(max(self.green(seen[0.2], *at) for at in (cheek, forehead)), 0.9)
-        self.assertLess(self.green(seen[0.3], *forehead), 0.9)
-        self.assertGreater(self.green(seen[0.4], *cheek), self.green(seen[0.4], *forehead) + 0.1)  # ...to the top
+        self.assertLess(self.green(seen[0.4], *forehead), 0.9)
+        self.assertGreater(self.green(seen[0.6], *cheek), self.green(seen[0.6], *forehead) + 0.1)  # ...to the top
         for at in (hand, neck, cheek, forehead):
-            self.assertGreater(self.green(seen[1.0], *at), 1.25, at)
+            self.assertGreater(self.green(seen[1.3], *at), 1.25, at)
         for at in (shirt, hair):  # they stay as they are
-            np.testing.assert_allclose(self.colour(seen[1.0], *at), self.colour(before, *at), atol=20)
+            np.testing.assert_allclose(self.colour(seen[1.3], *at), self.colour(before, *at), atol=20)
 
         def changed(now, rows):
             return (np.abs(seen[now][rows].astype(int) - room[rows]).max(axis=2) > 30).mean()
-        self.assertGreater(changed(1.6, np.s_[:]), 0.3)
-        self.assertLess(changed(2.2, np.s_[:200]), 0.03)  # the top is gone first, because it all goes down
-        self.assertGreater(changed(2.2, np.s_[500:]), 0.01)
+        self.assertGreater(changed(2.7, np.s_[:]), 0.3)
+        self.assertLess(changed(3.2, np.s_[:200]), 0.03)  # the top is gone first, because it all goes down
+        self.assertGreater(changed(3.2, np.s_[500:]), 0.01)
+
+    def test_the_cracks_race_to_every_edge_at_once(self):
+        room, frame, mask, _ = portrait(*self.LOOKS["pale"])
+        for slam, dt, seed in ((0.0, 1 / 60, 1), (1.5, 1 / 60, 2), (1.5, 1 / 15, 3)):
+            effect = Smash(room, mask, 1, 0.45, seed=seed, face=FACE)
+            with mock.patch.object(Smash, "_shake", lambda self, picture: picture):
+                shown, _ = self.run_through(effect, frame, mask, slam, dt)
+            slam = effect.slammed
+            flat = effect.light[..., 0].astype(int)  # where there's a bright line in the end
+            y, x = np.nonzero(flat > 100)
+            far = np.hypot(x - effect.spot[0], y - effect.spot[1])
+            for edge in (x < 40, x > 1240, y < 40, y > 680):
+                self.assertGreater(np.count_nonzero(edge), 30)  # they get everywhere
+            reached, alike = [], []
+            for when, picture in shown.items():
+                late = when - slam
+                if dt / 2 < late < effect.breaks - dt / 2:
+                    bright = picture[y, x].min(axis=1) >= np.minimum(250, 0.8 * flat[y, x])
+                    reached.append([bright[ring].mean() for ring in (far < 80, (far > 200) & (far < 300), far > 550)])
+                    alike.append((late, picture))
+            reached = np.array(reached)
+            self.assertTrue((np.diff(reached, axis=0) > -0.05).all())  # it only grows, and doesn't stop on its way
+            when = [late for late, _ in alike]
+            self.assertGreater(reached[-1].min(), 0.95)
+            full = [when[int(np.argmax(ring > 0.9))] for ring in reached.T]
+            self.assertLess(full[-1], effect.CRACKS + 1.01 * dt)
+            if dt < 0.02:  # near ones first
+                self.assertTrue(full[0] < full[1] < full[2], full)
+            held = [picture for late, picture in alike if late > effect.CRACKS + 0.01]
+            for picture in held[1:] if slam else ():  # then nothing changes until it falls down
+                np.testing.assert_allclose(picture[::3, ::3].astype(int), held[0][::3, ::3], atol=30)
+
+    def test_you_calm_down_if_you_never_slam(self):
+        room, frame, mask, _ = portrait(*self.LOOKS["tanned"])
+        effect = Smash(room, mask, 1, 0.45, seed=4, face=FACE)
+        with mock.patch.object(Smash, "WAITS", 2.0):
+            shown, _ = self.run_through(effect, frame, mask, np.inf, 0.05)
+            self.assertTrue(effect.calm and effect.waiting)
+        off = [np.abs(picture.astype(int) - frame).mean() for _, picture in sorted(shown.items())]
+        self.assertGreater(off[36], 3)
+        self.assertEqual(off[-1], 0)  # you look exactly like before
+        self.assertLess(max(off[-3:]), 3)  # ...and get there softly
+        self.assertAlmostEqual(max(shown), 3.5, delta=0.11)
+        self.assertGreater(effect.WAITS, 10)
+
+    def test_a_slam_right_away_still_finds_you_green(self):
+        room, frame, mask, _ = portrait(*self.LOOKS["tanned"])
+        effect = Smash(room, mask, 1, 0.45, seed=5, face=FACE)
+        effect.CLOSER = 0
+        with mock.patch.object(Smash, "_draw_cracks", lambda self, picture, late: picture):
+            shown, _ = self.run_through(effect, frame, mask, 0.1)
+        last = shown[max(when for when in shown if when < effect.slammed + 0.44)]
+        for at in ((590, 340, 25), (640, 235, 15)):
+            self.assertGreater(self.green(last, *at), 1.2, at)
 
     def still(self, effect, frame, mask, face, hands, until):
-        """The picture at that moment, as if nothing shook or cracked."""
-        with mock.patch.object(Smash, "_shake", lambda self, picture: picture), \
-                mock.patch.object(Smash, "_draw_cracks", lambda self, picture: picture):
+        """The picture at that moment, as if nothing shook."""
+        with mock.patch.object(Smash, "_shake", lambda self, picture: picture):
             while effect.clock < until:
                 effect.aim(face)
                 effect.behind(hands)
@@ -2121,7 +2272,7 @@ class Smashes(unittest.TestCase):
             room, frame, mask, skin = portrait(*look)
             shadow = cv2.GaussianBlur(np.float32(np.hypot(*np.mgrid[-330:390, -660:620]) < 28), (0, 0), 6)
             frame = (frame * (1 - 0.45 * shadow[..., None])).astype(np.uint8)
-            picture = self.still(Smash(room, mask, 1, 2.0, seed=1, face=FACE), frame, mask, FACE, {}, 1.2)
+            picture = self.still(Smash(room, mask, 1, seed=1, face=FACE), frame, mask, FACE, {}, 1.3)
             for at in ((600, 350, 15), (640, 420, 15), (640, 245, 12)):
                 self.assertGreater(self.green(picture, *at), 1.25, (name, at))
             dark, light = (self.colour(picture, x, 330)[1] / self.colour(frame, x, 330)[1] for x in (660, 580))
@@ -2141,10 +2292,10 @@ class Smashes(unittest.TestCase):
                 frame = with_eyes(frame, look, FACE, kind)
                 face = FACE + 0
                 face[:2] += [(-5, 9), (-9, 6)]  # it's never exact
-                effect = Smash(room, mask, 1, 2.0, seed=1, face=face)
-                early = self.still(effect, frame, mask, face, {}, 0.2)
+                effect = Smash(room, mask, 1, seed=1, face=face)
+                early = self.still(effect, frame, mask, face, {}, 0.24)
                 more = [self.colour(early, x, y, 4) - self.colour(frame, x, y, 4) for x, y in FACE[:2].astype(int)]
-                late = self.still(effect, frame, mask, face, {}, 1.0)
+                late = self.still(effect, frame, mask, face, {}, 1.2)
                 if kind == "open":
                     self.assertGreater(np.min(more, axis=0)[1], 90, name)
                     self.assertLess(self.green(early, 640, 350), 0.95)  # your face isn't green yet
@@ -2217,11 +2368,13 @@ class Smashes(unittest.TestCase):
         hands = {}, self.FIST, {**self.FIST, **far}, far, {"Left": (None, 0, 0, np.zeros((21, 2)))}
         for i, who in enumerate((np.zeros_like(mask), np.ones_like(mask), corner, corner[:, ::-1].copy(), tiny, mask)):
             for j, face in enumerate(faces):
-                effect = Smash(room, who, (-1) ** j, 0.8 + 0.3 * j, seed=i + 7 * j, face=face[0])
+                effect = Smash(room, who, (-1) ** j, 0.3 + 0.2 * j, seed=i + 7 * j, face=face[0])
                 steps = 0
                 with np.errstate(invalid="raise", divide="raise", over="raise"):
                     while not effect.finished:
                         self.assertLess(effect.clock, 5)
+                        if effect.waiting and effect.clock > 0.25 * j:
+                            effect.go_on()
                         if effect.needs_face:
                             effect.aim(face[min(steps, len(face) - 1)])
                             effect.behind(hands[(i + j + steps // 3) % len(hands)])
@@ -3879,33 +4032,139 @@ class Leaving(unittest.TestCase):
                 self.run_for(6)
                 self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
 
-    def test_the_hulk_leaves_with_a_slam(self):
-        eyes, down = self.app.eyes, [None]
-        eyes.hands.side_effect = lambda frame: {} if down[0] is None else raised(
-            np.clip(20 * (self.now - down[0]), 0, 4))
-        self.app.watcher.video_on = True
-        for name, state in (("thing", "live"), ("invisible", "live"), ("hulk", "leaving")):
-            self.app.pick(name)
-            down[0] = None
+    def gesture(self, motion, seconds=1.0):
+        """Move your hands like that, and hide them again."""
+        since = self.now
+        self.app.eyes.hands.side_effect = lambda frame: motion(self.now - since)
+        self.run_for(seconds)
+        self.app.eyes.hands.side_effect = lambda frame: {}
+
+    def tear(self, seconds=1.0):
+        self.gesture(Tears.tear(), seconds)
+
+    def slam(self, seconds=1.0):
+        self.gesture(Tears.OTHERS["slamming them down"], seconds)
+
+    def test_the_hulk_tears_his_shirt_open_and_leaves_with_a_slam(self):
+        app = self.app
+        app.watcher.video_on = True
+        for name in ("thing", "invisible", "hulk"):
+            app.pick(name)
+            self.slam()  # doesn't count without the other one
+            self.assertEqual((app.state, self.presses), ("live", []))
+            self.tear()
+            self.assertEqual(app.state, "leaving" if name == "hulk" else "live")
+        self.assertIsInstance(app.effect, Smash)
+        self.assertIn("raise both fists", app.status(self.now))
+        self.run_for(5)  # you're green, but you stay in the call
+        self.tear()
+        self.assertEqual((app.state, app.effect.waiting, self.presses), ("leaving", True, []))
+        self.voice.assert_not_called()  # they still hear you
+        self.assertNotIn("then", app.sounds)  # without sounds
+        self.slam()
+        self.assertEqual((app.state, app.effect.waiting, self.presses), ("leaving", False, []))
+        self.assertEqual(app.status(self.now), "Hulk smash!")
+        self.voice.return_value.start.assert_called_once()
+        self.run_for(3)
+        self.assertEqual((app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
+
+    def test_without_a_slam_the_hulk_calms_down_and_stays(self):
+        app = self.app
+        app.pick("hulk")
+        app.watcher.video_on = True
+        with mock.patch.object(Smash, "WAITS", 2.0):
+            for _ in range(2):
+                self.run_for(0.5)
+                self.tear()
+                self.assertEqual(app.state, "leaving")
+                self.run_for(3.2)
+                self.assertEqual((app.state, self.presses), ("live", []))
+                self.assertIs(self.run_for(0.1), self.frame)
+                self.slam()  # it's too late for that
+                self.assertEqual((app.state, self.presses), ("live", []))
+        self.voice.assert_not_called()
+
+    def test_the_hulk_stops_waiting_when_you_want_something_else(self):
+        app = self.app
+        app.pick("hulk")
+        app.watcher.video_on = True
+        for change in (lambda: app.stop(self.now), app.toggle_enabled, lambda: app.pick("thor")):
             self.run_for(0.5)
-            down[0] = self.now + 0.5  # held up until then
+            self.tear()
+            self.assertEqual((app.state, app.effect.waiting), ("leaving", True))
+            app.pick("hulk")  # that's who you are already
+            self.assertEqual(app.state, "leaving")
+            change()
+            self.assertEqual(app.state, "live")
+            self.assertIs(self.run_for(0.1), self.frame)
+            self.slam()
+            self.assertEqual((app.state, self.presses), ("live", []))
+            if not app.enabled:
+                app.toggle_enabled()
+        self.assertEqual(app.choice, "thor")
+        self.snap_at = None
+
+    def test_the_slam_decides_whether_you_leave_the_call(self):
+        """You may turn your video on or off after you've torn your shirt open."""
+        app = self.app
+        app.pick("hulk")
+        app.practice(self.now)
+        for video, state, presses in ((False, "live", 0), (True, "idle", 1)):
+            app.watcher.video_on = not video
             self.run_for(0.5)
-            self.assertEqual((self.app.state, self.presses), ("live", []))
-            self.run_for(0.4)
-            self.assertEqual((self.app.state, self.presses), (state, []))
-        self.assertIsInstance(self.app.effect, Smash)
-        eyes.lately = [(self.now, hand) for hand in raised(0).values()]  # they're known anyway, so nobody looks again
-        looked = eyes.hands.call_count
-        self.run_for(0.2)
-        self.assertEqual((len(self.app.effect.fingers), eyes.hands.call_count), (2, looked))
-        self.run_for(6)
-        self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
+            self.tear()
+            self.assertEqual((app.state, app.for_real), ("leaving", not video))
+            app.watcher.video_on = video
+            if video:
+                app.practice_until = 0
+            self.run_for(0.5)
+            self.slam()
+            self.assertEqual((app.state, app.for_real), ("leaving", video))
+            self.run_for(3)
+            self.assertEqual((app.state, len(self.presses)), (state, presses))
+
+    def test_only_the_hulk_waits_for_a_second_gesture(self):
+        app = self.app
+        for name in app.characters:
+            app.pick(name)
+            app.try_effect(self.now)
+            waited, most = 0, 0
+            while app.state != "gone":
+                self.run_for(1 / FPS)
+                if app.state == "leaving":  # some effects have a lot of names for their own things
+                    self.assertIsInstance(app.effect.waiting, bool, name)
+                    self.assertIsInstance(app.effect.calm, bool, name)
+                    waited += app.effect.waiting
+                most += 1
+                self.assertLess(most, 15 * FPS, name)
+            self.assertEqual(waited > 0, name == "hulk", name)
+            self.run_for(1.5)
+            self.assertEqual(app.state, "live", name)
+
+    def test_trying_the_hulk_slams_by_itself(self):
+        app = self.app
+        app.pick("hulk")
+        app.watcher.video_on = True
+        self.run_for(0.5)
+        app.sounds = {1: "roar", -1: "roar", "then": "smash"}
+        app.config["sound_volume"] = 0.5
+        with mock.patch.object(sound, "play") as play, mock.patch.object(sound, "stop"):
+            app.try_effect(self.now)
+            self.run_for(1)
+            self.assertEqual((app.state, app.effect.waiting), ("leaving", True))
+            self.assertEqual([call.args[0] for call in play.call_args_list], ["roar"])
+            self.run_for(1.4)
+            self.assertFalse(app.effect.waiting)
+            self.assertEqual([call.args[0] for call in play.call_args_list], ["roar", "smash"])
+            self.run_for(4)
+        self.assertEqual((app.state, self.presses), ("live", []))
+        self.voice.assert_not_called()
 
     def test_black_panther_leaves_with_crossed_arms(self):
         eyes, crossed = self.app.eyes, [False]
         eyes.hands.side_effect = lambda frame: crossing(y=0.5) if crossed[0] else {}
         self.app.watcher.video_on = True
-        for name, state, sure in (("thing", "live", 0.2), ("hulk", "live", 0.5), ("panther", "leaving", 0.1)):
+        for name, state, sure in (("thing", "live", 0.2), ("thor", "live", 0.5), ("panther", "leaving", 0.1)):
             self.app.pick(name)
             eyes.look_for_hands.assert_called_with(sure)
             crossed[0] = False
@@ -4305,11 +4564,32 @@ class Leaving(unittest.TestCase):
         thing.sounds(Path("nowhere"))
         self.assertGreater(thing.breaks - thing.starts, Rocks.SPREAD + 0.2)  # long enough to see him
 
-    def test_three_heroes_wait_until_their_sounds_are_loudest(self):
-        from characters import BlackPanther, CaptainAmerica, Hulk
+    def test_the_hulk_roars_and_the_glass_falls_with_its_own_sound(self):
+        from characters import Hulk
         part = lambda s, level: np.full((int(s * sound.RATE), 2), level, np.float32)
-        for kind, moment, ends, usual in ((Hulk, "breaks", Smash.FALL, 1.5),
-                                          (BlackPanther, "bursts", Shockwave.ENDS, 1.4),
+        mine = {"hulk": part(2, 0.3)}
+        for parts, breaks in (((part(.1, .6), part(.5, .1), part(.5, .6)), 0.6), ((part(.3, .6), part(2, .01)), 0.45),
+                              ((part(4, .5),), 0.3), ((part(2, .1), part(.5, .6)), 1.0), ((part(.1, .5),), 0.45)):
+            hero, mine["smash"] = Hulk({}), np.concatenate(parts)
+            with mock.patch.object(sound, "yours", lambda folder, name: mine[name]):
+                sounds = hero.sounds(Path("nowhere"))
+            self.assertAlmostEqual(hero.breaks, breaks, delta=0.06)
+            self.assertAlmostEqual(hero.seconds, hero.breaks + Smash.FALL)
+            self.assertLessEqual(len(sounds["then"]) / sound.RATE, hero.seconds + 1.01)
+            self.assertEqual(len(sounds[1]), len(mine["hulk"]))
+        hero = Hulk({})
+        sounds = hero.sounds(Path("nowhere"))  # the built-in ones
+        self.assertAlmostEqual(hero.breaks, 0.45, delta=0.04)
+        smash, roar = sound.levels(sounds["then"]), sound.levels(sounds[1])
+        self.assertGreater(smash[0], 0.5 * smash.max())  # you hear the slam at once...
+        self.assertGreater(smash[:int(0.3 / sound.STEP)].min(), 0.02)  # ...and the cracks after it
+        self.assertGreater(roar[0], 0.2 * roar.max())  # your shirt
+        self.assertGreater(len(sounds[1]) / sound.RATE, 1.5)
+
+    def test_two_heroes_wait_until_their_sounds_are_loudest(self):
+        from characters import BlackPanther, CaptainAmerica
+        part = lambda s, level: np.full((int(s * sound.RATE), 2), level, np.float32)
+        for kind, moment, ends, usual in ((BlackPanther, "bursts", Shockwave.ENDS, 1.4),
                                           (CaptainAmerica, "hits", Throw.ENDS, 1.5)):
             for parts, when in (((part(.3, .6), part(1, .1), part(.5, .6)), 1.3),
                                 ((part(.5, .6), part(1, .01)), usual), ((part(4, .5),), 0.8),

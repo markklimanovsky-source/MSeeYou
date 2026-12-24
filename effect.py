@@ -1,6 +1,5 @@
 """The visuals: remembering the empty room, and the ways a person can disappear into it."""
 import math
-from functools import partial
 from types import SimpleNamespace
 
 import cv2
@@ -139,6 +138,8 @@ class Vanishing:
 
     LEVELS = np.arange(256, dtype=np.float32) / 255
 
+    waiting = False  # whether it only goes on with `go_on`, when you make a second gesture
+    calm = False  # ...and whether it has given up on that, and you look like yourself again
     needs_person = True  # in each step, where you are in the picture
     needs_face = False  # ...and where your face is, with `aim`
     needs_hands = False  # ...and your hands, with `behind`
@@ -2669,44 +2670,55 @@ def eighths(points):
 
 
 class Smash(Vanishing):
-    """Your eyes light up, and your skin turns green while the camera shakes and its glass cracks. Then you smash it:
-    the picture falls down in pieces, and nobody's behind them."""
+    """You tear your shirt open: your eyes light up, your skin turns green, and the camera comes closer. You stay like
+    that until you slam your fists down. Then cracks race from there to every edge of the glass, and it falls down in
+    pieces, with nobody behind them. If you never do, you calm down again."""
 
-    needs_face = wants_hands = True
+    needs_face = wants_hands = waiting = True
     LUMA = np.float32([0.114, 0.587, 0.299])  # how much blue, green and red count for how bright a colour is
     # What your skin turns into: how bright a spot of it is, in times the usual, and the colour in BGR. Shadows are
     # cooler, and light on you nearly stays white
     GREEN = (0, 0.51, 1, 0.44), (0.45, 0.50, 1, 0.54), (1, 0.52, 1, 0.70), (1.5, 0.68, 1, 0.85), (2.3, 0.92, 1, 0.96)
-    LIGHT_UP, SPREAD = 0.16, 0.80  # seconds until your eyes shine, and until all of your skin is green
+    LIGHT_UP, SPREAD = 0.20, 1.10  # seconds until your eyes shine, and until all of your skin is green
+    CLOSER = 0.12  # how much closer the camera comes meanwhile, so that you look bigger
+    WAITS, CALMS = 20.0, 1.5  # seconds that you stay like that without a slam, and that it takes to turn back
+    SOON = 2.2  # seconds until it goes on by itself if you only try the effect
     SCALE, MAP, ORIGIN = 56, (9, 7), (4.5, 2.5)  # of the map that says when, in times the distance between your eyes
     SOFT = 0.22  # how much of the time a spot takes to turn green
-    LUNGE = 0.13  # seconds before the camera breaks that you come at it
+    CRACKS = 0.20  # seconds after the slam until the cracks are everywhere
     FALL = 1.0  # seconds from when it breaks until the last piece is out of the picture
     WEIGHT = 2600.0  # pixels a second that a falling piece gets faster, each second
-    RAYS, RINGS = 14, (34, 92, 175, 300, 480, 750, 1600)  # of the cracks around each of the two spots you hit
-    WORSE = 0.0, 0.45, 0.78  # when the cracks grow, in shares of the time until it breaks...
-    REACH = (125, 0), (190, 125), (340, 300)  # ...and how far they reach then, around each spot
+    RINGS = 30, 80, 155, 270, 440, 700, 1700  # of cracks around the spot that you hit, in pixels...
+    RAYS = 11, 11, 22, 22, 22, 44, 44  # ...and how many cracks go outwards from each of them
     GLINT = np.float32([238, 246, 236])
 
-    def __init__(self, room, person, side, breaks=1.5, seed=None, rest=0.0, face=None):
-        """The camera breaks at `breaks` seconds."""
-        super().__init__(room, person, side, breaks + self.FALL, seed)
+    def __init__(self, room, person, side, breaks=0.45, seed=None, rest=0.0, face=None):
+        """The glass falls down `breaks` seconds after the slam."""
+        super().__init__(room, person, side, np.inf, seed)
         self.breaks, self.rest, self.person = breaks, rest, person
+        self.slammed, self.fury = None, 0.0  # when you did, and how far you've changed, from 0 to 1
         self.face = self.frozen = None
         self.aim(face)
         _, x0, x1, y0, y1 = self._extent(person)
-        self.middle = np.float32([np.clip((x0 + x1) / 2, 0.3 * self.width, 0.7 * self.width), 0.45 * self.height])
         wide = float(np.clip((y1 - y0) / 6, 20, 200))  # where your face could be, if it's never found
         self.place = np.float32([(x0 + x1) / 2, y0 + 1.5 * wide]), np.eye(2, dtype=np.float32), wide
+        size = np.float32([self.width, self.height])  # the camera comes closer to your eyes
+        middle = size * (0.5, 0.35) if self.face is None else self.face[:2].mean(axis=0)
+        self.middle = np.clip(middle, size * (0.3, 0.2), size * (0.7, 0.5))
         self.turns, (self.glow, self.lids) = None, self._draw_eyes()
         self.eyes, self.strange, self.awake = np.zeros((2, 2), np.float32), 0, 0.0
         self.canvas = np.zeros_like(room)  # new memory for each picture takes time
         self.shine = float(np.clip(0.35 + room[::8, ::8].mean() / 130, 0.45, 1))  # glass is duller in the dark
         self.edge = tuple(float(tone) for tone in self.shine * self.GLINT)
-        self.skin, self.again, self.cracks = Skin(), 0.0, []
-        first, *later = (partial(self._split, reach) for reach in self.REACH)
-        self.work = [self._crack, self._learn, first, self._grow_veins, *later]  # a bit in each picture, or it jerks
-        self.shards, self.lines = [], []
+        self.skin, self.again = Skin(), 0.0
+        # A bit in each picture, or it jerks
+        self.work = [self._learn, self._grow_veins, self._crack, self._throw, self._draw_lines, self._bend]
+        self.shards, self.rays, self.rings = [], [], []
+
+    def go_on(self):
+        """You've slammed your fists down."""
+        self.waiting, self.slammed = False, self.clock
+        self.seconds = self.clock + self.breaks + self.FALL
 
     def aim(self, face):
         """Follow your face. It has the pixels of the eyes, nose, mouth and ears, or is None."""
@@ -2720,15 +2732,27 @@ class Smash(Vanishing):
         self.fingers = [hand[3] for hand in hands.values()]
 
     @property
+    def calm(self):
+        """You never slammed your fists down, and look like yourself again."""
+        return self.waiting and self.clock > self.WAITS and self.fury == 0
+
+    @property
     def finished(self):
-        return self.clock >= self.seconds + max(0.1, self.rest)
+        return self.calm or self.clock >= self.seconds + max(0.1, self.rest)
 
     def step(self, frame, person, dt):
-        """The next picture. `person` is only needed until the camera breaks, and until then you can move."""
+        """The next picture. `person` is only needed until the glass falls down, and until then you can move."""
         self.clock += dt
         if self.clock >= self.seconds:
             return self.room.copy()
         if self.frozen is None:
+            if self.waiting:
+                change = dt / self.SPREAD if self.clock < self.WAITS else -dt / self.CALMS
+            else:
+                change = dt / self.breaks  # if you slammed right away, the rest of you hurries
+            self.fury = float(np.clip(self.fury + change, 0, 1))
+            if self.calm:
+                return frame.copy()
             self.person = self.person if person is None else person
             quarter = self.width // 4, self.height // 4
             self.half = cv2.resize(frame, (self.width // 2, self.height // 2), interpolation=cv2.INTER_AREA)
@@ -2737,16 +2761,18 @@ class Smash(Vanishing):
             more = self.face is not None and not self.skin.sure or len(self.fingers) > self.skin.hands
             if not self.work and more and self.clock > self.again:
                 self._learn()
-            for _ in range(1 if dt < 0.05 else 2):  # there's more time if the webcam is slow
-                if self.work:
+            for _ in range(len(self.work) if self.slammed is not None else 1 if dt < 0.05 else 2):
+                if self.work:  # there's more time if the webcam is slow
                     self.work.pop(0)()
             picture = self._shake(self._turn_green(frame))
-            if self.clock < self.breaks:
-                return self._draw_cracks(picture)
-            if not self.shards:
-                self._crack()
+            if self.slammed is None:
+                return picture
+            late = self.clock - self.slammed
+            picture = self._draw_cracks(picture, late)
+            if late < self.breaks:
+                return picture
             self.frozen, self.needs_person, self.needs_face = picture, False, False
-        return self._fall(self.clock - self.breaks)
+        return self._fall(self.clock - self.slammed - self.breaks)
 
     # -- until it breaks
 
@@ -2820,7 +2846,7 @@ class Smash(Vanishing):
             else:
                 self.eyes += moved * (0.5 if self.awake > 0.1 and not strange else 1)
         self.awake += (0.4 if sure > self.awake else 0.3) * (sure - self.awake)
-        self.shows = self.awake * float(smoothstep(self.clock / self.LIGHT_UP))
+        self.shows = self.awake * float(smoothstep(self.fury * self.SPREAD / self.LIGHT_UP))
 
     def _place_eyes(self):
         """The light of your eyes and what's not skin there, and the left and top edge of both in the picture."""
@@ -2865,14 +2891,13 @@ class Smash(Vanishing):
 
     def _spread(self, share, x, y, w, h):
         """How green each pixel of this box in the picture of half the size is by now, if this much of it is skin."""
-        done = self.clock / min(self.SPREAD, 0.6 * self.breaks)
-        if done >= 1:
+        if self.fury == 1:
             return share
         middle, axes, wide = self.place if self.face is None else measure(self.face)
         turn = axes.T * wide / (2 * self.SCALE)
         move = np.column_stack([turn, middle / 2 - (x, y) - turn @ self.ORIGIN * self.SCALE]).astype(np.float32)
         when = cv2.warpAffine(self.turns, move, (w, h), borderMode=cv2.BORDER_REPLICATE)
-        shown = smoothstep((done - self.LEVELS * (1 - self.SOFT)) / self.SOFT).astype(np.float32)
+        shown = smoothstep((self.fury - self.LEVELS * (1 - self.SOFT)) / self.SOFT).astype(np.float32)
         return cv2.multiply(share, cv2.LUT(when, shown))
 
     def _shape(self, x, y, w, h):
@@ -2887,107 +2912,106 @@ class Smash(Vanishing):
         return cv2.resize(cv2.merge([shape] * 3), (w, h))
 
     def _shake(self, picture):
-        """The slam makes the camera jump, and then it trembles more and more. Just before the end you come at it."""
-        now = self.clock
-        jolt, tremble = np.exp(-now / 0.10), 1 + 7 * (now / self.breaks) ** 2
-        lunge = float(np.clip((now - self.breaks) / self.LUNGE + 1, 0, 1)) ** 2
+        """The camera trembles while you roar, and comes closer. The slam makes it jump."""
+        now, size, jump = self.clock, 1 + self.CLOSER * float(smoothstep(self.fury)), 0.0
+        tremble = 5 * float(smoothstep(now / 0.1) * smoothstep((2.2 - now) / 0.9))
+        if self.slammed is not None:
+            late = now - self.slammed
+            jolt, tremble = np.exp(-late / 0.10), 3
+            size, jump = size + 0.03 * jolt, 26 * jolt * np.cos(late * 55)
         dx, dy = self.rng.uniform(-tremble, tremble, 2)
-        size = 1.025 + 0.03 * jolt + 0.20 * lunge
         x, y = self.middle
-        move = np.float32([[size, 0, x * (1 - size) + dx],
-                           [0, size, y * (1 - size) + dy + 26 * jolt * np.cos(now * 55)]])
+        move = np.float32([[size, 0, x * (1 - size) + dx], [0, size, y * (1 - size) + dy + jump]])
         return cv2.warpAffine(picture, move, (self.width, self.height), borderMode=cv2.BORDER_REPLICATE)
 
-    def _draw_cracks(self, picture):
-        """The slam cracks the glass a little, and while it shakes that gets worse."""
-        if self.cracks:
-            stage = sum(self.clock >= share * self.breaks for share in self.WORSE)
-            box, bent, dark, light = self.cracks[min(stage, len(self.cracks)) - 1]
-            part = cv2.remap(picture, *bent, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-            picture[box] = cv2.add(cv2.multiply(part, dark, scale=1 / 255), light)
-        return picture
-
-    def _split(self, reach):
-        """The cracks when they reach this far around each spot: where they are, how each piece bends the light,
-        and how dark and bright it gets."""
-        inside = self.far < np.float32(reach)[self.nearest]
-        dark, light = np.zeros((2, self.height, self.width), np.uint8)
-        for thick, tone in ((1, 180), (2, 235)):
-            shown = [line for spot, starts, wide, line in self.lines if wide == thick and starts < reach[spot]]
-            cv2.polylines(dark, [line + 14 for line in shown], False, 150, thick + 2, cv2.LINE_AA, 3)
-            cv2.polylines(light, shown, False, tone * self.shine, thick, cv2.LINE_AA, 3)
-        for spot, far in zip(self.spots, reach):
-            for way in self.rng.uniform(0, 2 * np.pi, 46 if far else 0):  # it's crushed where you hit it
-                ends = spot + self.rng.uniform(0, self.RINGS[0], (2, 1)) * np.float32([[np.cos(way), np.sin(way)]])
-                cv2.polylines(light, [eighths(ends)], False, 215 * self.shine, 2, cv2.LINE_AA, 3)
-
-        def each(values, otherwise):  # pixel's value, by the piece that it belongs to
-            table = np.full(256, otherwise, np.float32)
-            table[1:len(inside) + 1] = np.where(inside, values, otherwise)
-            return cv2.LUT(self.which[box], table)
-        box = np.s_[:, :]
-        x, y, w, h = cv2.boundingRect(cv2.bitwise_or(cv2.bitwise_or(dark, light), each(255, 0).astype(np.uint8)))
-        box = np.s_[y:y + h, x:x + w]
-        across = each(self.bends[:, 0], 0) + np.arange(x, x + w, dtype=np.float32)
-        down = each(self.bends[:, 1], 0) + np.arange(y, y + h, dtype=np.float32)[:, None]
-        dark = cv2.multiply(each(237 + 18 * self.bends[:, 2], 255).astype(np.uint8), cv2.bitwise_not(dark[box]),
-                            scale=1 / 255)
-        self.cracks.append((box, cv2.convertMaps(across, down, cv2.CV_16SC2), cv2.merge([dark] * 3),
-                            cv2.merge([light[box]] * 3)))
+    def _draw_cracks(self, picture, late):
+        """They run from the spot that you hit to every edge. Each piece bends the light once they've gone around it."""
+        run = 1 - (1 - min(1.0, late / self.CRACKS)) ** 1.5
+        bent = cv2.remap(picture, *self.maps, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        bent = cv2.multiply(bent, self.shades, scale=1 / 255)
+        if run == 1:
+            return cv2.add(cv2.multiply(bent, self.dark, scale=1 / 255), self.light)
+        around = np.zeros(256, np.uint8)
+        around[1:len(self.shards) + 1] = 255 * (self.starts < run)
+        cv2.copyTo(bent, cv2.LUT(self.which, around), picture)
+        shown = 255 * np.clip((1.08 * run - self.LEVELS) / 0.08, 0, 1)
+        shown = cv2.merge([cv2.LUT(self.reached, shown.astype(np.uint8))] * 3)
+        dark = cv2.bitwise_not(cv2.multiply(cv2.bitwise_not(self.dark), shown, scale=1 / 255))
+        return cv2.add(cv2.multiply(picture, dark, scale=1 / 255), cv2.multiply(self.light, shown, scale=1 / 255))
 
     # -- the glass
 
     def _crack(self):
-        """Where the glass breaks: rays from the two spots that your fists hit, and rings around them."""
-        rng, size = self.rng, np.float32([self.width, self.height])
-        self.spots = np.float32(self.middle + size * [(-0.21, 0.16), (0.23, 0.07)] + rng.normal(0, 18, (2, 2)))
-        between, apart = self.spots.mean(axis=0), self.spots[1] - self.spots[0]
+        """Where the glass breaks: rays from the spot that you hit, more of them further out, and rings around it."""
+        rng, size, full = self.rng, np.float32([self.width, self.height]), 2 * np.pi
+        self.spot = np.float32([self.middle[0], 0.6 * self.height] + rng.normal(0, 25, 2))
+        ways = full / self.RAYS[0] * (np.arange(self.RAYS[0]) + rng.uniform(-0.27, 0.27, self.RAYS[0]))
+        nodes = []
+        for far, many in zip(self.RINGS, self.RAYS):
+            if many > len(ways):
+                between = (ways + np.append(ways[1:], ways[0] + full)) / 2
+                ways = np.stack([ways, between], 1).ravel()
+            ways = ways + rng.normal(0, 0.5 / many, many)  # no ray is quite straight
+            away = far * rng.uniform(0.84, 1.16, many)
+            nodes.append(np.float32(self.spot + away[:, None] * np.stack([np.cos(ways), np.sin(ways)], 1)))
         corner, across, down = np.float32([(0, 0), (1, 0), (0, 1)])
-        for spot, way in enumerate((-1, 1)):
-            angles = 2 * np.pi / self.RAYS * (np.arange(self.RAYS) + rng.uniform(-0.27, 0.27, self.RAYS))
-            angles = angles + rng.normal(0, 0.045, (len(self.RINGS), self.RAYS))  # no ray is quite straight
-            far = np.float32(self.RINGS)[:, None] * rng.uniform(0.84, 1.16, angles.shape)
-            nodes = self.spots[spot] + far[..., None] * np.stack([np.cos(angles), np.sin(angles)], -1)
-            longer = rng.uniform(0.65, 1.25, self.RAYS)  # some crack further than others
-            for ring, ray in np.ndindex(len(self.RINGS) - 1, self.RAYS):
-                after = (ray + 1) % self.RAYS
-                shard = nodes[[ring, ring + 1, ring + 1, ring], [ray, ray, after, after]].astype(np.float32)
-                if ring < 4:
-                    self._add_lines(spot, ring, far[ring, ray] / longer[ray], shard)
-                for at, inside in ((corner, across), (corner, down), (size, -across), (size, -down),
-                                   (between, way * apart)):
+        for ring, (inner, outer) in enumerate(zip(nodes, nodes[1:])):
+            more = len(outer) // len(inner)
+            for ray, start in enumerate(inner):
+                after = inner[(ray + 1) % len(inner)]
+                beyond = outer[np.arange(more * ray, more * ray + more + 1) % len(outer)]
+                self.rays.append((ring, np.float32([start, beyond[0]])))
+                self.rings.append(np.float32([start, after]))
+                if ring < 4 and rng.random() < 0.5:  # it branches
+                    turn, along = rng.choice((-1, 1)) * rng.uniform(0.35, 0.8), beyond[0] - start
+                    turn = np.float32([[np.cos(turn), np.sin(turn)], [-np.sin(turn), np.cos(turn)]])
+                    start = start + rng.uniform(0.2, 0.7) * along
+                    self.rays.append((ring, np.float32([start, start + rng.uniform(0.3, 0.6) * along @ turn])))
+                shard = np.concatenate([inner[[ray]], beyond, [after]])
+                for at, inside in ((corner, across), (corner, down), (size, -across), (size, -down)):
                     shard = clip(shard, at, inside)
                 if len(shard) > 2 and cv2.contourArea(shard) > 90:
                     self.shards.append(shard)
-        self._throw()
 
-    def _add_lines(self, spot, ring, starts, shard):
-        """The cracks beside this piece that you see before it breaks, from when they reach as far as `starts`."""
-        rng, (inner, outer, _, beside) = self.rng, shard
+    def _draw_lines(self):
+        """All the cracks: how dark and how bright they are, and when they get to each spot, from 0 to 255."""
+        dark, light, later = np.zeros((3, self.height, self.width), np.uint8)
+        thin, thick = ([eighths(ends) for ring, ends in self.rays if (ring < 4) == near] for near in (False, True))
+        rings = [eighths(ends) for ends in self.rings]
+        for lines, wide, tone in ((rings + thin, 1, 180), (thick, 2, 235)):
+            cv2.polylines(dark, [line + 14 for line in lines], False, 150, wide + 2, cv2.LINE_AA, 3)
+            cv2.polylines(light, lines, False, tone * self.shine, wide, cv2.LINE_AA, 3)
+        for way in self.rng.uniform(0, 2 * np.pi, 46):  # it's crushed where you hit it
+            ends = self.spot + self.rng.uniform(0, self.RINGS[0], (2, 1)) * np.float32([[np.cos(way), np.sin(way)]])
+            cv2.polylines(light, [eighths(ends)], False, 215 * self.shine, 2, cv2.LINE_AA, 3)
+        self.dark, self.light = cv2.merge([cv2.bitwise_not(dark)] * 3), cv2.merge([light] * 3)
+        cv2.polylines(later, rings, False, 24, 5, cv2.LINE_8, 3)  # the rings follow the rays
+        x, y = np.meshgrid(np.arange(1, self.width, 4) - self.spot[0], np.arange(1, self.height, 4) - self.spot[1])
+        way, waves = np.arctan2(y, x), self.rng.uniform(0, 2 * np.pi, 3)
+        uneven = 1 + sum(high * np.sin(n * way + wave) for n, high, wave in zip((3, 7, 13), (0.10, 0.08, 0.06), waves))
+        far = np.hypot(x, y) * uneven
+        self.reached = cv2.add(cv2.resize((225 / far.max() * far).astype(np.uint8), (self.width, self.height)), later)
 
-        def add(later, thick, start, end):  # not quite straight
-            t = np.float32([0, 0.3, 0.6, 1])[:, None]
-            aside = rng.normal(0, 0.03, (4, 1)) * [[0], [1], [1], [0]] * (start - end)[::-1] * (1, -1)
-            self.lines.append((spot, starts + later, thick, eighths(start + t * (end - start) + aside)))
-        add(30, 2, inner, outer)
-        if rng.random() < (0.75, 0.55, 0.4, 0.3)[ring]:  # few rings are whole
-            add(45, 1, inner, beside)
-        if rng.random() < 0.45:  # it branches
-            start, turn = inner + rng.uniform(0.2, 0.8) * (outer - inner), rng.choice((-1, 1)) * rng.uniform(0.35, 0.8)
-            turn = np.float32([[np.cos(turn), np.sin(turn)], [-np.sin(turn), np.cos(turn)]])
-            add(60, 2, start, start + rng.uniform(0.35, 0.8) * (outer - inner) @ turn)
+    def _bend(self):
+        """How each piece bends the light and how dark it is, and when the cracks have gone around it."""
+        bends = np.zeros((256, 3), np.float32)
+        bends[1:len(self.shards) + 1] = self.rng.uniform(-1, 1, (len(self.shards), 3)) * (7, 7, 1)
+        across = cv2.LUT(self.which, bends[:, 0]) + np.arange(self.width, dtype=np.float32)
+        down = cv2.LUT(self.which, bends[:, 1]) + np.arange(self.height, dtype=np.float32)[:, None]
+        self.maps = cv2.convertMaps(across, down, cv2.CV_16SC2)
+        self.shades = cv2.merge([cv2.LUT(self.which, (237 + 18 * bends[:, 2]).astype(np.uint8))] * 3)
+        edge = np.int32([self.width - 1, self.height - 1])
+        self.starts = np.array([self.reached[tuple(np.clip(shard.astype(int), 0, edge).T[::-1])].max() / 255
+                                for shard in self.shards])
 
     def _throw(self):
-        """Where each piece goes when the camera breaks."""
+        """Where each piece goes when the glass breaks."""
         many, rng = len(self.shards), self.rng
         self.at = np.float32([shard.mean(axis=0) for shard in self.shards])
         self.corners = [shard - at for shard, at in zip(self.shards, self.at)]
         self.size = np.float32([np.linalg.norm(corners, axis=1).max() for corners in self.corners])
-        off = self.at[:, None] - self.spots
-        self.nearest = np.linalg.norm(off, axis=2).argmin(axis=1)
-        off = off[np.arange(many), self.nearest]
-        self.far = far = np.linalg.norm(off, axis=1)
-        self.bends = np.float32(rng.uniform(-1, 1, (many, 3)) * (7, 7, 1))  # the light: by how many pixels, and shade
+        off = self.at - self.spot
+        far = np.linalg.norm(off, axis=1)
         hard = 620 * np.exp(-far / 330) + 60
         self.speed = off / (far[:, None] + 1) * hard[:, None] * rng.uniform(0.6, 1.3, (many, 1))
         self.speed[:, 1] -= rng.uniform(20, 150, many)
@@ -3004,7 +3028,7 @@ class Smash(Vanishing):
         for number, shard in enumerate(self.shards, 1):
             cv2.fillConvexPoly(self.which, eighths(shard), number, cv2.LINE_8, 3)
         way, fast = rng.uniform(0, 2 * np.pi, 150), rng.uniform(80, 900, 150)
-        self.grains = [*self.spots[rng.integers(0, 2, 150)].T, fast * np.cos(way), fast * np.sin(way) - 160,
+        self.grains = [*np.repeat(self.spot[:, None], 150, axis=1), fast * np.cos(way), fast * np.sin(way) - 160,
                        rng.uniform(2.5, 8, 150), rng.uniform(0, 2 * np.pi, 150), rng.normal(0, 9, 150),
                        rng.uniform(0.5, 1, 150)]
 
@@ -3188,7 +3212,7 @@ class Shockwave(Vanishing):
 
     def _scatter(self):
         """The sparks that fly off you when the wave reaches them: when, and then what `_add_sparks` needs."""
-        self.waiting = np.zeros((0, 10), np.float32)
+        self.unlit = np.zeros((0, 10), np.float32)
         ys, xs = np.nonzero(self.solid[::3, ::3] > 128) if self.you is not None else ((), ())
         if not len(xs):
             return
@@ -3200,7 +3224,7 @@ class Shockwave(Vanishing):
         when = self.SWEEP * (self.half.spots[at] / self.reach) ** (1 / 0.72)
         speed, aside, right, down = between(300, 1150), between(-90, 90), self.half.right[at], self.half.down[at]
         tones = np.clip(0.5 * self.you[at] + 0.5 * self.LIGHT + between(0, 90)[:, None], 0, 255)
-        self.waiting = np.column_stack([
+        self.unlit = np.column_stack([
             when, self.half.x[at] + between(-3, 3), self.half.y[at] + between(-3, 3), right * speed - down * aside,
             down * speed + right * aside, between(0.3, 0.85), tones, between(0.5, 1.3)]).astype(np.float32)
 
@@ -3244,11 +3268,11 @@ class Shockwave(Vanishing):
             cv2.add(light, cv2.multiply(taken, cv2.merge([left] * 3), dtype=cv2.CV_8U), light)
         cv2.add(picture, cv2.resize(light, full), picture)
 
-        now = self.waiting[:, 0] <= late
+        now = self.unlit[:, 0] <= late
         if now.any():
-            _, x, y, vx, vy, life, *tones, bright = self.waiting[now].T
+            _, x, y, vx, vy, life, *tones, bright = self.unlit[now].T
             self._add_sparks(x, y, vx, vy, life, np.stack(tones, 1), bright)
-            self.waiting = self.waiting[~now]
+            self.unlit = self.unlit[~now]
         self._move_sparks(dt, 500)
         self.sparks[:, 2:4] *= 0.08 ** dt
         self._glow(picture, np.zeros((self.height // 4, self.width // 4, 3), np.float32))
