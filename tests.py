@@ -3034,8 +3034,8 @@ class Entrances(unittest.TestCase):
             films = [cv2.imdecode(np.frombuffer(one, np.uint8), cv2.IMREAD_COLOR).astype(int) for one in films]
             self.assertEqual(times[0], 0)
             self.assertTrue((np.diff(times) > 0).all())
-            self.assertAlmostEqual(times[-1], 2.9, delta=0.4)  # from 5.6 s on, and you can be seen from 6.6 s on
-            for empty in films[:6]:
+            self.assertAlmostEqual(times[-1], 5.1, delta=0.4)  # from the beep on
+            for empty in films[:20]:  # you can be seen from 6.6 s on
                 self.assertLess(np.abs(empty - self.room).mean(), 5)
             self.assertLess(np.abs(films[-1] - self.you).mean(), 5)
 
@@ -3049,23 +3049,35 @@ class Entrances(unittest.TestCase):
 
         def chair(frame, now):  # it goes on turning after you've left
             return cv2.ellipse(frame.copy(), (320, 240), (110, 110), 130 * now, 0, 120, (40, 40, 40), -1)
-        for fps in 30, 10, 5:
-            for there, comes, room, sees in (
-                    (self.came_in, 6.6, light, arm), (self.came_in, 6.6, chair, arm), (waits, 12.4, light, arm),
-                    (waits, 12.4, chair, arm), (self.came_in, 6.6, light, lambda mask: np.maximum(mask, coat))):
-                begun = []
-                look = Entrance._film
-                with mock.patch.object(Entrance, "_film", lambda *args: (begun.append(args[1]), look(*args))):
-                    entrance, _, beeps, _ = self.filmed(there, fps, room=room, sees=sees)
-                self.assertEqual((entrance.problem, len(beeps)), ("", 1))
-                self.assertTrue(comes < begun[0] < comes + 1, begun[0])
-                if room is not chair:  # it never stops here
-                    self.assertAlmostEqual(entrance.pictures[-1][0], 2.8, delta=0.7)
-                first, second = (cv2.imdecode(np.frombuffer(entrance.pictures[i][1], np.uint8), cv2.IMREAD_COLOR)
-                                 for i in (0, 1))
-                self.assertLess(np.abs(first.astype(int) - self.room)[:, 440:].mean(), 5)
-                same = np.abs(second.astype(int) - room(self.room, comes))
-                self.assertLess(same[:, 440:600].mean(), 6)  # you aren't in it yet, except for the edge
+        first = {}  # you wait after 5 s, and that's when a bit more of you can be seen
+        for there in self.came_in, waits:
+            before = self.seen(there(5.0))[1]
+            first[there] = next(t for t in np.arange(5.0, 20, 0.02)
+                                if np.abs(self.seen(there(t))[1] - before).max() > 0.5)
+        with tempfile.TemporaryDirectory() as folder:
+            for fps in 30, 10, 5:
+                for i, (there, comes, room, sees) in enumerate((
+                        (self.came_in, 6.6, light, arm), (self.came_in, 6.6, chair, arm), (waits, 12.4, light, arm),
+                        (waits, 12.4, chair, arm),
+                        (self.came_in, 6.6, light, lambda mask: np.maximum(mask, coat)))):
+                    entrance, _, beeps, over = self.filmed(there, fps, room=room, sees=sees)
+                    self.assertEqual((entrance.problem, len(beeps)), ("", 1))
+                    self.assertTrue(comes < entrance.since < comes + 1, entrance.since)
+                    path = Path(folder) / f"{fps} {i}.zip"
+                    __import__("entrance").save(path, entrance.pictures)
+                    film = Film(path)
+                    try:
+                        self.assertLess(np.abs(film.room.astype(int) - self.room)[:, 440:].mean(), 5)
+                        last = max(entrance.still + Entrance.AFTER, entrance.since + Entrance.SHORTEST)
+                        starts = np.floor(min(over, last) * fps + 1e-6) / fps - film.long
+                        self.assertAlmostEqual(entrance.since - starts, min(Entrance.LEAD, entrance.since - beeps[0]),
+                                               delta=0.3)
+                        film.begin_empty(lambda picture: sees(self.seen(there(starts + film.asked))[1]))
+                        self.assertTrue(0 <= first[there] - starts - film.begins < 0.7, (starts, film.begins))
+                        same = np.abs(film.room.astype(int) - room(self.room, starts + film.begins))
+                        self.assertLess(same[:, 440:600].mean(), 6)  # you aren't in it yet, except for the edge
+                    finally:
+                        film.close()
 
     def test_what_can_go_wrong(self):
         for there, words in ((lambda t: 1, "still see someone"), (lambda t: 1 - ease(t, 1, 1), "Nobody came"),

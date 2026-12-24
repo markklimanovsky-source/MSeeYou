@@ -84,8 +84,8 @@ the end is from this film too, from just before you come in, and not the backgro
 jumps once you're gone.
 
 It looks best if you wear the same clothes as in the call. Do it again if the camera moves, or if you have moved
-something in your room. If it's only brighter or darker than before, MSeeYou adjusts the film. The film is up to 15
-seconds long, stays on this PC and has no sound.
+something in your room. If it's only brighter or darker than before, MSeeYou adjusts the film. It shows up to 15
+seconds of you, stays on this PC and has no sound.
 
 ### 4. Optional: let the others hear the sounds
 

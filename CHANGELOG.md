@@ -5,10 +5,13 @@ project had a repository.
 
 ## Unreleased
 
-- **Doctor Strange** can turn back time. Film yourself once as you come in and sit down. From then on, twist your hand
-  as if there's a doorknob in it: a green glyph spins in front of your hand, and time runs back, slower and slower, like
-  a clock that's about to stop, until you're completely out of the picture. The empty room after that is from your film
-  too, so nothing fades. He still has his portal too. Just make the gesture you want.
+## 0.7.0
+
+- **Doctor Strange** can turn back time. Film yourself once as you come in and sit down, with the button "Record
+  yourself coming in". From then on, twist your hand as if there's a doorknob in it: a green glyph spins in front of
+  your hand, and time runs back, slower and slower, like a clock that's about to stop, until you're completely out of
+  the picture. The empty room after that is from your film too, so nothing fades. He still has his portal too. Just make
+  the gesture you want.
 - **Doctor Strange** opens his portal with both hands now, like in the films. Hold up two fingers with one hand, as if
   you wear a sling ring, and draw a circle with two fingers of the other one. Circles with only one hand don't count
   any more. The portal also stays open for almost twice as long, so its sound isn't cut short.
