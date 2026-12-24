@@ -5,6 +5,8 @@ project had a repository.
 
 ## Unreleased
 
+## 0.7.1
+
 - **Hulk** has two steps now. First pretend to tear your shirt open: grab it in the middle of your chest with both
   fists, and pull them quickly apart. You hear it rip, he roars, your eyes light up, you turn green, and the camera
   comes closer. You stay in the call like that. Then raise both fists and slam them down. The cracks don't come one by

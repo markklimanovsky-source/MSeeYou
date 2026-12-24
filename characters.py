@@ -379,7 +379,7 @@ class Hulk:
     name = "Hulk"
     gesture = "Tear your shirt open, then slam your fists down"
     uses_face, uses_frame = False, True
-    sure = 0.2  # fists in front of your chest are hard to see
+    sure = 0.1  # fists in front of your chest are hard to see, most of all dark ones
 
     def __init__(self, config):
         self.pause, self.breaks, self.rest = 0.0, 0.45, 0.0

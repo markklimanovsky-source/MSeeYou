@@ -797,11 +797,38 @@ class Tears(unittest.TestCase):
                 self.assertEqual(self.times(motion, fps, blurs=blurs), [], (what, fps, blurs))
 
     def test_other_movements_with_one_fist_that_nobody_recognises(self):
-        for what in set(self.OTHERS) - {"fists that were apart", "both to one side"}:  # you can't know that then
+        for what in set(self.OTHERS) - {"fists that were apart"}:  # you can't know that then
             for hidden in (("Left",), ("Right",)):
                 for fps, since, until in ((30, 0, 9), (15, 0.5, 9), (30, 0, 0.5)):
                     found = self.times(self.OTHERS[what], fps, seen=lambda t: hidden if since <= t < until else True)
                     self.assertEqual(found, [], (what, fps, hidden, since, until))
+
+    def test_fists_that_look_open_at_first(self):
+        """The tracker sometimes takes a fist for an open hand. Then both must be fists for sure afterwards."""
+        def looks_open(motion):
+            return lambda t: gripping(curl=(0.1, 0.1)) if t < 0.5 else motion(t)
+        for fps in RATES[:2]:
+            for seconds in (0.12, 0.2, 0.3):
+                self.assertEqual(len(self.times(looks_open(self.tear(seconds)), fps)), 1, (fps, seconds))
+            for hidden in (("Left",), ("Right",)):
+                self.assertEqual(self.times(looks_open(self.tear()), fps, seen=lambda t: t < 0.5 or hidden), [], fps)
+            for what in ("pulling at it slowly", "only a bit", "open hands", "opening your hands", "one hand",
+                         "both to one side", "letting go", "throwing them up", "one up and one down"):
+                self.assertEqual(self.times(looks_open(self.OTHERS[what]), fps), [], (what, fps))
+
+    def test_hands_that_are_suddenly_somewhere_else(self):
+        """No fist is that fast, so those are other hands."""
+        self.assertEqual(self.times(lambda t: gripping(1.6 if t < 0.5 else 8.0), blurs=False), [])
+        self.assertEqual(len(self.times(self.tear(0.12, to=8.0), blurs=False)), 1)
+
+    def test_it_remembers_where_the_other_fist_was(self):
+        """When it's only lost for a moment, nobody has to guess that."""
+        for fps in RATES[:2]:
+            for hidden in (("Left",), ("Right",)):
+                for since in np.arange(0.4, 1.2, 0.1):
+                    found = self.times(self.OTHERS["pulling at it slowly"], fps, blurs=False,
+                                       seen=lambda t: hidden if since <= t < since + 0.2 else True)
+                    self.assertEqual(found, [], (fps, hidden, since))
 
     def test_losing_sight_of_them_is_not_a_tear(self):
         for light in (lambda t: 1.0, lambda t: 1 - 0.3 * ease(t, 0.5, 0.1)):
