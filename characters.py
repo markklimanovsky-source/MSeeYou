@@ -2,10 +2,10 @@
 
 To add one, write a class like these and put it in CHARACTERS. With `uses_face`, `look` is also told
 where your face is, and with `uses_frame` it gets the picture instead. With `hears`, the gesture has to be
-heard too. `sure` is for hands that are hard to recognise: how sure it has to be that something is one. `film` is
-for those that use the one of how you came in, `own` for a picture that you can choose, and `draw` can add something
-to the picture before you leave. If the effect is `waiting` for a second gesture, `look` goes on until that comes, and
-then the sound "then" is played.
+heard too. `sure` is for hands that are hard to recognise: how sure it has to be that something is one, and `touching`
+for two that touch each other. `film` is for those that use the one of how you came in, `own` for a picture that you
+can choose, and `draw` can add something to the picture before you leave. If the effect is `waiting` for a second
+gesture, `look` goes on until that comes, and then the sound "then" is played.
 """
 import random
 import time
@@ -16,10 +16,11 @@ import numpy as np
 
 import sound
 from effect import (Bifrost, Dust, Flames, Glass, Glyph, Illusion, OpticBlast, Phasing, Portal, Rewind,
-                    Rocks, Shockwave, Shrink, Smash, Stretch, Throw, Web, smoothstep)
-from hands import (BurstDetector, CatchDetector, CrossDetector, FlipDetector, ForeheadDetector, PalmsDetector,
-                   PinchDetector, PullDetector, PunchDetector, RingDetector, SaluteDetector, SignDetector,
-                   SlamDetector, TearDetector, TempleDetector, TwistDetector, palm_length, sling_ring, web_sign)
+                    Rocks, Shockwave, Shrink, Slices, Smash, Stretch, Throw, Web, smoothstep)
+from hands import (BurstDetector, CatchDetector, CrossDetector, FlipDetector, ForeheadDetector, HeartDetector,
+                   PalmsDetector, PinchDetector, PullDetector, PunchDetector, RingDetector, SaluteDetector,
+                   SignDetector, SlamDetector, TearDetector, TempleDetector, TwistDetector, palm_length, sling_ring,
+                   web_sign)
 from snap import PALM, SnapConfirmer, SnapDetector, measure
 
 SOUNDS = Path(__file__).resolve().parent / "sounds"
@@ -675,7 +676,41 @@ class DoctorStrange:
         return picture, *self.PLACES[self.place]
 
 
+class Deadpool:
+    name = "Deadpool"
+    gesture = "Make a heart with both hands"
+    farewell = "Maximum effort!"
+    uses_face = False
+    sure, touching = 0.1, True
+
+    def __init__(self, config):
+        self.pause, self.falls, self.rest = 0.0, 1.6, 0.0
+        self.seconds = self.falls + Slices.APART
+        self.detector = HeartDetector()
+
+    def reset(self):
+        self.detector.reset()
+
+    def look(self, when, hands, heard, listening, face):
+        return self.detector.update(when, hands)
+
+    def sounds(self, yours):
+        """After the two cuts, the picture falls apart when it's loudest."""
+        blades = sound.yours(yours, "deadpool")
+        blades = sound.load(SOUNDS / "deadpool.wav", trim=False) if blades is None else blades
+        self.falls = loudest(blades, 1.2, 3.0, self.falls)
+        self.seconds = self.falls + Slices.APART
+        over = min(len(blades) / sound.RATE, self.seconds + 1.0)
+        self.rest = max(0.0, over - self.seconds)
+        blades = sound.cut(blades, over, 0.6) * min(0.8 / np.abs(blades).max(), 0.25 / sound.levels(blades).max())
+        return {1: blades, -1: blades[:, ::-1]}
+
+    def effect(self, room, person, side, face):
+        heart, self.detector.heart = self.detector.heart, None
+        return Slices(room, person, side, self.falls, rest=self.rest, spot=heart)
+
+
 CHARACTERS = {"thanos": Thanos, "loki": Loki, "thor": Thor, "cyclops": Cyclops, "antman": AntMan,
               "torch": HumanTorch, "fantastic": MrFantastic, "invisible": InvisibleWoman,
               "thing": TheThing, "spiderman": SpiderMan, "hulk": Hulk, "panther": BlackPanther, "vision": Vision,
-              "captain": CaptainAmerica, "strange": DoctorStrange}
+              "captain": CaptainAmerica, "strange": DoctorStrange, "deadpool": Deadpool}

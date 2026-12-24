@@ -4086,3 +4086,137 @@ class Rewind(Vanishing):
                    shift=4)
         inside = cv2.resize(cv2.GaussianBlur(inside, (0, 0), max(1.0, 0.012 * radius)), (self.width, self.height))
         return cv2.blendLinear(past, frame, inside, 1 - inside)
+
+
+class Slices(Vanishing):
+    """Two quick cuts go right through the picture, like an X. For a moment nothing happens, and you can still move.
+    Then it turns out to be only a photo: its four pieces slide off each other and fall, and nobody's behind them."""
+
+    needs_person = False
+    CUTS = 0.42, 0.68  # seconds until each blade is halfway through the picture
+    SWEEP, FADES = 0.09, 0.15  # seconds that a blade takes to go through it, and until its light is gone
+    WIDE = 15  # pixels, of that light
+    LEAN = 0.52, 0.64  # radians that the cuts may lean
+    APART = 1.12  # seconds from when it slides apart until the last piece is out of the picture
+    WAITS = 0.0, 0.05, 0.13, 0.28  # ...and until the left, right, upper and lower one starts to
+    CREEPS, FALLS = 60.0, 1750.0  # pixels a second at first. After a second, it has fallen this much further
+    PAPER = (246, 249, 250)
+
+    def __init__(self, room, person, side, falls=1.6, seed=None, rest=0.0, spot=None):
+        """It slides apart after `falls` seconds. The cuts cross at `spot`, in pixels, or on your chest."""
+        super().__init__(room, person, side, falls + self.APART, seed)
+        self.falls, self.rest, self.frozen = falls, rest, None
+        size, rng = np.float32([self.width, self.height]), self.rng
+        if spot is None:
+            _, x0, x1, y0, y1 = self._extent(person)
+            spot = (x0 + x1) / 2, y0 + 0.6 * (y1 - y0)
+        self.spot = np.clip(np.float32(spot), size * (0.36, 0.48), size * (0.64, 0.68))
+        # The first cut goes down to the side that everything moves to, and the second one to the other side
+        lean = rng.uniform(*self.LEAN, 2)
+        self.ways = np.float32([(side * np.cos(lean[0]), np.sin(lean[0])), (-side * np.cos(lean[1]), np.sin(lean[1]))])
+        self.lines = [self._through(way) for way in self.ways]
+        left, right = self.ways[np.argsort(self.ways[:, 0])]  # the ways down to each side
+        above = np.float32([(-left[1], left[0]), (right[1], -right[0])])  # each cut's side that's further up
+        corners = np.float32([(0, 0), (self.width, 0), (self.width, self.height), (0, self.height)])
+        self.pieces = [clip(clip(corners, self.spot, one * above[0]), self.spot, other * above[1])
+                       for one, other in ((1, -1), (-1, 1), (1, 1), (-1, -1))]
+        self.middles = np.float32([piece.mean(axis=0) for piece in self.pieces])
+        self.moves = np.float32([left, right, (0, 1), (0, 1)])  # the outer two slide down along the cuts
+        self.turns = np.float32([-0.42, 0.42, *rng.choice((-1, 1), 2) * rng.uniform(0.10, 0.22, 2)])
+        self.tips = rng.uniform(0.35, 0.75, 4)  # how far each one tips over, in radians
+        self.marks = [self._mark(line) for line in self.lines]
+        self.shine = float(np.clip(0.45 + room[::8, ::8].mean() / 150, 0.6, 1))  # paper isn't bright in the dark
+
+    @property
+    def finished(self):
+        return self.clock >= self.seconds + max(0.1, self.rest)
+
+    def step(self, frame, person, dt):
+        """The next picture. Until it slides apart you can still move, and `person` is never needed."""
+        self.clock += dt
+        if self.clock >= self.seconds:
+            return self.room.copy()
+        if self.clock < self.falls:
+            return self._cut(frame)
+        if self.frozen is None:
+            self.frozen = frame.copy()
+        return self._fall(self.clock - self.falls)
+
+    def _through(self, way):
+        """Both ends of a cut, a bit outside of the picture."""
+        far = [(edge - at) / step for edge, at, step in zip((self.width, self.height), self.spot, way)]
+        far += [-at / step for at, step in zip(self.spot, way)]
+        return self.spot + np.float32([[max(f for f in far if f < 0) - 60], [min(f for f in far if f > 0) + 60]]) * way
+
+    def _mark(self, line):
+        """The pixels of a hairline, and how much of it is in each."""
+        mark = np.zeros((self.height, self.width), np.uint8)
+        cv2.line(mark, *(tuple(int(n) for n in end) for end in eighths(line)), 255, 1, cv2.LINE_AA, 3)
+        spots = np.nonzero(mark)
+        return spots, mark[spots][:, None] / np.float32(255)
+
+    def _cut(self, frame):
+        """The light of the blades, and the hairlines that they leave."""
+        picture, light = frame.copy(), None
+        for when, line, way, (spots, much) in zip(self.CUTS, self.lines, self.ways, self.marks):
+            late = self.clock - when + self.SWEEP / 2
+            if late <= 0:
+                continue
+            if late < 0.12:  # the camera feels it
+                x, y = 7 * np.exp(-late / 0.04) * way
+                picture = cv2.warpAffine(picture, np.float32([[1, 0, x], [0, 1, y]]), (self.width, self.height),
+                                         borderMode=cv2.BORDER_REPLICATE)
+            head = late / self.SWEEP
+            if head >= 1:
+                picture[spots] = (picture[spots] * (1 - 0.45 * much) + 0.45 * much * 235 * self.shine).astype(np.uint8)
+            fade = float(1 - smoothstep((head - 1) * self.SWEEP / self.FADES))
+            if fade > 0:
+                light = np.zeros((self.height // 4, self.width // 4, 3), np.float32) if light is None else light
+                self._draw_light(picture, light, line, way, min(1.0, head), max(0.0, 0.8 * head - 0.7), fade)
+        if light is not None:
+            self._glow(picture, light)
+        return picture
+
+    def _draw_light(self, picture, light, line, way, head, tail, fade):
+        """A thin blade of light from `tail` to `head`, which are shares of the way through the picture."""
+        along = np.linspace(tail, head, 26)[:, None]
+        thick = self.WIDE * fade * np.sin(np.pi * np.linspace(0, 1, 26)[:, None] ** 1.5) ** 0.8
+        middle, out = line[0] + along * (line[1] - line[0]), np.float32([(-way[1], way[0])])
+        shape = np.concatenate([middle + thick / 2 * out, (middle - thick / 2 * out)[::-1]])
+        cv2.fillConvexPoly(picture, eighths(shape), (255, 253, 250), cv2.LINE_AA, 3)
+        wide = np.concatenate([middle + 1.6 * thick * out, (middle - 1.6 * thick * out)[::-1]]) / 4
+        cv2.fillConvexPoly(light, eighths(wide), (190 * fade, 172 * fade, 160 * fade), cv2.LINE_AA, 3)
+
+    def _fall(self, late):
+        """The room, and in front of it the pieces of the photo with their shadows."""
+        picture = cv2.convertScaleAbs(self.room, alpha=0.72 + 0.28 * float(smoothstep(late / 0.6)))
+        for i in (3, 0, 1, 2):  # the lower one is the furthest back
+            since = max(0.0, late - self.WAITS[i])
+            at = self.middles[i] + (self.CREEPS * since + self.FALLS * since ** 3) * self.moves[i]
+            self._draw_piece(picture, i, at, self.turns[i] * since ** 2, self.tips[i] * since ** 2)
+        return picture
+
+    def _draw_piece(self, picture, i, at, turned, tipped):
+        """A piece of paper whose middle is `at`, turned a bit, and tipped over, so that it looks less high."""
+        c, s = np.cos(turned), np.sin(turned)
+        shape = np.float32([[c, -s * np.cos(tipped)], [s, c * np.cos(tipped)]])
+        corners = (self.pieces[i] - self.middles[i]) @ shape.T + at
+        low = np.maximum(0, np.floor(corners.min(axis=0)) - 3).astype(int)
+        high = np.minimum((self.width, self.height), np.ceil(corners.max(axis=0)) + 34).astype(int)
+        if np.any(high - low < 8):
+            return
+        wide, tall = (int(n) for n in high - low)
+        part = picture[low[1]:high[1], low[0]:high[0]]
+        shadow = np.zeros((tall // 4 + 1, wide // 4 + 1), np.uint8)
+        cv2.fillConvexPoly(shadow, eighths((corners - low + (9, 15)) / 4), 118, cv2.LINE_AA, 3)
+        shadow = cv2.resize(cv2.GaussianBlur(shadow, (0, 0), 2.6), (wide, tall), interpolation=cv2.INTER_LINEAR)
+        cv2.multiply(part, cv2.merge([cv2.bitwise_not(shadow)] * 3), part, scale=1 / 255)
+        move = np.column_stack([shape, at - shape @ self.middles[i] - low]).astype(np.float32)
+        tile = cv2.warpAffine(self.frozen, move, (wide, tall), borderMode=cv2.BORDER_REPLICATE)
+        if tipped > 0.02:
+            tile = cv2.convertScaleAbs(tile, alpha=float(1 - 0.35 * np.sin(tipped)))
+        mask = np.zeros((tall, wide), np.uint8)
+        cv2.fillConvexPoly(mask, eighths(corners - low), 255, cv2.LINE_8, 3)
+        cv2.copyTo(tile, mask, part)
+        edge = tuple(self.shine * n for n in self.PAPER)
+        cv2.polylines(part, [eighths(corners - low)], True, edge, 3, cv2.LINE_AA, 3)

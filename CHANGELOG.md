@@ -5,6 +5,10 @@ project had a repository.
 
 ## Unreleased
 
+- New character: **Deadpool**. Make a heart with both hands. Two quick cuts go right through the picture like an X, and
+  for a second nothing happens. Then it turns out to be only a photo: its four pieces slide off each other and fall,
+  and nobody's behind them.
+
 ## 0.7.2
 
 - **Doctor Strange**'s portal can lead into your own picture. Press "Choose the portal's picture" and pick any picture

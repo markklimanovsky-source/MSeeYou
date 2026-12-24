@@ -2,8 +2,8 @@
 close into a fist. A fist that bursts open. A thumb and index finger that pinch. Two fingers held beside
 an eye, or a fingertip that rests on the forehead. Fingers that make a sign. A hand that twists like one at a
 doorknob. And with both hands: something invisible that's pulled apart, two open palms, a fist that's punched
-into a palm, a shirt that's torn open, two fists that are slammed down, two crossed forearms, or a circle that's
-drawn beside a hand with two fingers up.
+into a palm, a shirt that's torn open, two fists that are slammed down, two crossed forearms, a heart, or a circle
+that's drawn beside a hand with two fingers up.
 
 There's no click to back these up, so they're strict: a wave moves the hand and keeps the same side
 to the camera, and hands that move while you talk are rarely open, still and square to it first.
@@ -61,6 +61,12 @@ def with_hands(person, frame, hands):
 def palm_length(flat):
     """In pixels, also when the hand leans towards the camera."""
     return max(np.linalg.norm(flat[9] - flat[0]), 1.2 * np.linalg.norm(flat[17] - flat[5]), 12)
+
+
+def same_hand(one, other):
+    """Whether it's only one hand that was found twice. Two real ones can touch, but not be in the same place."""
+    far = np.linalg.norm(one - other, axis=1)[[0, 5, 9]].mean()
+    return far < 0.6 * max(palm_length(one), palm_length(other))
 
 
 def _fill_in(person, frame, flat):
@@ -1151,6 +1157,93 @@ class CrossDetector:
                 and abs(knuckle2[1] - knuckle[1]) < self.LEVEL * palm
                 and min(size, size2) > 0.5 * max(size, size2) and (far + far2) / 2 < self.REACH)
         return wrist - ways[0] * meet[0] * palm if fits else None
+
+
+class HeartDetector:
+    """Both hands make a heart: at the top the index fingers bend down to each other, and below them the thumbs meet.
+    Where hands touch, one of them often gets lost. So it's enough to see both of them for a moment, if the one that's
+    left stays where it was."""
+
+    APART = 1.5, 3.2  # palm lengths between the wrists: measured from 2.0 to 3.2
+    MEET = 1.35  # between the index fingers' tips, and between those of the thumbs: up to 1.3 where they touch
+    BOTH_APART = 3.85  # the wrists and the thumbs together. It's more if only the fingertips touch, like a roof
+    # How much lower the thumbs meet than the index fingers. It's less if only the backs of the hands can be seen, but
+    # that looks just like two hands that hold something small
+    BELOW = 0.15, 1.7
+    BENT = -0.32  # the index fingers' tips aren't higher than their knuckles by more than this, or they only point up
+    LEAN = 0.25  # how far each hand leans to the other one, from the wrist to the middle knuckle
+    LEVEL = 1.0  # how much higher one wrist may be
+    ALIKE = 0.6  # how large the smaller hand must look, compared to the other one: both are equally far away
+    HOLD, LAST = 0.45, 0.75  # seconds that it's held, and how far back to look for it
+    BOTH, SHARE = 4, 0.7  # pictures that show the heart, and how much of all since then has to fit
+    STILL = 0.45  # how far the heart may drift meanwhile
+    SAME = 0.55, 1.2  # how far the palm of the hand that's left may be from where it was, and its two tips
+    AWAY = 0.50  # seconds without it before
+
+    def __init__(self):
+        self.heart = None  # its middle when it counted, in pixels
+        self.reset()
+
+    def reset(self):
+        self.past = deque()  # (time, each hand in pixels, middle and palm length of the heart or None)
+        self.since, self.ready = None, False
+
+    def update(self, t, hands):
+        """Returns the name of one of the hands, or None."""
+        while self.past and t - self.past[0][0] > self.LAST:
+            self.past.popleft()
+        flats = [flat for *_, flat in hands.values()]
+        self.past.append((t, flats, self._shape(flats)))
+        hearts = [(when, pair, *shape) for when, pair, shape in self.past if shape]
+        if not hearts:
+            self.since = t if self.since is None else self.since
+            self.ready = self.ready or t - self.since >= self.AWAY
+            return None
+        self.since = None
+        if not self.ready or t - hearts[0][0] < self.HOLD or len(hearts) < self.BOTH or not flats:
+            return None
+        size = np.median([size for *_, size in hearts])
+        middle = np.median([spot for _, _, spot, _ in hearts], axis=0)
+        still = [np.linalg.norm(spot - middle) < self.STILL * size for _, _, spot, _ in hearts]
+        usual = [np.median([pair[i] for _, pair, *_ in hearts], axis=0) for i in (0, 1)]
+        since = [(pair, shape) for when, pair, shape in self.past if when >= hearts[0][0]]
+        fit = [shape is not None or len(pair) == 1 and self._same(pair[0], usual, size) for pair, shape in since]
+        if sum(still) < max(self.BOTH, self.SHARE * len(still)):
+            return None
+        if sum(fit) < self.SHARE * len(fit) or not any(fit[-2:]):
+            return None
+        self.reset()
+        self.heart = middle
+        return next(iter(hands))
+
+    @staticmethod
+    def _far(one, other):
+        """How far two hands are apart in pixels: their palms, and the tips of the thumbs and index fingers."""
+        far = np.linalg.norm(one - other, axis=1)
+        return far[[0, 5, 9]].mean(), far[[4, 8]].mean()
+
+    def _same(self, flat, usual, size):
+        """Whether the only hand that's left is still where it was in the heart."""
+        return any(palm < self.SAME[0] * size and tips < self.SAME[1] * size
+                   for palm, tips in (self._far(flat, hand) for hand in usual))
+
+    def _shape(self, flats):
+        """The middle and the palm length of the heart that both hands make, or None. Sorts them from left to right."""
+        if len(flats) != 2:
+            return None
+        flats.sort(key=lambda flat: flat[list(PALM), 0].mean())
+        one, other = flats
+        sizes = palm_length(one), palm_length(other)
+        size = sum(sizes) / 2
+        tips, thumbs = (one[8] + other[8]) / 2, (one[4] + other[4]) / 2
+        bent = min(flat[8, 1] - flat[5:7, 1].min() for flat in flats) / size
+        wrists, open_by = (other[0] - one[0]) / size, np.linalg.norm(other[4] - one[4]) / size
+        fits = (min(sizes) > self.ALIKE * max(sizes) and self.APART[0] < wrists[0] < self.APART[1]
+                and abs(wrists[1]) < self.LEVEL and np.linalg.norm(other[8] - one[8]) < self.MEET * size
+                and open_by < self.MEET and open_by + wrists[0] < self.BOTH_APART
+                and self.BELOW[0] < (thumbs[1] - tips[1]) / size < self.BELOW[1] and bent > self.BENT
+                and min((one[9, 0] - one[0, 0]) / sizes[0], (other[0, 0] - other[9, 0]) / sizes[1]) > self.LEAN)
+        return ((tips + thumbs) / 2, size) if fits else None
 
 
 class TearDetector:

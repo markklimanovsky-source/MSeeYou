@@ -34,7 +34,7 @@ import sound
 import winbits
 from characters import CHARACTERS
 from effect import Room
-from hands import look_at, with_hands
+from hands import look_at, same_hand, with_hands
 from snap import ClickDetector, measure
 from version import VERSION
 from voice import VoiceDust, put_back
@@ -155,7 +155,7 @@ class Eyes:
     KEEP = 0.2  # seconds that a hand stays part of you when it's lost, because it can blur as it moves
 
     def __init__(self):
-        self.hand_model = self.sure = None
+        self.hand_model = self.sure = self.touching = None
         self.look_for_hands()
         self.person_model = vision.ImageSegmenter.create_from_options(vision.ImageSegmenterOptions(
             base_options=self._model("selfie_segmenter_landscape.tflite"),
@@ -171,17 +171,20 @@ class Eyes:
         # Loaded as bytes, because MediaPipe can fail on non-English folder names
         return tasks.BaseOptions(model_asset_buffer=(HERE / "models" / name).read_bytes())
 
-    def look_for_hands(self, sure=0.5):
-        """From now on it has to be this sure that something is a hand, from 0 to 1."""
-        if sure == self.sure:
+    def look_for_hands(self, sure=0.5, touching=False):
+        """From now on it has to be this sure that something is a hand, from 0 to 1. If yours will be `touching` each
+        other, it takes a bit longer to tell them apart."""
+        if (sure, touching) == (self.sure, self.touching):
             return
         if self.hand_model:
             self.hand_model.close()
-        self.sure = sure
+        self.sure, self.touching = sure, touching
         self.hand_model = vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
-            base_options=self._model("hand_landmarker.task"), running_mode=vision.RunningMode.VIDEO, num_hands=2,
-            min_hand_detection_confidence=sure, min_hand_presence_confidence=sure,
-            min_tracking_confidence=min(0.4, sure)))
+            base_options=self._model("hand_landmarker.task"), running_mode=vision.RunningMode.VIDEO,
+            num_hands=3 if touching else 2, min_hand_detection_confidence=sure, min_hand_presence_confidence=sure,
+            # Despite its name, two hands count as the same one if they overlap by more than this. If that's a lot, one
+            # hand is often found twice, so there has to be room for a third one
+            min_tracking_confidence=0.7 if touching else min(0.4, sure)))
 
     def _image(self, frame):
         self.stamp = max(self.stamp + 1, int(time.perf_counter() * 1000))
@@ -217,9 +220,10 @@ class Eyes:
                 found.handedness, found.hand_world_landmarks, found.hand_landmarks)):
             name = label[0].category_name
             name = name if name not in result else f"{name}{i}"
-            result[name] = (np.array([(p.x, p.y, p.z) for p in world], np.float32),
-                            flat[0].x, flat[0].y,
-                            np.array([(p.x, p.y) for p in flat], np.float32) * frame.shape[1::-1])
+            points = np.array([(p.x, p.y) for p in flat], np.float32) * frame.shape[1::-1]
+            if self.touching and (len(result) == 2 or any(same_hand(points, other[3]) for other in result.values())):
+                continue
+            result[name] = np.array([(p.x, p.y, p.z) for p in world], np.float32), flat[0].x, flat[0].y, points
         return result
 
     def face(self, frame):
@@ -302,7 +306,7 @@ class MSeeYou:
         """Switch to another character."""
         self.choice, self.character, self.sounds = name, self.characters[name], self.all_sounds[name]
         self.character.reset()
-        self.eyes.look_for_hands(getattr(self.character, "sure", 0.5))
+        self.eyes.look_for_hands(getattr(self.character, "sure", 0.5), getattr(self.character, "touching", False))
 
     def enter(self, state, now):
         log.info("%s -> %s", self.state, state)

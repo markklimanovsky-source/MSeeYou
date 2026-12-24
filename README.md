@@ -22,6 +22,7 @@ Make a character's gesture, disappear the way they would, and leave the call:
 | **Captain America** | Salute, with a flat hand at your eyebrow | A shield flies in from the side and past behind you. Then it comes back, slows down as it spins past the camera and flies on. Nobody's there behind it |
 | **Doctor Strange** | Hold up two fingers, as if you wear his sling ring, and draw a circle with two fingers of your other hand | A ring of orange sparks opens where you drew it and grows until it's behind you. You leave through it, to one of ten real places or into your own picture, and it closes |
 | **Doctor Strange**, his other spell | Hold up an open hand, then twist it, as if you turn a doorknob | A green glyph spins with your hand and grows over the whole picture. The Time Stone turns back time to before you came in, slower and slower, like a clock that's about to stop. You film that once with **Record yourself coming in** |
+| **Deadpool** | Make a heart with both hands | Two quick cuts go right through the picture, but nothing happens. A second later it falls apart like a cut-up photo, and nobody's behind it |
 
 One character is active at a time. Choose it in MSeeYou's window.
 
@@ -270,6 +271,15 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
 - His two spells don't get in each other's way. Just do the one you want.
 - **Try the effect** shows one spell after the other.
 
+**Deadpool**
+
+- Bend your index fingers down to each other at the top, let your thumbs meet at the bottom, and hold still for half a
+  second. Your other fingers can do what they like.
+- Both hands must be in the picture. Show the camera your palms or the sides of your hands, not their backs.
+- To do it again, take your hands apart first.
+- A heart for a friend counts too, so choose another character before you make one.
+- Folding your hands, or putting only your fingertips together, doesn't count.
+
 **Thanos**
 
 - Keep your hand in view and in one place, and snap so that it can be heard. The click has to match
@@ -289,8 +299,8 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
   Torch, `fantastic.mp3` for Mr. Fantastic, `invisible.mp3` for the Invisible Woman, `thing.mp3` for the
   Thing, `spiderman.mp3` for Spider-Man, `hulk.mp3` for the Hulk when he gets angry, `smash.mp3` for his slam,
   `panther.mp3` for Black Panther, `vision.mp3` for Vision, `captain.mp3` for Captain America, `strange.mp3` for Doctor
-  Strange's ring or `rewind.mp3` for turning back time. WAV and M4A work too. The first 6 seconds are used. Then quit
-  MSeeYou and open it again.
+  Strange's ring, `rewind.mp3` for turning back time or `deadpool.mp3` for Deadpool. WAV and M4A work too. The first 6
+  seconds are used. Then quit MSeeYou and open it again.
 - Thor's and Cyclops' beams start when their sound gets loud, and end when it stops being loud.
 - Ant-Man starts to shrink when his sound gets loud, and is gone about half a second later.
 - The Human Torch burns for as long as his sound is loud, between 1.7 and 3 seconds.
@@ -309,6 +319,8 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
 - Doctor Strange's ring has closed when his sound is loudest, between 1.8 and 5 seconds after you've drawn it.
 - When he turns back time, everything gets slower and slower, and you're out of the picture at the last tick of the
   clock. In your own sound, MSeeYou looks for short noises like that. If there are too few, it takes 5.2 seconds.
+- Deadpool's picture falls apart when his sound is loudest, between 1.2 and 3 seconds after the heart. The two cuts
+  come after 0.4 and 0.7 seconds.
 - Your voice breaks up and dies away in the call. Windows has one level per microphone, so this
   turns it down for every program for a few seconds, then puts it back. If MSeeYou is cut off in
   the middle, the level is put back the next time it starts.

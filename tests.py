@@ -11,7 +11,9 @@ import tempfile
 import threading
 import time
 import unittest
+import wave
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import cv2
@@ -22,12 +24,12 @@ import sound
 import voice
 import winbits
 from effect import (Bifrost, Dust, Flames, Glass, Glyph, Illusion, OpticBlast, Phasing, Portal, Rewind, Rocks,
-                    Room, Shield, Shockwave, Shrink, Skin, Smash, Stretch, Throw, Vanishing, Web, irises)
+                    Room, Shield, Shockwave, Shrink, Skin, Slices, Smash, Stretch, Throw, Vanishing, Web, irises)
 from entrance import Entrance, Film
-from hands import (FINGERS, BurstDetector, CatchDetector, CrossDetector, FlipDetector, ForeheadDetector, HeldHand,
-                   PalmsDetector, PinchDetector, PullDetector, PunchDetector, RingDetector, SaluteDetector,
-                   SignDetector, SlamDetector, TearDetector, TempleDetector, TurningHand, TwistDetector, in_front,
-                   palm_length, pointing, sling_ring, straightness, web_sign, with_hands)
+from hands import (FINGERS, BurstDetector, CatchDetector, CrossDetector, FlipDetector, ForeheadDetector,
+                   HeartDetector, HeldHand, PalmsDetector, PinchDetector, PullDetector, PunchDetector, RingDetector,
+                   SaluteDetector, SignDetector, SlamDetector, TearDetector, TempleDetector, TurningHand,
+                   TwistDetector, in_front, palm_length, pointing, sling_ring, straightness, web_sign, with_hands)
 from snap import ClickDetector, SnapConfirmer, SnapDetector, measure
 from version import VERSION
 
@@ -950,6 +952,118 @@ class Crosses(unittest.TestCase):
                 self.assertEqual(self.counted(lambda t: motion(t) if t > 0.55 else {}, fps), [], (what, fps))
 
 
+# The right half of a heart, in palm lengths from the middle between the index fingers' tips
+HALF = np.float32([(1.28, 0.38), (0.95, 0.62), (0.65, 0.80), (0.35, 0.86), (0.03, 0.82),
+                   (0.48, -0.10), (0.30, -0.21), (0.14, -0.12), (0.05, 0.00), (0.53, -0.28), (0.33, -0.40),
+                   (0.15, -0.28), (0.06, -0.12), (0.62, -0.35), (0.42, -0.48), (0.22, -0.38), (0.10, -0.20),
+                   (0.75, -0.38), (0.55, -0.50), (0.38, -0.42), (0.25, -0.28)])
+
+# What the hand on the right looks like when both of them do something else
+NO_HEARTS = {
+    "fingertips together": [
+        (1.15, 1.65), (0.78, 1.46), (0.66, 1.18), (0.61, 0.98), (0.55, 0.8), (0.81, 0.71), (0.54, 0.37),
+        (0.31, 0.16), (0.11, 0), (0.87, 0.68), (0.56, 0.31), (0.31, 0.07), (0.07, -0.1), (0.9, 0.69), (0.6, 0.32),
+        (0.34, 0.09), (0.11, -0.07), (0.9, 0.72), (0.65, 0.4), (0.44, 0.22), (0.26, 0.08)],
+    "...with the elbows out": [
+        (1.64, 0.95), (1.28, 0.99), (1.01, 0.98), (0.74, 1.08), (0.47, 1.19), (0.98, 0.22), (0.56, 0.03),
+        (0.23, -0.02), (-0.03, 0), (1.03, 0.15), (0.52, -0.04), (0.16, -0.06), (-0.1, -0.02), (1.06, 0.15),
+        (0.6, -0.05), (0.27, -0.07), (0.01, -0.03), (1.06, 0.19), (0.71, 0.02), (0.44, 0), (0.22, 0.01)],
+    "folded hands": [
+        (1.14, 0.69), (0.96, 0.28), (0.65, 0.02), (0.29, -0.02), (0.02, 0.06), (0.62, -0.11), (0.07, -0.1),
+        (-0.24, -0.04), (-0.41, 0), (0.6, 0.14), (0.02, 0.13), (-0.26, 0.19), (-0.41, 0.24), (0.57, 0.42),
+        (0.01, 0.39), (-0.24, 0.44), (-0.38, 0.47), (0.53, 0.72), (0.06, 0.67), (-0.16, 0.69), (-0.31, 0.71)],
+    "holding a mug": [
+        (1.85, 0.71), (1.7, 0.32), (1.43, 0.01), (1.29, -0.25), (1.26, -0.48), (1.02, 0.07), (0.52, -0.01),
+        (0.21, -0.01), (-0.04, 0), (0.95, 0.3), (0.41, 0.24), (0.07, 0.25), (-0.19, 0.27), (0.94, 0.58),
+        (0.4, 0.51), (0.06, 0.52), (-0.19, 0.54), (0.97, 0.88), (0.53, 0.81), (0.25, 0.81), (0.02, 0.83)],
+}
+
+
+def hearted(x=0.5, y=0.55, apart=0.0, size=90, lean=0.0, half=HALF, higher=0.0):
+    """Both hands make a heart. Their tips are `apart` palm lengths, and it leans by this many degrees."""
+    c, s, hands = np.cos(np.radians(lean)), np.sin(np.radians(lean)), {}
+    for way, name in ((-1, "Left"), (1, "Right")):
+        points = (half + (apart / 2, -higher * max(0, way))) * (way, 1)
+        flat = np.float32(points @ [[c, s], [-s, c]] * size + (x * 1280, y * 720))
+        hands[name] = np.zeros((21, 3), np.float32), flat[0, 0] / 1280, flat[0, 1] / 720, flat
+    return hands
+
+
+class Hearts(unittest.TestCase):
+    """`motion` gives the hands at each moment."""
+
+    def counted(self, motion, fps=FPS, seconds=3.0):
+        return Pulls.counted(self, motion, fps, seconds, HeartDetector)
+
+    def coming(self, t, **how):
+        """Your hands come up, meet, and stay there."""
+        late = ease(t, 0.6, 0.35)
+        return hearted(**{"apart": 3 * (1 - late), "y": 1.1 - 0.55 * late, **how}) if t > 0.6 else {}
+
+    def test_a_heart_counts_once(self):
+        flat, deep, straight = HALF.copy(), HALF * (1, 1.3), HALF.copy()
+        flat[4], straight[6:9] = (0.35, 0.45), [(0.35, -0.12), (0.22, -0.14), (0.05, -0.16)]
+        for how in ({}, {"size": 45}, {"size": 180}, {"lean": 18}, {"lean": -18}, {"higher": 0.5}, {"x": 0.2, "y": 0.3},
+                    {"half": flat}, {"half": deep}, {"half": straight}, {"half": HALF * (0.85, 1)}):
+            for fps in RATES:
+                self.assertEqual(len(self.counted(lambda t: self.coming(t, **how), fps)), 1, (how, fps))
+        for apart in (0.3, 0.5):  # they needn't touch
+            for fps in RATES:
+                self.assertEqual(len(self.counted(lambda t: hearted(apart=apart) if t > 0.6 else {}, fps)), 1,
+                                 (apart, fps))
+
+    def test_one_hand_may_get_lost_when_they_touch(self):
+        """The one that's left often moves a bit then."""
+        for fps in RATES:
+            for left in ("Left", "Right"):
+                def motion(t):
+                    hands = hearted() if t > 0.6 else {}
+                    if t < 0.6 + 4.5 / fps:
+                        return hands
+                    points, x, y, flat = hands[left]
+                    return {left: (points, x, y, flat + (12, 15))}
+                self.assertEqual(len(self.counted(motion, fps)), 1, (fps, left))
+
+            def motion(t):  # now and then it's the other one, or none of them
+                hands, look = hearted() if t > 0.6 else {}, round(t * fps)
+                return {name: hands[name] for name in hands if look % 6 != (1 if name == "Left" else 4)}
+            self.assertEqual(len(self.counted(motion, fps)), 1, fps)
+
+    def test_it_must_have_been_away_before_it_counts_again(self):
+        for gap, times in ((0.2, 1), (1.4, 2)):
+            for fps in RATES:
+                motion = lambda t: {} if t < 0.6 or 2 < t < 2 + gap else hearted()
+                self.assertEqual(len(self.counted(motion, fps, 4.8)), times, (gap, fps))
+
+    def test_other_hands_do_nothing(self):
+        bumped, straight, pinch = (HALF.copy() for _ in range(3))
+        bumped[:9] = [(1.1, 0), (0.95, 0.12), (0.7, 0.15), (0.4, 0.1), (0.1, 0.03),
+                      (0.15, -0.38), (0.05, -0.1), (0.2, 0.02), (0.25, 0)]
+        straight[:10] = [(1.75, 0.12), (1.45, 0.35), (1.1, 0.5), (0.75, 0.55), (0.45, 0.55), (0.78, -0.02),
+                         (0.5, -0.05), (0.28, -0.04), (0.05, 0), (0.77, 0.08)]
+        pinch[1:5] = [(0.95, 0.1), (0.6, 0.02), (0.3, 0.02), (0.08, 0.02)]
+        cases = {
+            **{what: lambda t, half=np.float32(half): hearted(half=half) for what, half in NO_HEARTS.items()},
+            "bumping your fists": lambda t: hearted(half=bumped),
+            "hands that point at each other": lambda t: hearted(half=straight),
+            "opening a bag": lambda t: hearted(half=pinch),
+            "half a heart": lambda t: {"Left": hearted()["Left"]},
+            "too far apart": lambda t: hearted(apart=1.6),
+            "one much higher": lambda t: hearted(higher=1.3),
+            "upside down": lambda t: hearted(lean=180),
+            "moving": lambda t: hearted(x=0.5 + 0.12 * np.sin(t * 2 * np.pi / 0.8)),
+            "clapping": lambda t: hearted(apart=2 + 2 * np.cos(t * 2 * np.pi / 0.5)),
+            "only for a moment": lambda t: hearted() if t < 0.85 else {},
+            "gone after a moment": lambda t: hearted() if t < 0.75 else {"Left": hearted(y=0.8)["Left"]},
+            "crossed arms": lambda t: crossing(),
+            "a punch into your palm": lambda t: punching(0.2),
+            "open palms": lambda t: palms(),
+        }
+        for what, motion in cases.items():
+            for fps in RATES:
+                self.assertEqual(self.counted(lambda t: motion(t) if t > 0.55 else {}, fps), [], (what, fps))
+
+
 def signing(bent=(0, 0.95, 0.95, 0), x=0.7, y=0.5, **how):
     """One hand with its index, middle, ring and little finger bent this much."""
     return {"Right": pinching(0.6, x, y, bent=bent, **how)}
@@ -1463,7 +1577,7 @@ class Doorknobs(unittest.TestCase):
 class Distances(unittest.TestCase):
     """All of these gestures again, by someone twice as far from the camera, and twice as close to it."""
     ONE_HAND = Flips, Catches, Bursts, Pinches, Temples, Foreheads, Salutes, Signs, Doorknobs
-    BOTH = Pulls, Punches, Palms, Crosses, Rings
+    BOTH = Pulls, Punches, Palms, Crosses, Hearts, Rings
 
     def again(self, nearer, cases):
         middle = np.float32([640, 360])
@@ -1484,8 +1598,8 @@ class Distances(unittest.TestCase):
             return lambda self, t, hands, *more: old(self, t, {name: moved(hand) for name, hand in hands.items()},
                                                      *map(seen, more))
         for detector in (HeldHand, PullDetector, PunchDetector, PalmsDetector, TempleDetector,
-                         ForeheadDetector, SaluteDetector, SignDetector, CrossDetector, RingDetector,
-                         TwistDetector):
+                         ForeheadDetector, SaluteDetector, SignDetector, CrossDetector, HeartDetector,
+                         RingDetector, TwistDetector):
             patch = mock.patch.object(detector, "update", update(detector.update))
             patch.start()
             self.addCleanup(patch.stop)
@@ -2833,6 +2947,103 @@ class Throws(unittest.TestCase):
                 self.run_through(effect, frame, who, (0.1, 1 / 12, 0.4, 1 / FPS)[(i + j) % 4])
 
 
+class Cuts(unittest.TestCase):
+    def run_through(self, effect, frame, dt=1 / FPS):
+        """Every picture by when it's shown, and how long each took. `frame` can depend on the time."""
+        shown, times = {}, []
+        with np.errstate(invalid="raise", divide="raise", over="raise"):
+            while not effect.finished:
+                self.assertLess(effect.clock, 6)
+                self.assertFalse(effect.needs_person)
+                webcam = frame(effect.clock + dt) if callable(frame) else frame
+                start = time.perf_counter()
+                picture = effect.step(webcam, None, dt)
+                times.append(1000 * (time.perf_counter() - start))
+                self.assertEqual((picture.shape, picture.dtype), (effect.room.shape, np.uint8))
+                shown[effect.clock] = picture
+        np.testing.assert_array_equal(picture, effect.room)
+        return (lambda when: shown[min(shown, key=lambda clock: abs(clock - when))].astype(int)), times
+
+    def test_two_cuts_and_then_it_falls_apart(self):
+        room, frame, mask = scene()
+        before = frame.copy()
+        for side in (1, -1):
+            effect = Slices(room, mask, side, seed=1, rest=0.3)
+            at, times = self.run_through(effect, frame)
+            if side == 1:
+                print(f"\n  cuts: {np.median(times):.1f} ms typical, {max(times):.1f} ms worst")
+            np.testing.assert_array_equal(frame, before)
+            new = lambda when: np.abs(at(when) - frame).max(axis=2) > 12
+            self.assertFalse(new(0.3).any())
+            for i, (first, last) in enumerate(((0.40, 0.44), (0.66, 0.70))):  # each blade goes through it...
+                moving = [np.nonzero(new(when) & ~new(0.6 * i))[1].mean() for when in (first, last)]
+                self.assertGreater((moving[1] - moving[0]) * side * (-1) ** i, 60)
+            self.assertTrue(0 < new(1.2).mean() < 0.006)  # ...and leaves only a hairline
+
+    def test_the_pieces_fall_out_of_the_picture(self):
+        room, frame, mask = scene()
+        frame[:] = 200, 40, 220
+        for side in (1, -1):
+            at, _ = self.run_through(Slices(room, mask, side, 1.6, seed=1), frame)
+            photo = lambda when: (at(when)[..., 2] > 2 * at(when)[..., 1] + 30).mean()  # how much of it is left
+            self.assertGreater(photo(1.68), 0.95)
+            much = [photo(when) for when in (1.75, 1.9, 2.05, 2.2, 2.35, 2.5)]
+            self.assertLess(np.diff(much).max(), -0.03)
+            self.assertLess(much[-1], 0.05)
+
+    def test_you_can_still_move_until_it_falls_apart(self):
+        room, frame, mask = scene()
+        other = 255 - frame
+        effect = Slices(room, mask, 1, 1.6, seed=1)
+        at, _ = self.run_through(effect, lambda clock: other if 1.0 < clock < 1.5 or clock > 1.72 else frame)
+        self.assertGreater((np.abs(at(1.2) - other).max(axis=2) < 3).mean(), 0.99)
+        self.assertGreater((np.abs(at(1.55) - frame).max(axis=2) < 3).mean(), 0.99)
+        effect = Slices(room, mask, 1, 1.6, seed=1)
+        same, _ = self.run_through(effect, frame)
+        for when in (1.75, 1.9, 2.1, 2.3):  # from then on it's a photo
+            np.testing.assert_array_equal(at(when), same(when))
+
+    def test_four_pieces_make_the_whole_picture(self):
+        room, _, mask = scene()
+        for seed, spot in enumerate(((640, 400), (0, 0), (1280, 720), (500, 450), None)):
+            effect = Slices(room, mask, (-1) ** seed, seed=seed, spot=spot)
+            sizes = [cv2.contourArea(piece) for piece in effect.pieces]
+            self.assertAlmostEqual(sum(sizes), 1280 * 720, delta=200)
+            self.assertGreater(min(sizes), 0.05 * 1280 * 720)
+            for piece in effect.pieces:  # all of them meet where the cuts cross
+                self.assertLess(np.abs(piece - effect.spot).max(axis=1).min(), 0.01)
+            left, right, upper, lower = effect.middles
+            self.assertTrue(left[0] < upper[0] < right[0] and upper[1] < min(left[1], right[1]) < lower[1])
+
+    def test_the_cuts_cross_in_your_heart(self):
+        room, _, mask = scene()
+        np.testing.assert_allclose(Slices(room, mask, 1, spot=(600, 430)).spot, (600, 430))
+        np.testing.assert_allclose(Slices(room, mask, 1, spot=(60, 10)).spot, (0.36 * 1280, 0.48 * 720), atol=0.1)
+        for seed in range(6):  # and your head stays in one piece, or that would be creepy
+            effect = Slices(room, mask, 1, seed=seed)
+            rows, columns = np.nonzero(mask[:260] > 0.5)
+            for x, y in zip(columns[::97], rows[::97]):
+                self.assertGreater(cv2.pointPolygonTest(effect.pieces[2], (float(x), float(y)), False), 0)
+
+    def test_nothing_is_left_when_it_ends(self):
+        room, frame, mask = scene()
+        for falls in (1.2, 1.6, 3.0):
+            for seed in range(4):
+                effect = Slices(room, mask, (-1) ** seed, falls, seed=seed, spot=(500 + 90 * seed, 330 + 50 * seed))
+                at, _ = self.run_through(effect, frame, 0.02)
+                self.assertLess(np.abs(at(effect.seconds - 0.04) - room).max(), 8)
+
+    def test_slow_steps_and_anyone_anywhere(self):
+        room, frame, mask = scene()
+        corner, tiny = np.zeros_like(mask), np.zeros_like(mask)
+        corner[400:, :200] = 1
+        tiny[300:312, 700:709] = 1
+        for i, who in enumerate((0 * mask, np.ones_like(mask), corner, corner[:, ::-1].copy(), tiny, mask)):
+            for j, falls in enumerate((1.2, 1.6, 3.0)):
+                effect = Slices(room, who, (-1) ** j, falls, seed=i + 7 * j)
+                self.run_through(effect, frame, (0.1, 1 / 12, 0.4, 1 / FPS)[(i + j) % 4])
+
+
 class Portals(unittest.TestCase):
     PLACE = np.full((720, 1280, 3), (60, 200, 40), np.uint8)  # nothing else in the scene is as green
 
@@ -3632,11 +3843,37 @@ class Outlines(unittest.TestCase):
     def test_how_sure_it_must_be_that_something_is_a_hand_can_change(self):
         import app
         eyes, models = app.Eyes(), []
-        for sure in (0.5, 0.1, 0.1, 0.5):
-            eyes.look_for_hands(sure)
+        for how in ((0.5,), (0.1,), (0.1, False), (0.1, True), (0.1, True), (0.5,)):
+            eyes.look_for_hands(*how)
             self.assertEqual(eyes.hands(np.zeros((720, 1280, 3), np.uint8)), {})
             models.append(eyes.hand_model)
-        self.assertEqual([one is other for one, other in zip(models, models[1:])], [False, True, False])
+        self.assertEqual([one is other for one, other in zip(models, models[1:])], [False, True, False, True, False])
+
+    def test_hands_that_touch_are_told_apart(self):
+        import app
+        asked, found = [], mock.Mock()
+        with mock.patch.object(app.vision, "HandLandmarkerOptions", side_effect=lambda **how: asked.append(
+                (how["num_hands"], how["min_tracking_confidence"]))), \
+                mock.patch.object(app.vision.HandLandmarker, "create_from_options") as create:
+            eyes = app.Eyes()
+            for how in ((0.1,), (0.1, True), (0.5, True), (0.5,)):
+                eyes.look_for_hands(*how)
+            self.assertEqual(asked, [(2, 0.4), (2, 0.1), (3, 0.7), (3, 0.7), (2, 0.4)])
+            create.return_value.detect_for_video.return_value = found
+
+            def seen(touching, *hands):  # which of these it takes
+                eyes.look_for_hands(0.1, touching)
+                spots = [[SimpleNamespace(x=x / 1280, y=y / 720, z=0) for x, y in flat] for flat in hands]
+                found.hand_landmarks = found.hand_world_landmarks = spots
+                found.handedness = [[SimpleNamespace(category_name="Left")] for _ in hands]
+                got = list(eyes.hands(np.zeros((720, 1280, 3), np.uint8)).values())
+                return [next(i for i, flat in enumerate(hands) if np.allclose(flat, one[3], atol=0.1)) for one in got]
+            left, right = (hand[3] for hand in hearted().values())
+            self.assertEqual(seen(True, left, left + 9, right), [0, 2])  # one of them is found twice
+            self.assertEqual(seen(True, right, left, right - 9), [0, 1])
+            self.assertEqual(seen(True, left, left + 9), [0])
+            self.assertEqual(seen(True, left, right, right + (0, 300)), [0, 1])  # somebody else's
+            self.assertEqual(seen(False, left, left + 9), [0, 1])  # as it always was
 
     def test_a_dark_picture_is_brightened_to_find_hands_in_it(self):
         from app import DARK, HEIGHT, WIDTH, brighter
@@ -3661,7 +3898,7 @@ class Outlines(unittest.TestCase):
         import app
         from app import HEIGHT, WIDTH
         eyes, given = app.Eyes.__new__(app.Eyes), []
-        eyes.stamp, eyes.hand_model, eyes.face_model = 0, mock.Mock(), mock.Mock()
+        eyes.stamp, eyes.touching, eyes.hand_model, eyes.face_model = 0, False, mock.Mock(), mock.Mock()
         spot = [mock.Mock(x=0.25, y=0.5, z=0.0)] * 21
         eyes.face_model.detect_for_video.side_effect = lambda image, stamp: given.append(image) or mock.Mock(
             detections=[mock.Mock(keypoints=spot[:6])])
@@ -4365,7 +4602,7 @@ class Leaving(unittest.TestCase):
         self.app.watcher.video_on = True
         for name, state, sure in (("thing", "live", 0.2), ("thor", "live", 0.5), ("panther", "leaving", 0.1)):
             self.app.pick(name)
-            eyes.look_for_hands.assert_called_with(sure)
+            eyes.look_for_hands.assert_called_with(sure, False)
             crossed[0] = False
             self.run_for(1.2)
             crossed[0] = True
@@ -4387,7 +4624,7 @@ class Leaving(unittest.TestCase):
         self.app.watcher.video_on = True
         for name, state, sure in (("cyclops", "live", 0.5), ("spiderman", "live", 0.5), ("vision", "leaving", 0.1)):
             self.app.pick(name)
-            eyes.look_for_hands.assert_called_with(sure)
+            eyes.look_for_hands.assert_called_with(sure, False)
             hand[0] = None
             self.run_for(1)
             hand[0] = fingertip(645, 205)
@@ -4412,7 +4649,7 @@ class Leaving(unittest.TestCase):
         self.app.watcher.video_on = True
         for name, state, sure in (("cyclops", "live", 0.5), ("vision", "live", 0.1), ("captain", "leaving", 0.1)):
             self.app.pick(name)
-            eyes.look_for_hands.assert_called_with(sure)
+            eyes.look_for_hands.assert_called_with(sure, False)
             hand[0] = None
             self.run_for(1)
             hand[0] = Salutes.hand(left=True)
@@ -4423,6 +4660,50 @@ class Leaving(unittest.TestCase):
         self.assertIsInstance(self.app.effect, Throw)
         self.run_for(6)
         self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
+
+    def test_deadpool_leaves_with_a_heart(self):
+        eyes, there = self.app.eyes, [False]
+        eyes.hands.side_effect = lambda frame: hearted(0.45, 0.6) if there[0] else {}
+        self.app.watcher.video_on = True
+        for name, state, how in (("panther", "live", (0.1, False)), ("fantastic", "live", (0.5, False)),
+                                 ("deadpool", "leaving", (0.1, True))):
+            self.app.pick(name)
+            eyes.look_for_hands.assert_called_with(*how)
+            there[0] = False
+            self.run_for(1.2)
+            there[0] = True
+            self.run_for(0.4)
+            self.assertEqual((self.app.state, self.presses), ("live", []))
+            self.run_for(0.3)
+            self.assertEqual((self.app.state, self.presses), (state, []))
+        self.assertIsInstance(self.app.effect, Slices)
+        np.testing.assert_allclose(self.app.effect.spot, (576, 432 + 37), atol=6)  # the cuts cross in the heart
+        self.assertIsNone(self.app.character.detector.heart)  # it's only for this time
+        self.run_for(6)
+        self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
+
+    def test_the_picture_falls_apart_with_its_sound(self):
+        from characters import CHARACTERS, SOUNDS
+        import app
+        config = app.load_config(*[Path(__file__).parent / "config.toml"] * 2)
+        level = sound.levels(sound.load(SOUNDS / "deadpool.wav", trim=False))
+        with tempfile.TemporaryDirectory() as folder:
+            deadpool = CHARACTERS["deadpool"](config)
+            samples = deadpool.sounds(Path(folder))
+            np.testing.assert_array_equal(samples[1], samples[-1][:, ::-1])  # it comes from the side of the first cut
+            self.assertAlmostEqual(deadpool.falls, 1.6, delta=0.06)
+            for cut in Slices.CUTS:  # there's a sound with each cut, and a pause after them
+                here = round(cut / sound.STEP)
+                self.assertGreater(level[here - 1:here + 2].max(), 0.4 * level.max())
+            self.assertLess(level[round(0.95 / sound.STEP):round(1.45 / sound.STEP)].max(), 0.02 * level.max())
+            self.assertAlmostEqual(deadpool.seconds, deadpool.falls + Slices.APART)
+            t = np.arange(4 * sound.RATE) / sound.RATE  # your own one is loudest after 2.2 seconds
+            tone = np.sin(2 * np.pi * 300 * t) * (0.2 + 0.7 * (np.abs(t - 2.2) < 0.05))
+            with wave.open(str(Path(folder) / "deadpool.wav"), "wb") as file:
+                file.setnchannels(1), file.setsampwidth(2), file.setframerate(sound.RATE)
+                file.writeframes(np.round(20000 * tone).astype("<i2").tobytes())
+            deadpool.sounds(Path(folder))
+            self.assertAlmostEqual(deadpool.falls, 2.2, delta=0.08)
 
     def move_to(self, there):
         """How far you've come in: 0 is outside of the picture, and 1 is in your chair."""
@@ -4717,7 +4998,7 @@ class Leaving(unittest.TestCase):
         self.app.watcher.video_on = True
         for name, state, sure in (("cyclops", "live", 0.5), ("vision", "live", 0.1), ("strange", "leaving", 0.1)):
             self.app.pick(name)
-            eyes.look_for_hands.assert_called_with(sure)
+            eyes.look_for_hands.assert_called_with(sure, False)
             starts[0] = self.now
             self.run_for(0.9)
             self.assertEqual((self.app.state, self.presses), ("live", []))
