@@ -165,6 +165,7 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
 | Problem | Try this |
 |---|---|
 | It says it needs OBS Studio's virtual camera | Install OBS Studio, then open MSeeYou again |
+| Discord doesn't list OBS Virtual Camera | Quit Discord completely and open it again. If OBS has no **Start Virtual Camera** button either, install OBS again with the installer from [obsproject.com](https://obsproject.com) |
 | It can't start the virtual camera | Stop the virtual camera in OBS, and close any other copy of MSeeYou |
 | No picture from the webcam | Close other programs that use the webcam, and choose OBS Virtual Camera in Discord |
 | It uses the wrong webcam | Put part of the right one's name after `camera` in [the settings](#settings) |
