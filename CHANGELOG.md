@@ -5,6 +5,8 @@ project had a repository.
 
 ## Unreleased
 
+## 0.7.2
+
 - **Doctor Strange**'s portal can lead into your own picture. Press "Choose the portal's picture" and pick any picture
   on your PC. From then on it's always the one in the portal, until you press "Remove it" and the ten places take turns
   again. It doesn't matter which shape it has: it's never stretched, and you see as much of it as the ring has room for.
