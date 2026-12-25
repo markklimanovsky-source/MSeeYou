@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 
 import winbits
+from characters import SECRET
 from version import VERSION
 
 BACK, PANEL, RAISED, TEXT, DIM = "#17121f", "#241c31", "#3b2e52", "#f3effa", "#a79dba"
@@ -28,6 +29,7 @@ class Window:
     """
 
     ACROSS, DOWN = 3, 4  # characters in a row, and rows that fill the page. You scroll to the others
+    CODE = 0x26, 0x26, 0x28, 0x28, 0x25, 0x27, 0x25, 0x27, 0x42, 0x41  # up up down down left right left right B A
 
     def __init__(self, app, icon=None):
         try:
@@ -36,6 +38,7 @@ class Window:
             pass
         self.app, self.visible, self.capturing, self.drawn = app, False, False, None
         self.shown, self.odd, self.pressing = {}, False, ""
+        self.typed = ()  # the last keys, in case they're the code
         self.under_mouse = None  # Hide or Quit, which are explained while you point at them
         self.root = tk.Tk(className="MSeeYou")
         self.root.withdraw()
@@ -51,16 +54,20 @@ class Window:
         self.scale = min(1.5, max(1.0, self.root.winfo_fpixels("1i") / 96))
         self.size = self.px(640), self.px(360)
         self.switches = {on: self._switch_picture(on) for on in (False, True)}
-        self.main, self.picker, self.settings = self.pages = [
-            tk.Frame(self.root, bg=BACK) for _ in range(3)]
+        self.main, self.picker, self.settings, self.secret = self.pages = [
+            tk.Frame(self.root, bg=BACK) for _ in range(4)]
         for page in self.pages:
             page.grid(row=0, column=0, sticky="nsew")
+        self.card = {}
         self._build_main()
         self._build_picker()
         self._build_settings()
+        self._build_secret()
         self.turn_to(self.main)
         self.root.update_idletasks()
         self.handler = winbits.block_alt_menu(self.handle)
+        # Letters are only keys here. When you write Japanese, for example, Windows would make words of them instead
+        ctypes.windll.imm32.ImmAssociateContextEx(ctypes.c_void_p(self.root.winfo_id()), None, 0)
         dark = ctypes.c_int(1)
         ctypes.windll.dwmapi.DwmSetWindowAttribute(self.handle, 20, ctypes.byref(dark), 4)
 
@@ -153,6 +160,23 @@ class Window:
         tk.Label(head, text=title, bg=BACK, fg=TEXT, font=self.font(18, "bold")
                  ).pack(side="left", padx=gap)
 
+    def _build_cards(self, cards, names):
+        """A box for each of these characters. Returns how many rows they fill."""
+        between = self.px(9)
+        for i, name in enumerate(names):
+            character = self.app.characters[name]
+            card = tk.Frame(cards, bg=PANEL, cursor="hand2", highlightthickness=self.px(2))
+            card.grid(row=i // self.ACROSS, column=i % self.ACROSS, sticky="nsew", padx=(0, between),
+                      pady=(0, between))
+            parts = self._title_and_text(card, character.name, character.gesture,
+                                         self.size[0] // self.ACROSS - 4 * self.px(12), 16)
+            for part in (card, *parts):
+                part.bind("<Button-1>", lambda event, name=name: self.pick(name))
+            self.card[name] = card
+        for column in range(self.ACROSS):
+            cards.columnconfigure(column, weight=1, uniform="cards")
+        return i // self.ACROSS + 1
+
     def _build_picker(self):
         self._head(self.picker, "Characters")
         gap, between, wide = self.px(12), self.px(9), self.px(8)
@@ -167,19 +191,8 @@ class Window:
         self.view.pack(side="left", fill="both", expand=True)
         cards = tk.Frame(self.view, bg=BACK)
         self.cards = self.view.create_window(0, 0, anchor="nw", window=cards)
-        self.card = {}
-        for i, (name, character) in enumerate(self.app.characters.items()):
-            card = tk.Frame(cards, bg=PANEL, cursor="hand2", highlightthickness=self.px(2))
-            card.grid(row=i // self.ACROSS, column=i % self.ACROSS, sticky="nsew", padx=(0, between),
-                      pady=(0, between))
-            parts = self._title_and_text(card, character.name, character.gesture,
-                                         self.size[0] // self.ACROSS - 4 * gap, 16)
-            for part in (card, *parts):
-                part.bind("<Button-1>", lambda event, name=name: self.pick(name))
-            self.card[name] = card
-        self.rows = max(self.DOWN, i // self.ACROSS + 1)
-        for column in range(self.ACROSS):
-            cards.columnconfigure(column, weight=1, uniform="cards")
+        self.known = [name for name in self.app.characters if name not in SECRET]
+        self.rows = max(self.DOWN, self._build_cards(cards, self.known))
         for row in range(self.rows):
             cards.rowconfigure(row, weight=1, uniform="cards")
         self.above = self.wanted = 0.0  # rows that you can't see any more, and how many there will be in a moment
@@ -234,12 +247,25 @@ class Window:
                              justify="left", wraplength=self.size[0] - 3 * gap)
         self.note.pack(fill="x", padx=gap, pady=(self.px(4), gap))
 
+    def _build_secret(self):
+        """Nothing leads here but CODE, and nothing may give it away."""
+        page, gap, between = self.secret, self.px(12), self.px(9)
+        self._head(page, "MSeeYou's own heroes")
+        cards = tk.Frame(page, bg=BACK, height=self.px(120))
+        cards.pack(fill="x", padx=(gap, gap - between))
+        self._build_cards(cards, SECRET)
+        cards.rowconfigure(0, weight=1)
+        cards.grid_propagate(False)  # they're as large as the others
+        tk.Label(page, text="These three aren't from the MCU. No button leads here, so enter the code again to come "
+                 "back", bg=BACK, fg=DIM, font=self.font(13), anchor="w", justify="left",
+                 wraplength=self.size[0] - 3 * gap).pack(fill="x", padx=gap)
+
     # -- what you do
 
     def turn_to(self, page):
         self.capture(False)
-        if page is self.picker:  # you can see the one that you have
-            row = [*self.app.characters].index(self.app.choice) // self.ACROSS
+        if page is self.picker and self.app.choice in self.known:  # you can see the one that you have
+            row = self.known.index(self.app.choice) // self.ACROSS
             self.scroll_to(min(max(self.wanted, row + 1 - self.DOWN), row), True)
         self.page = page
         page.tkraise()
@@ -295,8 +321,13 @@ class Window:
         self.app.save_background(time.perf_counter())
 
     def _key(self, event):
+        if not self.capturing and event.keycode not in winbits.MODIFIER_CODES:  # with Shift, it's the same key
+            self.typed = (*self.typed, event.keycode)[-len(self.CODE):]
         if self.capturing:
             self._captured(event.keycode)
+        elif self.typed == self.CODE:
+            self.typed = ()
+            self.turn_to(self.secret)
         elif event.keycode == SPACE:
             self.app.stop(time.perf_counter())
         elif event.keycode == ESC:

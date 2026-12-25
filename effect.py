@@ -1682,7 +1682,101 @@ class Phasing(SeeThrough):
         picture[there] = you
 
 
-class Rocks(Vanishing):
+class Covering(Vanishing):
+    """What the ways to be covered by something share. You stop moving, and it's worked out in parts, one for
+    each picture, so that the picture doesn't stop for long."""
+
+    MARGIN = 10  # pixels that it can be larger than you
+    FINGERS = (1, 2, 3, 4), (5, 6, 7, 8), (9, 10, 11, 12), (13, 14, 15, 16), (17, 18, 19, 20)
+
+    def __init__(self, room, person, side, starts, seconds, seed=None, rest=0.0, face=None):
+        """`face` has the pixels of the eyes, nose, mouth and ears."""
+        super().__init__(room, person, side, seconds, seed)
+        self.starts, self.rest, self.person, self.face, self.work = starts, rest, person, face, []
+
+    @property
+    def finished(self):
+        return self.clock >= self.seconds + max(0.1, self.rest)
+
+    def _stopped(self, frame, person, *parts):
+        """Whether you've stopped moving. From then on, each time does the next of these parts."""
+        if self.clock < self.starts:
+            self.person = self.person if person is None else person
+            return False
+        if self.needs_person:
+            self._cut_out(frame, self.person if person is None else person)
+            self.needs_person, self.frozen = False, frame
+            self.lit = float(np.clip(0.5 + frame[::8, ::8].mean() / 220, 0.6, 1.0))  # darker in a dark room
+            if self.still is not None:
+                self.work = [*parts]
+        elif self.work:
+            self.work.pop(0)()
+        return True
+
+    def _surround(self, *spots):
+        """`place` is the part of the picture that it needs: you, your hands and these spots. Returns half its size,
+        and how solid you are there. Everything is worked out at half the size."""
+        x, y, w, h = self.box
+        ends = [np.float32([(x, y), (x + w, y + h)]), *(np.float32(flat) for flat in self.fingers[:2]), *spots]
+        first, last = (which([which(end, axis=0) for end in ends], axis=0) for which in (np.min, np.max))
+        left, top = np.clip(first - self.MARGIN, 0, (x, y)).astype(int).tolist()
+        right, bottom = np.clip(last + self.MARGIN, (x + w, y + h), (self.width, self.height)).astype(int).tolist()
+        solid = np.zeros((bottom - top, right - left), np.float32)
+        solid[y - top:y - top + h, x - left:x - left + w] = self.still[1]
+        w, h = (right - left) // 2 * 2, (bottom - top) // 2 * 2
+        self.place = left, top, w, h
+        size = w // 2, h // 2
+        return size, cv2.resize(solid[:h, :w], size, interpolation=cv2.INTER_AREA)
+
+    def _measure_face(self):
+        """Where your nose and mouth are and which way is up, counted from the middle of your eyes in times the
+        distance between them."""
+        if self.face is None:
+            return
+        across = self.face[1] - self.face[0]
+        self.wide = float(max(4.0, np.linalg.norm(across), 0.42 * np.linalg.norm(self.face[4] - self.face[5])))
+        along = across / np.linalg.norm(across) if np.any(across) else np.float32([1, 0])
+        self.axes = np.float32([along, (-along[1], along[0])])
+        self.middle = self.face[:2].mean(axis=0)
+        nose, mouth = ((self.face[2:4] - self.middle) @ self.axes.T / self.wide).tolist()
+        self.mouth = float(np.clip(mouth[0], -0.6, 0.6)), float(np.clip(mouth[1], 0.8, 1.5))
+        self.nose = float(np.clip(nose[0], -0.6, 0.6)), float(np.clip(nose[1], 0.3, self.mouth[1] - 0.35))
+
+    def _round(self, body, gap):
+        """How far you stick out: more in the middle than at your edges."""
+        head = 0.27 * np.linalg.norm(self.face[4] - self.face[5]) if self.face is not None else 2.0 * gap
+        head = float(np.clip(head, 8, 90))
+        small = cv2.resize(body.astype(np.float32), None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA)
+        height = np.zeros_like(small)
+        for reach, high in ((0.5 * head, 1.1), (1.3 * head, 1.6)):
+            near = cv2.GaussianBlur(small, (0, 0), reach / 4, borderType=cv2.BORDER_REPLICATE)
+            height += high * reach * np.sqrt(np.clip(2 * near - 0.95, 0, 1))
+        height = cv2.resize(height, body.shape[::-1], interpolation=cv2.INTER_CUBIC)
+        return cv2.blur(cv2.blur(height, (9, 9)), (9, 9))
+
+    def _features(self, frame, solid, size):
+        """How light each part of you is compared to the rest, whatever you wear. So your arms and your clothes
+        stay visible, but not what your face looks like."""
+        size = size[0] // 2 + 1, size[1] // 2 + 1
+        grey = cv2.cvtColor(cv2.resize(frame, size, interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+        whole, solid = solid.shape[::-1], cv2.resize(solid, size, interpolation=cv2.INTER_AREA)
+        parts = cv2.merge([grey * solid, solid])
+        fine, coarse = (cv2.GaussianBlur(parts, (0, 0), blur) for blur in (0.9, 5.5))
+        fine, coarse = (part[..., 0] / (part[..., 1] + 0.02) for part in (fine, coarse))
+        you, detail = solid > 0.6, fine - coarse
+        low, high = np.percentile(coarse[you], (4, 96)) if np.any(you) else (0, 255)
+        most = 2.2 * float(np.std(detail[you])) + 6 if np.any(you) else 255
+        light = 0.20 * np.clip((coarse - float(low)) / float(high - low + 25), 0, 1) - 0.12
+        light += 0.20 * np.clip(detail / most, -1, 1)
+        if self.face is not None:
+            face = np.full(size[::-1], 255, np.uint8)
+            at = (self.middle + 0.35 * self.wide * self.axes[1] - self.place[:2]) / 4
+            cv2.circle(face, [int(v) for v in at], int(0.40 * self.wide), 0, -1)
+            light *= cv2.blur(face, (int(0.18 * self.wide) + 1,) * 2).astype(np.float32) / 255
+        return 1 + cv2.resize(light, whole, interpolation=cv2.INTER_LINEAR)
+
+
+class Rocks(Covering):
     """The punch stops you in place. Orange plates of rock spread over you from your hands, until they crack
     and all of it comes down, out of the picture."""
 
@@ -1690,7 +1784,6 @@ class Rocks(Vanishing):
     FALL = 1.0  # seconds from when it breaks until the last piece is out of the picture
     WEIGHT = 2600.0  # pixels a second that a falling piece gets faster, each second
     PIECES = 64
-    MARGIN = 10  # pixels that the rock can be larger than you
     STONE = np.float32([(44, 88, 156), (74, 126, 190)])  # each plate has a colour between these
     WORN, CRACK = (120, 170, 215), (0.26, 0.30, 0.36)  # the colour of worn edges, and how dark the cracks are
     LIGHT = 0.46, 0.62, 0.63  # it comes from the left, from above and from the front
@@ -1702,34 +1795,19 @@ class Rocks(Vanishing):
              (0.62, 0.48), (1.02, 0.66)),
             ((0, 0), (0.30, 0.02)),
             ((0, 0), (0.94, 0), (0, 0.50), (0.46, 0.44), (0.92, 0.44)))
-    FINGERS = (1, 2, 3, 4), (5, 6, 7, 8), (9, 10, 11, 12), (13, 14, 15, 16), (17, 18, 19, 20)
 
     def __init__(self, room, person, side, starts=0.05, breaks=0.9, seed=None, rest=0.0, face=None):
         """The rock starts to spread at `starts` seconds and breaks at `breaks`. `face` has the pixels of the
         eyes, nose, mouth and ears."""
-        super().__init__(room, person, side, breaks + self.FALL, seed)
-        self.starts, self.breaks, self.rest, self.person, self.face = starts, breaks, rest, person, face
-        self.work, self.pieces, self.stones, self.rock = [], [], (), None
+        super().__init__(room, person, side, starts, breaks + self.FALL, seed, rest, face)
+        self.breaks, self.pieces, self.stones, self.rock = breaks, [], (), None
         self.waits = np.full(256, np.inf, np.float32)  # how long after it breaks each piece starts to fall
-
-    @property
-    def finished(self):
-        return self.clock >= self.seconds + max(0.1, self.rest)
 
     def step(self, frame, person, dt):
         """The next picture. `person` is only needed until the rock starts to spread."""
         self.clock += dt
-        if self.clock < self.starts:
-            self.person = self.person if person is None else person
+        if not self._stopped(frame, person, self._carve, self._light, self._break_up, self._stir):
             return frame
-        if self.needs_person:
-            self._cut_out(frame, self.person if person is None else person)
-            self.needs_person, self.frozen = False, frame
-            self.lit = float(np.clip(0.5 + frame[::8, ::8].mean() / 220, 0.6, 1.0))  # darker in a dark room
-            if self.still is not None:
-                self.work = [self._carve, self._light, self._break_up, self._stir]
-        elif self.work:  # one after the other, so the picture doesn't stop for long
-            self.work.pop(0)()
         if self.clock >= self.seconds:
             return self.room.copy()
         while self.work and self.clock > self.breaks - 0.2:
@@ -1749,17 +1827,8 @@ class Rocks(Vanishing):
 
     def _carve(self):
         """Divide you into plates, and work out how far every spot of them sticks out."""
-        x, y, w, h = self.box
-        ends = [np.float32([(x, y), (x + w, y + h)]), *(np.float32(flat) for flat in self.fingers[:2])]
-        first, last = (which([which(end, axis=0) for end in ends], axis=0) for which in (np.min, np.max))
-        left, top = np.clip(first - self.MARGIN, 0, (x, y)).astype(int).tolist()
-        right, bottom = np.clip(last + self.MARGIN, (x + w, y + h), (self.width, self.height)).astype(int).tolist()
-        solid = np.zeros((bottom - top, right - left), np.float32)
-        solid[y - top:y - top + h, x - left:x - left + w] = self.still[1]
-        w, h = (right - left) // 2 * 2, (bottom - top) // 2 * 2
-        self.place = left, top, w, h
-        size = w // 2, h // 2  # it's worked out at half the size
-        solid = cv2.resize(solid[:h, :w], size, interpolation=cv2.INTER_AREA)
+        size, solid = self._surround()
+        left, top, w, h = self.place
         body = cv2.dilate((solid > 0.5).astype(np.uint8), np.ones((9, 9), np.uint8))
         gap = float(np.clip(np.sqrt(np.count_nonzero(body)) / 13, 9, 30))  # from plate to plate
         rows, columns = np.ogrid[:size[1], :size[0]]
@@ -1814,20 +1883,6 @@ class Rocks(Vanishing):
         self.inside = np.bincount(plates[body > 0], minlength=len(self.seeds)) > 0
         self.turns = 0.85 * away / max(1.0, away[self.inside].max()) + self.rng.uniform(0, 0.12, len(away))
 
-    def _measure_face(self):
-        """Where your nose and mouth are and which way is up, counted from the middle of your eyes in times the
-        distance between them."""
-        if self.face is None:
-            return
-        across = self.face[1] - self.face[0]
-        self.wide = float(max(4.0, np.linalg.norm(across), 0.42 * np.linalg.norm(self.face[4] - self.face[5])))
-        along = across / np.linalg.norm(across) if np.any(across) else np.float32([1, 0])
-        self.axes = np.float32([along, (-along[1], along[0])])
-        self.middle = self.face[:2].mean(axis=0)
-        nose, mouth = ((self.face[2:4] - self.middle) @ self.axes.T / self.wide).tolist()
-        self.mouth = float(np.clip(mouth[0], -0.6, 0.6)), float(np.clip(mouth[1], 0.8, 1.5))
-        self.nose = float(np.clip(nose[0], -0.6, 0.6)), float(np.clip(nose[1], 0.3, self.mouth[1] - 0.35))
-
     def _seeds(self, body, gap):
         """The middles of the plates: about as far from each other everywhere, except for those that make up the
         face. They come first, and it also returns how many those are."""
@@ -1880,18 +1935,6 @@ class Rocks(Vanishing):
         numbers = np.zeros(len(seeds) + 1, np.uint16)
         numbers[near[seeds[:, 1], seeds[:, 0]]] = np.arange(len(seeds))
         return numbers[near]
-
-    def _round(self, body, gap):
-        """How far you stick out: more in the middle than at your edges."""
-        head = 0.27 * np.linalg.norm(self.face[4] - self.face[5]) if self.face is not None else 2.0 * gap
-        head = float(np.clip(head, 8, 90))
-        small = cv2.resize(body.astype(np.float32), None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA)
-        height = np.zeros_like(small)
-        for reach, high in ((0.5 * head, 1.1), (1.3 * head, 1.6)):
-            near = cv2.GaussianBlur(small, (0, 0), reach / 4, borderType=cv2.BORDER_REPLICATE)
-            height += high * reach * np.sqrt(np.clip(2 * near - 0.95, 0, 1))
-        height = cv2.resize(height, body.shape[::-1], interpolation=cv2.INTER_CUBIC)
-        return cv2.blur(cv2.blur(height, (9, 9)), (9, 9))
 
     def _sculpt(self, height, rows, columns):
         """Add the shape of his face, where yours is: a heavy brow over the eyes, a broad nose, and a jaw."""
@@ -2056,27 +2099,6 @@ class Rocks(Vanishing):
         looking = cv2.cvtColor(looking, cv2.COLOR_GRAY2BGR)
         self.rock[box] = cv2.add(cv2.multiply(self.rock[box], cv2.bitwise_not(looking), scale=1 / 255),
                                  cv2.multiply(eyes, looking, scale=0.9 * self.lit / 255))
-
-    def _features(self, frame, solid, size):
-        """How light each part of you is compared to the rest, whatever you wear. So your arms and your clothes
-        stay visible, but not what your face looks like."""
-        size = size[0] // 2 + 1, size[1] // 2 + 1
-        grey = cv2.cvtColor(cv2.resize(frame, size, interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
-        whole, solid = solid.shape[::-1], cv2.resize(solid, size, interpolation=cv2.INTER_AREA)
-        parts = cv2.merge([grey * solid, solid])
-        fine, coarse = (cv2.GaussianBlur(parts, (0, 0), blur) for blur in (0.9, 5.5))
-        fine, coarse = (part[..., 0] / (part[..., 1] + 0.02) for part in (fine, coarse))
-        you, detail = solid > 0.6, fine - coarse
-        low, high = np.percentile(coarse[you], (4, 96)) if np.any(you) else (0, 255)
-        most = 2.2 * float(np.std(detail[you])) + 6 if np.any(you) else 255
-        light = 0.20 * np.clip((coarse - float(low)) / float(high - low + 25), 0, 1) - 0.12
-        light += 0.20 * np.clip(detail / most, -1, 1)
-        if self.face is not None:
-            face = np.full(size[::-1], 255, np.uint8)
-            at = (self.middle + 0.35 * self.wide * self.axes[1] - self.place[:2]) / 4
-            cv2.circle(face, [int(v) for v in at], int(0.40 * self.wide), 0, -1)
-            light *= cv2.blur(face, (int(0.18 * self.wide) + 1,) * 2).astype(np.float32) / 255
-        return 1 + cv2.resize(light, whole, interpolation=cv2.INTER_LINEAR)
 
     def _break_up(self):
         """Which plates stay together when it breaks, and where each piece goes."""

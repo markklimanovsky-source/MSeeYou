@@ -31,8 +31,10 @@ from hands import (FINGERS, BurstDetector, CatchDetector, CrossDetector, FlipDet
                    HeartDetector, HeldHand, PalmsDetector, PinchDetector, PullDetector, PunchDetector,
                    RingDetector, SaluteDetector, SignDetector, SlamDetector, SwipeDetector, TearDetector,
                    TempleDetector, TurningHand, TwistDetector, in_front, palm_length, pointing, sling_ring,
-                   straightness, web_sign, with_hands)
+                   straightness, three_fingers, web_sign, with_hands)
+from smoke import Puff
 from snap import ClickDetector, SnapConfirmer, SnapDetector, measure
+from suits import CrystalSuit, WovenSuit
 from version import VERSION
 
 FPS = 30
@@ -1219,8 +1221,8 @@ class Signs(unittest.TestCase):
     """`motion` gives the hands at each moment."""
     FOLDED = (1, 0.5, 0.5)  # as measured: a finger that lies on the palm is mostly bent at its knuckle
 
-    def counted(self, motion, fps=FPS, seconds=3.0):
-        return Pulls.counted(self, motion, fps, seconds, lambda: SignDetector(web_sign))
+    def counted(self, motion, fps=FPS, seconds=3.0, sign=web_sign, hold=0.4):
+        return Pulls.counted(self, motion, fps, seconds, lambda: SignDetector(sign, hold))
 
     def test_the_sign_counts_once_from_every_side(self):
         self.assertGreater(straightness(open_hand(0, curl=self.FOLDED), FINGERS[1]), 0.8)  # so that isn't the test
@@ -1255,6 +1257,30 @@ class Signs(unittest.TestCase):
                              "waving it": lambda t: signing(x=0.5 + 0.1 * np.sin(t * 2 * np.pi / 0.8))}.items():
             for fps in RATES:
                 self.assertEqual(self.counted(lambda t: motion(t) if t > 0.5 else {}, fps), [], (what, fps))
+
+    def test_three_fingers_count_once_and_need_the_thumb(self):
+        three = (0, 0, 0.95, 0.95)
+        counted = lambda motion, fps=FPS: self.counted(motion, fps, 3.4, three_fingers, 0.8)
+        for turned, tilt in ((0, 0), (180, 0), (40, -25), (-150, 30), (70, 15)):
+            for fps in RATES:
+                def motion(t):
+                    return signing(three, turned=turned, tilt=tilt, noise=0.003) if t > 0.5 else {}
+                self.assertEqual(counted(motion, fps), ["Right"], (turned, tilt, fps))
+                self.assertEqual(self.counted(motion, fps), [], (turned, tilt, fps))  # it isn't the other sign
+
+        def two(t, where):
+            hands = signing(three)
+            for points in (hands["Right"][i] for i in where):
+                points[4] = (points[0] + points[13]) / 2  # the thumb is folded in
+            return hands if t > 0.5 else {}
+        for where in ((0, 3), (0,), (3,)):  # in space and in the picture, or only one of them, as at your temple
+            self.assertEqual(counted(lambda t: two(t, where)), [], where)
+        for bent in ((0, 0, 0, 0), (0.3, 0.35, 0.4, 0.4), (1, 1, 1, 1), (0.5, 0.5, 0.5, 0.4), (0, 1, 1, 1),
+                     (0, 0.95, 0.95, 0), (0, 0, 0, 1), (1, 1, 1, 0)):
+            self.assertEqual(counted(lambda t: signing(bent) if t > 0.5 else {}), [], bent)
+        numbers = (1, 1, 1, 1), (0, 1, 1, 1), three, (0, 0, 0, 1), (0, 0, 0, 0)  # you count, thumb first
+        for fps in RATES:
+            self.assertEqual(counted(lambda t: signing(numbers[min(int(t / 0.6), 4)]), fps), [], fps)
 
 
 # Pixels of the right and left eye, nose, mouth, right and left ear of the person in `scene`
@@ -2433,6 +2459,110 @@ def with_eyes(frame, look, face, kind="open", iris=(32, 26, 24), aside=0.0):
             oval(at, (0.195, 0.09), 0.3 * hair + 0.1 * skin, (190, 350), max(1, int(0.035 * wide)))
     picture = cv2.GaussianBlur(picture, (0, 0), 0.02 * wide)
     return np.clip(picture + np.random.default_rng(3).normal(0, 3, picture.shape), 0, 255).astype(np.uint8)
+
+
+class Suits(unittest.TestCase):
+    def test_the_suit_covers_you_and_then_the_web_covers_the_picture(self):
+        room, frame, mask = scene()
+        effect, times, seen = WovenSuit(room, mask, 1, 0.1, 1.6, seed=2, rest=0.2, face=FACE), [], {}
+        flat = signing()["Right"][3]
+        effect.fingers = [flat + np.float32([420, 640]) - flat[0]]
+        effect.hands = [effect.fingers[0].mean(axis=0)]
+        self.assertIs(effect.step(frame, mask, 1 / FPS), frame)
+        while not effect.finished:
+            self.assertLess(effect.clock, 4)
+            start = time.perf_counter()
+            picture = effect.step(frame, mask.copy() if effect.needs_person else None, 1 / FPS)
+            times.append(1000 * (time.perf_counter() - start))
+            self.assertEqual((picture.shape, picture.dtype), (room.shape, np.uint8))
+            if effect.clock >= effect.seconds:
+                np.testing.assert_array_equal(picture, room)
+            seen[round(effect.clock, 1)] = picture
+        print(f"\n  suit: {np.median(times):.1f} ms typical, {max(times):.1f} ms worst")
+
+        def petrol(now, x, y, size=10):  # much more blue than red, which you and the room never are
+            part = seen[now][y - size:y + size, x - size:x + size].reshape(-1, 3).mean(axis=0)
+            return part[0] > 1.5 * part[2]
+        self.assertTrue(petrol(0.7, 640, 470))  # first on your chest...
+        np.testing.assert_array_equal(seen[0.7][240:340, 610:670], frame[240:340, 610:670])  # ...not yet on your face
+        for x, y in ((590, 190), (690, 190), (640, 470)):
+            self.assertTrue(petrol(1.4, x, y), (x, y))  # then on all of you
+        web = seen[1.8].min(axis=2)
+        self.assertGreater(np.median(web[mask > 0.9]), 120)  # nothing of you can be seen behind the web
+        self.assertFalse(petrol(1.8, 590, 190) or petrol(1.8, 690, 190))
+
+    def test_crystal_covers_you_and_then_a_ring_takes_you_away(self):
+        room, frame, mask = scene()
+        effect, times, seen = CrystalSuit(room, mask, 1, 0.1, 1.5, seed=2, rest=0.2, face=FACE), [], []
+        effect.fingers = [flat for *_, flat in crossing(y=0.85).values()]
+        effect.hands = [flat.mean(axis=0) for flat in effect.fingers]
+        self.assertIs(effect.step(frame, mask, 1 / FPS), frame)
+        while not effect.finished:
+            self.assertLess(effect.clock, 4)
+            start = time.perf_counter()
+            picture = effect.step(frame, mask.copy() if effect.needs_person else None, 1 / FPS)
+            times.append(1000 * (time.perf_counter() - start))
+            self.assertEqual((picture.shape, picture.dtype), (room.shape, np.uint8))
+            if effect.clock >= effect.seconds:
+                np.testing.assert_array_equal(picture, room)
+            seen.append((effect.clock, picture))
+        print(f"\n  crystal: {np.median(times):.1f} ms typical, {max(times):.1f} ms worst")
+
+        def of_you(when):
+            picture = min(seen, key=lambda one: abs(one[0] - when))[1]
+            return np.abs(picture.astype(int) - room).max(axis=2) > 14
+        you, outside = mask > 0.9, cv2.dilate((mask > 0.02).astype(np.uint8), np.ones((61, 61))) == 0
+        self.assertGreater(of_you(1.4)[you].mean(), 0.85)
+        self.assertLess(of_you(1.0)[outside].mean(), 0.002)
+        left = [of_you(1.5 + late)[you].mean() for late in (0.05, 0.2, 0.35)]
+        self.assertTrue(left[0] > left[1] > left[2], left)  # the ring takes more and more of you
+        self.assertLess(of_you(1.5 + CrystalSuit.SWEEPS + 0.03)[you].mean(), 0.05)
+
+    def test_they_also_work_without_a_face_or_hands_or_anybody(self):
+        room, frame, mask = scene()
+        nobody = np.zeros_like(mask)
+        for kind in (WovenSuit, CrystalSuit):
+            for person, face in ((mask, None), (mask, FACE), (nobody, None), (nobody, FACE)):
+                effect = kind(room, person, -1, 0.05, 1.6, seed=1, face=face)
+                while not effect.finished:
+                    picture = effect.step(frame, person.copy() if effect.needs_person else None, 0.1)
+                np.testing.assert_array_equal(picture, room)
+
+
+class Smokes(unittest.TestCase):
+    def test_smoke_covers_you_at_once_and_clears_on_an_empty_room(self):
+        room, frame, mask = scene()
+        effect, times, seen = Puff(room, mask, 1, 0.1, 1.5, seed=2, rest=0.2), [], []
+        self.assertIs(effect.step(frame, mask, 1 / FPS), frame)
+        while not effect.finished:
+            self.assertLess(effect.clock, 4)
+            start = time.perf_counter()
+            picture = effect.step(frame, mask.copy() if effect.needs_person else None, 1 / FPS)
+            times.append(1000 * (time.perf_counter() - start))
+            self.assertEqual((picture.shape, picture.dtype), (room.shape, np.uint8))
+            if effect.clock >= effect.seconds:
+                np.testing.assert_array_equal(picture, room)
+            seen.append((effect.clock - effect.starts, picture))
+        print(f"\n  smoke: {np.median(times):.1f} ms typical, {max(times):.1f} ms worst")
+        # With other colours on you, the smoke that hides you looks the same: nothing of you shines through
+        other = np.where(mask[..., None] > 0.02, 255 - frame, frame).astype(np.uint8)
+        again = Puff(room, mask, 1, 0.1, 1.5, seed=2)
+        for late, picture in [(None, None)] + seen:
+            changed = again.step(other, mask if again.needs_person else None, 1 / FPS)
+            again.tones = effect.tones if again.billows is not None else None  # how light the picture is may differ
+            if late is not None and Puff.COVERS + 0.04 < late < 1.4:
+                inside = np.abs(changed.astype(int) - picture)[mask > 0.9]
+                self.assertLess(np.percentile(inside, 99), 6, late)
+
+    def test_it_also_works_when_nobody_is_there(self):
+        room, frame, mask = scene()
+        nobody = np.zeros_like(mask)
+        effect, puffs = Puff(room, nobody, -1, 0.05, 1.5, seed=1), 0
+        while not effect.finished:
+            picture = effect.step(frame, nobody.copy() if effect.needs_person else None, 0.1)
+            puffs += np.abs(picture.astype(int) - room).mean() > 1
+        self.assertGreater(puffs, 3)
+        np.testing.assert_array_equal(picture, room)
 
 
 class Smashes(unittest.TestCase):
@@ -4678,6 +4808,26 @@ class Leaving(unittest.TestCase):
         self.run_for(5)
         self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
 
+    def test_the_hidden_ones_leave_with_their_own_gestures(self):
+        eyes, shown = self.app.eyes, [{}]
+        eyes.hands.side_effect = lambda frame: shown[0]
+        self.app.watcher.video_on = ["Discord"]
+        web, three, arms = signing(), signing((0, 0, 0.95, 0.95)), crossing()
+        for name, wrong, right, kind in (("threadline", three, web, WovenSuit), ("emberstep", arms, three, Puff),
+                                         ("quartzguard", web, arms, CrystalSuit)):
+            self.app.pick(name)
+            self.presses.clear()
+            for shown[0], state in (({}, "live"), (wrong, "live"), ({}, "live"), (right, "leaving")):
+                self.run_for(1.1)
+                self.assertEqual((self.app.state, self.presses), (state, []), name)
+            self.assertIsInstance(self.app.effect, kind)
+            shown[0] = {}
+            self.run_for(6)
+            self.assertEqual((self.app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
+            self.app.watcher.video_on = []
+            self.run_for(1)
+            self.app.watcher.video_on = ["Discord"]
+
     def test_the_torch_leaves_when_a_fist_bursts_open(self):
         eyes, closed = self.app.eyes, [None]
         eyes.hands.side_effect = lambda frame: {} if closed[0] is None else {
@@ -5581,8 +5731,9 @@ class Leaving(unittest.TestCase):
         self.app.pick("loki")
         self.assertEqual(self.app.sounds, {1: "loki"})
         self.assertEqual(app.MSeeYou(self.app.config, self.args, None).character.name, "Loki")
-        self.app.pick("thanos")
-        self.assertEqual(app.MSeeYou(self.app.config, self.args, None).character.name, "Thanos")
+        for name, title in (("threadline", "Threadline"), ("thanos", "Thanos")):
+            self.app.pick(name)
+            self.assertEqual(app.MSeeYou(self.app.config, self.args, None).character.name, title)
         self.app.choice_file.write_text("somebody else")
         self.assertEqual(app.MSeeYou(self.app.config, self.args, None).character.name, "Thanos")
 
@@ -5607,12 +5758,54 @@ class Leaving(unittest.TestCase):
             self.assertAlmostEqual(leaves, quiet + loud, delta=0.55 if not quiet else 0.03)
             self.assertAlmostEqual(pause + seconds + rest, max(length, pause + seconds))  # all of it
 
+    def test_the_web_is_shot_when_its_sound_is_loudest(self):
+        from characters import Threadline
+        part = lambda s, level: np.full((int(s * sound.RATE), 2), level, np.float32)
+        for parts, shoots in (((part(.3, .6), part(1.2, .1), part(.5, .6)), 1.5), ((part(.5, .6), part(1, .01)), 1.6),
+                              ((part(4, .5),), 1.2), ((part(4, .1), part(.5, .6)), 2.6), ((part(.2, .5),), 1.6)):
+            hero = Threadline({})
+            with mock.patch.object(sound, "yours", lambda *_: np.concatenate(parts)):
+                samples = hero.sounds(Path("nowhere"))[1]
+            self.assertAlmostEqual(hero.shoots, shoots, delta=0.06)
+            self.assertAlmostEqual(hero.seconds, hero.shoots + WovenSuit.ENDS)
+            self.assertLessEqual(len(samples) / sound.RATE, hero.seconds + 1.01)
+        hero = Threadline({})
+        hero.sounds(Path("nowhere"))
+        self.assertAlmostEqual(hero.shoots, 1.6, delta=0.06)  # its own sound leaves time for the suit
+
+    def test_the_smoke_bursts_when_its_sound_is_loudest(self):
+        from characters import Emberstep
+        part = lambda s, level: np.full((int(s * sound.RATE), 2), level, np.float32)
+        for parts, starts in (((part(1, .5),), 0.05), ((part(.3, .05), part(.5, .6)), 0.35),
+                              ((part(2, .05), part(.5, .6)), 0.05), ((part(.45, .05), part(1, .6)), 0.45)):
+            hero = Emberstep({})
+            with mock.patch.object(sound, "yours", lambda *_: np.concatenate(parts)):
+                samples = hero.sounds(Path("nowhere"))[1]
+            self.assertAlmostEqual(hero.starts, starts, delta=0.06)
+            self.assertAlmostEqual(hero.seconds, hero.starts + hero.LASTS)
+            self.assertLessEqual(len(samples) / sound.RATE, hero.seconds + 1.01)
+
+    def test_the_ring_bursts_when_its_sound_is_loudest(self):
+        from characters import Quartzguard
+        part = lambda s, level: np.full((int(s * sound.RATE), 2), level, np.float32)
+        for parts, bursts in (((part(.3, .6), part(1.1, .1), part(.5, .6)), 1.4), ((part(.5, .6), part(1, .01)), 1.5),
+                              ((part(4, .5),), 1.1), ((part(4, .1), part(.5, .6)), 2.5)):
+            hero = Quartzguard({})
+            with mock.patch.object(sound, "yours", lambda *_: np.concatenate(parts)):
+                samples = hero.sounds(Path("nowhere"))[1]
+            self.assertAlmostEqual(hero.bursts, bursts, delta=0.06)
+            self.assertAlmostEqual(hero.seconds, hero.bursts + CrystalSuit.ENDS)
+            self.assertLessEqual(len(samples) / sound.RATE, hero.seconds + 1.01)
+        hero = Quartzguard({})
+        hero.sounds(Path("nowhere"))
+        self.assertAlmostEqual(hero.bursts, 1.5, delta=0.06)  # its own sound leaves time for the crystal
+
     def test_every_character_has_working_sounds(self):
-        from characters import CHARACTERS
+        from characters import CHARACTERS, SECRET
         import app
         config = app.load_config(*[Path(__file__).parent / "config.toml"] * 2)
         with tempfile.TemporaryDirectory() as folder:
-            for kind in CHARACTERS.values():
+            for kind in (*CHARACTERS.values(), *SECRET.values()):
                 for samples in kind(config).sounds(Path(folder)).values():
                     self.assertEqual(samples.shape[1], 2)
                     self.assertTrue(0.3 < np.abs(samples).max() <= 0.81)
@@ -5871,7 +6064,7 @@ class Menu(unittest.TestCase):
                 self.assertGreater(box, 100 * window.scale)  # however many there are
                 self.assertLess(max(card.winfo_reqheight() for card in window.card.values()), box)
                 self.assertLess(window.picker.winfo_reqheight(), window.main.winfo_reqheight())
-                last = int(np.ceil(len(characters) / window.ACROSS)) - window.DOWN
+                last = int(np.ceil(len(window.known) / window.ACROSS)) - window.DOWN
                 window.bar.winfo_height = lambda: 100 * window.rows  # it's never shown here
                 window._move_cards()
 
@@ -5911,10 +6104,81 @@ class Menu(unittest.TestCase):
                 self.assertEqual((seen(), window.bar.itemcget(window.thumb, "fill")), (last, windows.KNOB))
                 window._light_up(at(1))
                 self.assertEqual(window.bar.itemcget(window.thumb, "fill"), windows.PURPLE)
-                for name in characters:  # you always see the one that you have
+                for name in window.known:  # you always see the one that you have
                     with mock.patch.object(self.app, "choice", name):
                         window.turn_to(window.picker)
-                        self.assertTrue(0 <= [*characters].index(name) // window.ACROSS - seen() < window.DOWN)
+                        self.assertTrue(0 <= window.known.index(name) // window.ACROSS - seen() < window.DOWN)
+
+    CODE = 0x26, 0x26, 0x28, 0x28, 0x25, 0x27, 0x25, 0x27, 0x42, 0x41
+
+    def test_only_the_code_leads_to_the_hidden_page(self):
+        window, app = self.window, self.app
+        app.choose("loki")
+        chosen = lambda: [name for name, card in window.card.items()
+                          if card["highlightbackground"] != window.card["thor"]["highlightbackground"]]
+
+        def enter(keys):
+            for code in keys:
+                self.key(code)
+            return window.page is window.secret
+        for page in window.pages[:3]:
+            window.turn_to(page)
+            for i, code in enumerate(self.CODE):
+                self.assertIs(window.page, page, i)
+                self.key(code)
+            self.assertIs(window.page, window.secret)
+            window.refresh(self.now)
+            self.assertEqual(chosen(), ["loki"])
+            self.key(0x1B)  # Esc goes back
+            self.assertIs(window.page, window.main)
+        shift = 0x10
+        for keys, opens in ((self.CODE[1:], False), (self.CODE[:-1], False), ((*self.CODE[:-2], 0x41, 0x42), False),
+                            (self.CODE[::-1], False), ((*self.CODE[:5], 0x20, *self.CODE[5:]), False),
+                            ((0x26, *self.CODE), True), ((*self.CODE[:-2], shift, 0x42, shift, 0x41), True)):
+            window.turn_to(window.picker)
+            self.assertEqual(enter((0x24, *keys)), opens, keys)
+        window.turn_to(window.settings)
+        window.capture(True)  # now they'd be a new key combination
+        self.assertFalse(enter(self.CODE))
+        self.assertTrue(window.capturing)
+        self.key(0x1B)
+        window.turn_to(window.main)
+        self.assertFalse(enter(self.CODE[-1:]))
+        for name in ("threadline", "emberstep", "quartzguard"):
+            self.assertTrue(enter(self.CODE))
+            window.root.update_idletasks()
+            self.assertAlmostEqual(window.card[name].master.winfo_reqheight(), window.px(120), delta=1)  # like others
+            self.assertLess(window.card[name].winfo_reqheight(), window.px(120) - window.px(9))
+            window.pick(name)
+            window.refresh(self.now)
+            self.assertEqual((window.page, app.choice, chosen()), (window.main, name, [name]))
+            self.assertEqual(window.chosen_name["text"], app.characters[name].name)
+            window.change.invoke()  # none of these is the one that you have, and it still works
+            self.assertIs(window.page, window.picker)
+
+    def test_letters_are_keys_and_not_words(self):
+        words = ctypes.WinDLL("imm32").ImmGetContext
+        words.restype = ctypes.c_void_p
+        self.assertIsNone(words(ctypes.c_void_p(self.window.root.winfo_id())))
+
+    def test_nothing_gives_the_hidden_ones_away(self):
+        from characters import SECRET
+        window, app = self.window, self.app
+        hidden = re.compile("|".join([*SECRET, "secret", "own heroes"]), re.IGNORECASE)
+        self.assertEqual(len([name for name in window.known if name in SECRET]), 0)
+        for name in window.known:
+            app.choose(name)
+            for app.state in ("idle", "live", "leaving"):
+                window.refresh(self.now)
+                parts = [*window.pages[:3]]
+                for part in parts:
+                    parts.extend(part.winfo_children())
+                    for text in [part["text"]] if "text" in part.keys() else []:
+                        self.assertIsNone(hidden.search(str(text)), text)
+        self.assertGreater(len(parts), 80)
+        for file in ("README.md", "CHANGELOG.md", "sounds/CREDITS.md", "config.toml"):
+            text = (Path(__file__).parent / file).read_text(encoding="utf-8")
+            self.assertIsNone(re.search("|".join(SECRET), text, re.IGNORECASE), file)
 
     def test_stop_replaces_the_buttons_and_space_works_on_every_page(self):
         self.app.watcher.video_on = ["Discord"]

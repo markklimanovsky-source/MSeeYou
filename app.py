@@ -32,7 +32,7 @@ import entrance
 import place
 import sound
 import winbits
-from characters import CHARACTERS
+from characters import CHARACTERS, SECRET
 from effect import Room
 from hands import look_at, same_hand, with_hands
 from snap import ClickDetector, measure
@@ -249,7 +249,7 @@ class MSeeYou:
         self.mic_record = DATA / "microphone-level.json"
         put_back(self.mic_record)
         self.voice = None
-        self.characters = {name: kind(config) for name, kind in CHARACTERS.items()}
+        self.characters = {name: kind(config) for name, kind in {**CHARACTERS, **SECRET}.items()}
         self.all_sounds = {name: c.sounds(YOURS) if config["sound"] else {}
                            for name, c in self.characters.items()}
         self.film_file = DATA / "entrance.zip"

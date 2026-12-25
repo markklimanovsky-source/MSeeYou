@@ -836,13 +836,22 @@ def sling_ring(points):
     return 0 if min(index, middle, ring, little) > 0.30 else 1
 
 
+def three_fingers(points, x, y, flat):
+    """The thumb, index and middle finger are out, and the other two are folded. The thumb has to be out in the picture
+    too: with two fingers at the temple, its depth is often wrong. Measured: 1.6 or more, and up to 0.8 for that."""
+    in_space, in_picture = (np.linalg.norm(where[4] - where[17]) / (np.linalg.norm(where[5] - where[17]) + 1e-9)
+                            for where in (points, flat))
+    return bool(sling_ring(points) == 2 and in_space > 1.35 and in_picture > 1.2)
+
+
 class SignDetector:
-    """One hand holds a sign for a moment. It must have been away first. `sign` tells whether a hand shows it."""
+    """One hand holds a sign for a moment. It must have been away first. `sign` tells whether a hand shows it, and it
+    counts after `hold` seconds."""
 
-    HOLD, AWAY, STILL = 0.40, 0.25, 0.8  # seconds, seconds, palm lengths
+    AWAY, STILL = 0.25, 0.8  # seconds, palm lengths
 
-    def __init__(self, sign):
-        self.sign = sign
+    def __init__(self, sign, hold=0.40):
+        self.sign, self.hold = sign, hold
         self.reset()
 
     def reset(self):
@@ -861,7 +870,7 @@ class SignDetector:
         name = min(looks, key=lambda name: apart(looks[name], self.where) if self.where else 0)
         if self.since is None or apart(looks[name], self.where) > self.STILL:
             self.since, self.where = t, looks[name]
-        if self.ready and t - self.since >= self.HOLD:
+        if self.ready and t - self.since >= self.hold:
             self.reset()
             return name
         return None

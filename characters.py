@@ -1,11 +1,12 @@
 """The characters: each has a gesture, sounds, and a way to disappear. One is active at a time.
 
-To add one, write a class like these and put it in CHARACTERS. With `uses_face`, `look` is also told where your face
-is, with `uses_frame` it gets the picture instead, and with both of them (picture, face). With `hears`, the gesture has
-to be heard too. `sure` is for hands that are hard to recognise: how sure it has to be that something is one, and
-`touching` for two that touch each other. `film` is for those that use the one of how you came in, `own` for a picture
-that you can choose, and `draw` can add something to the picture before you leave. If the effect is `waiting` for a
-second gesture, `look` goes on until that comes, and then the sound "then" is played.
+To add one, write a class like these and put it in CHARACTERS. Those in SECRET only show up after a code. With
+`uses_face`, `look` is also told where your face is, with `uses_frame` it gets the picture instead, and with both of
+them (picture, face). With `hears`, the gesture has to be heard too. `sure` is for hands that are hard to recognise:
+how sure it has to be that something is one, and `touching` for two that touch each other. `film` is for those that use
+the one of how you came in, `own` for a picture that you can choose, and `draw` can add something to the picture before
+you leave. If the effect is `waiting` for a second gesture, `look` goes on until that comes, and then the sound "then"
+is played.
 """
 import random
 import time
@@ -20,8 +21,10 @@ from effect import (Bifrost, Dust, Flames, Glass, Glyph, Illusion, OpticBlast, P
 from hands import (BurstDetector, CatchDetector, CrossDetector, FlipDetector, ForeheadDetector, HeartDetector,
                    PalmsDetector, PinchDetector, PullDetector, PunchDetector, RingDetector, SaluteDetector,
                    SignDetector, SlamDetector, SwipeDetector, TearDetector, TempleDetector, TwistDetector, palm_length,
-                   sling_ring, web_sign)
+                   sling_ring, three_fingers, web_sign)
+from smoke import Puff
 from snap import PALM, SnapConfirmer, SnapDetector, measure
+from suits import CrystalSuit, WovenSuit
 
 SOUNDS = Path(__file__).resolve().parent / "sounds"
 PICTURES = SOUNDS.with_name("pictures")
@@ -752,8 +755,113 @@ class Wolverine:
         return Slashes(room, person, side, self.falls, rest=self.rest, path=path, face=face)
 
 
+class Threadline:
+    name = "Threadline"
+    gesture = "Hold up only your index and little finger"
+    farewell = "Don't lose the thread"
+    uses_face = False
+
+    def __init__(self, config):
+        self.pause, self.starts, self.shoots, self.rest = 0.0, 0.05, 1.6, 0.0
+        self.seconds = self.shoots + WovenSuit.ENDS
+        self.detector = SignDetector(web_sign)
+
+    def reset(self):
+        self.detector.reset()
+
+    def look(self, when, hands, heard, listening, face):
+        return self.detector.update(when, hands)
+
+    def sounds(self, yours):
+        """The suit comes first. The web is shot when it's loudest after that."""
+        suit = sound.yours(yours, "threadline")
+        suit = sound.load(SOUNDS / "threadline.wav", trim=False) if suit is None else suit
+        self.shoots = loudest(suit, 1.2, 2.6, self.shoots)
+        self.seconds = self.shoots + WovenSuit.ENDS
+        over = min(len(suit) / sound.RATE, self.seconds + 1.0)
+        self.rest = max(0.0, over - self.seconds)
+        suit = sound.cut(suit, over, 0.5) * min(0.8 / np.abs(suit).max(), 0.25 / sound.levels(suit).max())
+        return {1: suit, -1: suit}
+
+    def effect(self, room, person, side, face):
+        return WovenSuit(room, person, side, self.starts, self.shoots, rest=self.rest, face=face)
+
+
+class Emberstep:
+    name = "Emberstep"
+    gesture = "Hold up your thumb, index and middle finger for a second"
+    farewell = "Gone before the smoke clears"
+    uses_face = False
+
+    LASTS = 1.5  # seconds until the smoke has cleared
+
+    def __init__(self, config):
+        self.pause, self.starts, self.rest = 0.0, 0.05, 0.0
+        self.seconds = self.starts + self.LASTS
+        self.detector = SignDetector(three_fingers, hold=0.8)  # or it counts when you count to three on your fingers
+
+    def reset(self):
+        self.detector.reset()
+
+    def look(self, when, hands, heard, listening, face):
+        return self.detector.update(when, hands)
+
+    def sounds(self, yours):
+        """The smoke bursts out of you when it's loudest, if that's soon enough."""
+        bang = sound.yours(yours, "emberstep")
+        bang = sound.load(SOUNDS / "emberstep.wav") if bang is None else bang
+        level = sound.levels(bang)
+        self.starts = 0.05 + min(float(np.argmax(level[:round(0.5 / sound.STEP)])) * sound.STEP, 0.4)
+        self.seconds = self.starts + self.LASTS
+        over = min(len(bang) / sound.RATE, self.seconds + 1.0)
+        self.rest = max(0.0, over - self.seconds)
+        bang = sound.cut(bang, over, 0.5) * min(0.8 / np.abs(bang).max(), 0.25 / level.max())
+        return {1: bang, -1: bang}
+
+    def effect(self, room, person, side, face):
+        return Puff(room, person, side, self.starts, self.LASTS, rest=self.rest)
+
+
+class Quartzguard:
+    name = "Quartzguard"
+    gesture = "Cross your arms on your chest, fists up"
+    farewell = "Unbreakable. Also, gone"
+    uses_face = False
+    sure = 0.1  # the camera sees these fists from an odd side
+
+    def __init__(self, config):
+        self.pause, self.starts, self.bursts, self.rest = 0.0, 0.05, 1.5, 0.0
+        self.seconds = self.bursts + CrystalSuit.ENDS
+        self.detector = CrossDetector()
+
+    def reset(self):
+        self.detector.reset()
+
+    def look(self, when, hands, heard, listening, face):
+        return self.detector.update(when, hands)
+
+    def sounds(self, yours):
+        """The crystal comes first. The ring bursts out of you when it's loudest after that."""
+        ring = sound.yours(yours, "quartzguard")
+        ring = sound.load(SOUNDS / "quartzguard.wav", trim=False) if ring is None else ring
+        self.bursts = loudest(ring, 1.1, 2.5, self.bursts)
+        self.seconds = self.bursts + CrystalSuit.ENDS
+        over = min(len(ring) / sound.RATE, self.seconds + 1.0)
+        self.rest = max(0.0, over - self.seconds)
+        ring = sound.cut(ring, over, 0.5) * min(0.8 / np.abs(ring).max(), 0.25 / sound.levels(ring).max())
+        return {1: ring, -1: ring}
+
+    def effect(self, room, person, side, face):
+        return CrystalSuit(room, person, side, self.starts, self.bursts, rest=self.rest, face=face)
+
+
 CHARACTERS = {"thanos": Thanos, "loki": Loki, "thor": Thor, "cyclops": Cyclops, "antman": AntMan,
               "torch": HumanTorch, "fantastic": MrFantastic, "invisible": InvisibleWoman,
               "thing": TheThing, "spiderman": SpiderMan, "hulk": Hulk, "panther": BlackPanther, "vision": Vision,
               "captain": CaptainAmerica, "strange": DoctorStrange, "deadpool": Deadpool,
               "wolverine": Wolverine}
+# These three aren't from the MCU. They only show up after a code, so no text may give them away. That's why their
+# sounds are listed here: they're mixes of CC0 recordings from opengameart.org (Mechanical Sounds by BMacZero, Sci-Fi
+# Sounds by Kenney, Steam Release Sounds by bart, 50 and 60 CC0 Sci-Fi SFX and 40 CC0 water / splash / slime SFX by
+# rubberduck, and Muffled Distant Explosion by NenadSimic).
+SECRET = {"threadline": Threadline, "emberstep": Emberstep, "quartzguard": Quartzguard}
