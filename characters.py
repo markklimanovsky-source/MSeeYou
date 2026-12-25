@@ -16,12 +16,12 @@ import cv2
 import numpy as np
 
 import sound
-from effect import (Bifrost, Dust, Flames, Glass, Glyph, Illusion, OpticBlast, Phasing, Portal, Rewind,
-                    Rocks, Shockwave, Shrink, Slashes, Slices, Smash, Stretch, Throw, Web, smoothstep)
+from effect import (Bifrost, Card, CardThrow, Dust, Flames, Glass, Glyph, HeldCard, Illusion, OpticBlast, Phasing,
+                    Portal, Rewind, Rocks, Shockwave, Shrink, Slashes, Slices, Smash, Stretch, Throw, Web, smoothstep)
 from hands import (BurstDetector, CatchDetector, CrossDetector, FlipDetector, ForeheadDetector, HeartDetector,
                    PalmsDetector, PinchDetector, PullDetector, PunchDetector, RingDetector, SaluteDetector,
-                   SignDetector, SlamDetector, SwipeDetector, TearDetector, TempleDetector, TwistDetector, palm_length,
-                   sling_ring, three_fingers, web_sign)
+                   SignDetector, SlamDetector, SwipeDetector, TearDetector, TempleDetector, ThrowDetector,
+                   TwistDetector, palm_length, sling_ring, three_fingers, web_sign)
 from smoke import Puff
 from snap import PALM, SnapConfirmer, SnapDetector, measure
 from suits import CrystalSuit, WovenSuit
@@ -755,6 +755,51 @@ class Wolverine:
         return Slashes(room, person, side, self.falls, rest=self.rest, path=path, face=face)
 
 
+class Gambit:
+    name = "Gambit"
+    gesture = "Hold up two fingers together, then throw the card at the camera"
+    farewell = "Au revoir, mon ami"
+    uses_face, uses_frame = False, True
+    sure = 0.1
+
+    def __init__(self, config):
+        self.pause, self.hits, self.rest = 0.0, CardThrow.HITS, 0.0
+        self.seconds = self.hits + CardThrow.FADES
+        self.detector, self.card = ThrowDetector(), HeldCard(Card())
+
+    def reset(self):
+        self.detector.reset()
+        self.card.reset()
+
+    def look(self, when, hands, heard, listening, frame):
+        since = self.detector.card
+        thrown = self.detector.update(when, hands, frame)
+        looks = self.detector.looks
+        self.card.follow(when, since if thrown else self.detector.card,
+                         looks[-1] if looks and looks[-1].when == when else None)
+        return thrown
+
+    def draw(self, frame, when):
+        """What others see before you leave: the card between your fingers."""
+        return self.card.draw(frame)
+
+    def sounds(self, yours):
+        """The card flies, and hits the camera when it's loudest. It can be heard from the side where you throw it."""
+        burst = sound.yours(yours, "gambit")
+        burst = sound.load(SOUNDS / "gambit.wav", trim=False) if burst is None else burst
+        self.hits = loudest(burst, 0.3, 2.0, self.hits)
+        self.seconds = self.hits + CardThrow.FADES
+        over = min(len(burst) / sound.RATE, self.seconds + 1.0)
+        self.rest = max(0.0, over - self.seconds)
+        burst = sound.cut(burst, over, 0.5) * min(0.8 / np.abs(burst).max(), 0.25 / sound.levels(burst).max())
+        return {1: burst[:, ::-1], -1: burst}
+
+    def effect(self, room, person, side, face):
+        thrown = CardThrow(room, person, side, self.hits, self.card, self.rest)
+        self.card.reset()  # it isn't in your hand any more
+        return thrown
+
+
 class Threadline:
     name = "Threadline"
     gesture = "Hold up only your index and little finger"
@@ -859,7 +904,7 @@ CHARACTERS = {"thanos": Thanos, "loki": Loki, "thor": Thor, "cyclops": Cyclops, 
               "torch": HumanTorch, "fantastic": MrFantastic, "invisible": InvisibleWoman,
               "thing": TheThing, "spiderman": SpiderMan, "hulk": Hulk, "panther": BlackPanther, "vision": Vision,
               "captain": CaptainAmerica, "strange": DoctorStrange, "deadpool": Deadpool,
-              "wolverine": Wolverine}
+              "wolverine": Wolverine, "gambit": Gambit}
 # These three aren't from the MCU. They only show up after a code, so no text may give them away. That's why their
 # sounds are listed here: they're mixes of CC0 recordings from opengameart.org (Mechanical Sounds by BMacZero, Sci-Fi
 # Sounds by Kenney, Steam Release Sounds by bart, 50 and 60 CC0 Sci-Fi SFX and 40 CC0 water / splash / slime SFX by

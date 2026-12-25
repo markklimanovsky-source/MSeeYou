@@ -48,6 +48,9 @@ Held = namedtuple("Held", "when places size drifted both closed")
 Raised = namedtuple("Raised", "when since at size seen")
 # A picture: when it was, the fists in it, a small copy of it, and what has moved in that if a fist was held up
 Shown = namedtuple("Shown", "when fists small moved")
+# A look at the hand that may hold a card: its palm and its two fingertips in the picture, how long its palm is, how
+# many pixels a metre has there, how straight both fingers are, and whether they're held up together
+Grip = namedtuple("Grip", "when at tips size near straight together flat")
 BESIDE = np.stack(np.meshgrid(np.linspace(0.55, 1.35, 9), np.linspace(-0.45, 0.45, 9)), axis=-1).reshape(-1, 2)
 WITHIN = np.stack(np.meshgrid(np.linspace(-0.3, 0.3, 7), np.linspace(-0.3, 0.3, 7)), axis=-1).reshape(-1, 2)
 
@@ -131,6 +134,16 @@ def in_front(frame, flat, corner, wide, spot):
                      round(0.25 * size), cv2.LINE_AA, 3)
             cv2.fillPoly(shape, [_eighths(line - corner)], 255, cv2.LINE_AA, 3)
     return shape
+
+
+def one_finger(frame, flat, tip):
+    """What one finger covers, from 0 to 255, and where the corner of that mask is in the picture."""
+    line, _ = _outline(frame, flat[tip - 3:tip + 1], THICK * palm_length(flat))
+    corner = np.floor(line.min(axis=0)).astype(int) - 2
+    wide, high = np.ceil(line.max(axis=0)).astype(int) + 3 - corner
+    mask = np.zeros((high, wide), np.uint8)
+    cv2.fillPoly(mask, [_eighths(line - corner)], 255, cv2.LINE_AA, 3)
+    return mask, corner
 
 
 def _outline(frame, joints, half):
@@ -1851,3 +1864,186 @@ class SwipeDetector:
             fronts.append(there.max() if len(there) else 0.0)
             backs.append(there.min() if len(there) else np.inf)
         return max(fronts), way, cone, fronts, backs
+
+
+def nearness(points, flat):
+    """How many pixels a metre has where this hand is, however it's turned."""
+    points, flat = points[:, :2] - points[:, :2].mean(axis=0), flat - flat.mean(axis=0)
+    return float(np.sqrt((flat * flat).sum() / ((points * points).sum() + 1e-12)))
+
+
+class ThrowDetector:
+    """Two fingers are held up close together, and after a moment there's a card between them. Then the hand throws it
+    at the camera. It's closer afterwards, or it only flicks the card, so its fingertips move and the palm doesn't.
+    Often it's too close to be recognised, or too blurred, but then a lot of the picture gets the colour of the hand.
+    None of this is true for a hand that's only lowered, and that can be just as quick."""
+
+    TOGETHER = 0.45  # palm lengths between both fingertips at most, or it's a V
+    HOLD, STILL, SHARE = 0.30, 0.6, 0.6  # seconds until there's a card, how far the hand may drift meanwhile, and how
+    # many of the pictures have to show both fingers
+    CALM, COMES = 0.35, 1.12  # how far it moves in a tenth of a second at most while it only holds the card, and how
+    # much closer it comes
+    CREEPS, SURELY = 0.45, 0.20  # how far it can be from where it was held and be held still, and if it's further,
+    # after how many seconds it's held there
+    READY = 0.25  # seconds that the card has to be there before it can be thrown
+    LATE = 0.60  # seconds from then until the throw has ended, at most
+    FAR, FAST = 0.9, 2.5  # how far the palm or the fingertips go at least, together with how much closer they come, and
+    # how many palm lengths a second that is
+    STAYS, DRIFT = 0.06, 0.5  # seconds that the hand is seen there afterwards, and how far it may move meanwhile
+    CLOSER, CLOSE, FIST = 1.18, 1.6, 1.35  # how much closer it is, how much is enough however far it has moved, and how
+    # much if its fingers seem folded
+    MOVES, GOES, DOWN = 0.4, 1.2, 1.4  # how far its palm has moved then. If it's further, its colour has to be there,
+    # and more of it if it has gone down this far
+    FLICKS, STRAIGHT = 0.8, 0.80  # how much further than the palm the fingertips go in a flick, and how straight both
+    # fingers still are
+    LOW = 0.93  # how far down the picture its palm can be, from 0 to 1. Further down it's being lowered
+    ANY, SOME, MUCH = 0.15, 0.45, 0.14  # how much gets its colour, in hands. The last one is if it isn't seen: then
+    # it's that times the seconds that it can be seen
+    UNSEEN = 0.16  # seconds without seeing it until only its colour counts
+    SAME = 1.0  # hands closer than this to where the other one was are the other one
+    SMALL = 160, 90  # pixels of the pictures to compare
+    CHANGED = 14  # how much a pixel must change, from 0 to 255
+    AROUND = 5.0  # how far away from its place its colour can be
+
+    def __init__(self):
+        self._tones(np.zeros((9, 16, 3), np.uint8))  # the first time takes long
+        self.reset()
+
+    def reset(self):
+        self.looks, self.others, self.colour = [], [], []
+        self.since = self.card = self.held = self.calm = self.before = None
+        self.pictures = 0
+
+    def update(self, t, hands, frame):
+        """Returns the name of the hand that has thrown its card, or "gone" if it isn't seen, or None. `card` is since
+        when there's one, `held` is the last look at the hand while it held it calmly, and `looks` are all of them."""
+        seen = {name: self._look(t, *hand) for name, hand in hands.items()}
+        self.looks = [one for one in self.looks if t - one.when < 0.8]
+        if self.card is None:
+            if any(one.together for one in seen.values()) or self.looks:
+                self._wait(t, [one for one in seen.values() if one.together], frame)
+            return None
+        one = self._same(t, list(seen.values()))
+        if self._holds(t, one):
+            self._remember(one, self._small(frame))
+            return None
+        self.colour.append((t, self._new_colour(self._small(frame))))
+        if t - self.card > self.READY and self._thrown(t):
+            name = next((name for name, other in seen.items() if other is one), "gone")
+            self.reset()
+            return name
+        if t - self.held.when > self.LATE:
+            self.reset()
+        return None
+
+    def _look(self, t, points, x, y, flat):
+        size = palm_length(flat)
+        together = sling_ring(points) == 2 and np.linalg.norm(flat[8] - flat[12]) < self.TOGETHER * size
+        return Grip(t, flat[list(PALM)].mean(axis=0), flat[[8, 12]].mean(axis=0), size, nearness(points, flat),
+                    min(straightness(points, finger) for finger in FINGERS[:2]), bool(together), flat)
+
+    def _wait(self, t, seen, frame):
+        """Until there's a card."""
+        self.pictures += 1
+        if not seen:
+            return
+        one = min(seen, key=lambda one: self._apart(one, self.looks[-1])) if self.looks else seen[0]
+        if not self.looks or t - self.looks[-1].when > 0.2 or self._apart(one, self.looks[0]) > self.STILL:
+            self.since, self.looks, self.pictures = t, [], 1
+        self.looks.append(one)
+        if t - self.since >= self.HOLD and len(self.looks) >= self.SHARE * self.pictures \
+                and all(self._apart(one, other) < self.CALM / 2 for other in self.looks if t - other.when < 0.17):
+            self.card = t
+            self._remember(one, self._small(frame))
+
+    @staticmethod
+    def _apart(one, other):
+        return np.linalg.norm(one.at - other.at) / one.size
+
+    def _same(self, t, seen):
+        """The hand that has the card. The other one stays where it was."""
+        last = self.looks[-1] if self.looks else self.held
+        self.others = [other for other in self.others if t - other.when < 0.6]
+        mine = [one for one in seen if all(self._apart(one, other) > self.SAME for other in self.others)
+                and self._apart(last, one) < 1.2 + 40 * (t - last.when)]
+        one = min(mine, key=lambda one: self._apart(last, one), default=None)
+        if one:
+            self.looks.append(one)
+            if one.together:
+                self.others += [other for other in seen if other is not one]
+        return one
+
+    def _holds(self, t, one):
+        """Whether it only holds the card now. If it has moved quickly before that, it's not clear right away."""
+        lately = [other for other in self.looks if t - other.when < 0.12]
+        if one is None or not one.together or len(lately) < 2 \
+                or any(max(self._apart(one, other), 0.8 * np.linalg.norm(one.tips - other.tips) / one.size)
+                       > self.CALM or one.near > self.COMES * other.near for other in lately):
+            self.calm = None
+            return False
+        self.calm = self.calm or t
+        moved = max(self._apart(self.held, one), 0.8 * np.linalg.norm(one.tips - self.held.tips) / self.held.size)
+        return moved < self.CREEPS and one.near < self.CLOSER * self.held.near \
+            or t - self.calm > self.SURELY or t - self.card < self.READY
+
+    def _thrown(self, t):
+        held, now = self.held, self.looks[-1]
+        late = [one for one in self.looks if one.when > held.when and t - one.when < self.STAYS + 0.045]
+        colour = max((much for when, much in self.colour if t - when < self.STAYS + 0.045), default=0)
+        if now.when == t and t - late[0].when >= self.STAYS and all(self._apart(now, one) < self.DRIFT for one in late):
+            palm, tips = now.at - held.at, now.tips - held.tips
+            closer, moved = min(one.near for one in late) / held.near, np.linalg.norm(palm) / held.size
+            far = max(moved, np.linalg.norm(tips) / held.size) + max(0, closer - 1)
+            if far < max(self.FAR, self.FAST * (late[0].when - held.when)) or now.at[1] > self.LOW * HEIGHT:
+                return False
+            folded = max(one.straight for one in late) < 0.75
+            if closer > (self.FIST if folded else self.CLOSER) and moved > self.MOVES \
+                    and (moved < self.GOES or closer > self.CLOSE or colour > self.ANY) \
+                    and (palm[1] < self.DOWN * held.size or closer > self.CLOSE or colour > self.SOME):
+                return True
+            flicks = min(np.linalg.norm(one.tips - held.tips - one.at + held.at) for one in late) / held.size
+            return closer > 0.9 and moved < 1.5 and flicks > self.FLICKS \
+                and min(one.straight for one in late) > self.STRAIGHT
+        if t - now.when < self.UNSEEN and now.near < 1.3 * held.near:
+            return False  # it's still there, and not closer
+        times = [held.when, *(when for when, _ in self.colour)]
+        return colour > 0.3 and sum(much * (when - before) for before, (when, much) in zip(times, self.colour)
+                                    if t - when < 0.3) > self.MUCH
+
+    def _small(self, frame):
+        return cv2.blur(cv2.resize(frame, self.SMALL, interpolation=cv2.INTER_AREA), (3, 3))
+
+    @staticmethod
+    def _tones(small):
+        """Its colours, in which light counts less."""
+        return cv2.cvtColor(small, cv2.COLOR_BGR2LAB).astype(np.float32) * (0.45, 1, 1)
+
+    def _remember(self, one, small):
+        """The hand is held here now. Keep its colour, and what the rest of the picture looks like."""
+        self.held, self.colour, self.before = one, [], None
+        flat, size, tones = one.flat * self.SMALL[0] / WIDTH, one.size * self.SMALL[0] / WIDTH, self._tones(small)
+        palm, hand, near = (np.zeros(small.shape[:2], np.uint8) for _ in range(3))
+        cv2.fillConvexPoly(palm, cv2.convexHull(np.int32(np.round(flat[list(PALM)]))), 1)
+        if palm.sum() < 6:
+            return
+        inside = tones[palm > 0]
+        tone = np.median(inside, axis=0)
+        wide = max(7.0, 1.6 * float(np.median(np.linalg.norm(inside - tone, axis=1))))
+        outline = cv2.convexHull(np.int32(np.round(flat)))
+        cv2.fillConvexPoly(hand, outline, 1)
+        arm = (flat[0] - flat[9]) / (np.linalg.norm(flat[0] - flat[9]) + 1e-6)
+        elbow = flat[0] + 80 * np.array([0.7 * arm[0], max(arm[1], 0.8)])  # it's lowered along its own arm
+        cv2.line(hand, *(tuple(int(n) for n in at) for at in (flat[0], elbow)), 1, max(1, int(1.2 * size)))
+        hand = cv2.dilate(hand, np.ones((3, 3), np.uint8), iterations=max(1, int(0.45 * size)))
+        cv2.circle(near, tuple(int(n) for n in one.at * self.SMALL[0] / WIDTH), int(self.AROUND * size), 1, -1)
+        place = (near > 0) & (hand == 0) & (np.linalg.norm(tones - tone, axis=2) > wide)
+        self.before = small.astype(np.int16), tone, wide, place, max(20.0, 1.25 * cv2.contourArea(outline))
+
+    def _new_colour(self, small):
+        """How much of the picture has got the hand's colour since then, in hands."""
+        if self.before is None:
+            return 0.0
+        before, tone, wide, place, size = self.before
+        new = place & (np.abs(small - before).max(axis=2) > self.CHANGED)
+        new &= np.linalg.norm(self._tones(small) - tone, axis=2) < wide
+        return float(cv2.morphologyEx(new.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)).sum() / size)

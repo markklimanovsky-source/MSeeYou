@@ -23,15 +23,15 @@ import place
 import sound
 import voice
 import winbits
-from effect import (Bifrost, Dust, Flames, Glass, Glyph, Illusion, OpticBlast, Phasing, Portal, Rewind, Rocks,
-                    Room, Shield, Shockwave, Shrink, Skin, Slashes, Slices, Smash, Stretch, Throw, Vanishing,
-                    Web, irises)
+from effect import (Bifrost, Card, CardThrow, Dust, Flames, Glass, Glyph, HeldCard, Illusion, OpticBlast, Phasing,
+                    Portal, Rewind, Rocks, Room, Shield, Shockwave, Shrink, Skin, Slashes, Slices, Smash, Stretch,
+                    Throw, Vanishing, Web, irises)
 from entrance import Entrance, Film
-from hands import (FINGERS, BurstDetector, CatchDetector, CrossDetector, FlipDetector, ForeheadDetector,
+from hands import (FINGERS, BurstDetector, CatchDetector, CrossDetector, FlipDetector, ForeheadDetector, Grip,
                    HeartDetector, HeldHand, PalmsDetector, PinchDetector, PullDetector, PunchDetector,
                    RingDetector, SaluteDetector, SignDetector, SlamDetector, SwipeDetector, TearDetector,
-                   TempleDetector, TurningHand, TwistDetector, in_front, palm_length, pointing, reach, sling_ring,
-                   straightness, three_fingers, web_sign, with_hands)
+                   TempleDetector, ThrowDetector, TurningHand, TwistDetector, in_front, nearness, palm_length,
+                   pointing, reach, sling_ring, straightness, three_fingers, web_sign, with_hands)
 from smoke import Puff
 from snap import ClickDetector, SnapConfirmer, SnapDetector, measure
 from suits import CrystalSuit, WovenSuit
@@ -1734,6 +1734,113 @@ class Rings(unittest.TestCase):
             self.assertEqual(self.when(going_round(), fps=fps, bent=self.OPEN), [], fps)  # an open hand
 
 
+def pinched(x=0.7, y=0.5, size=1100, forward=0, bent=(0, 0, 0.95, 0.95), apart=0.0, name="Right", **how):
+    """A hand that holds a card between two fingers, with its palm at this place. `forward` is how many degrees they
+    lean towards the camera."""
+    points, *_ = two_up(apart, bent, left=name == "Left", **how)["Left" if name == "Left" else "Right"]
+    a = np.radians(forward)
+    points = points @ np.array([[1, 0, 0], [0, np.cos(a), -np.sin(a)], [0, np.sin(a), np.cos(a)]]).T
+    flat = points[:, :2] * size
+    flat = np.float32(flat - flat[[0, 5, 9, 13, 17]].mean(axis=0) + (x * 1280, y * 720))
+    return points, flat[0, 0] / 1280, flat[0, 1] / 720, flat
+
+
+def throwing(seconds=0.3, start=(0.70, 0.45), to=(0.62, 0.55), near=1.8, forward=0, name="Right", size=1100,
+             tilts=(0, 0), at=0.9, **how):
+    """It's held up, and `at` that moment it's thrown. Then the hand is this many times as near."""
+    def motion(t):
+        u = ease(t, at, seconds)
+        x, y = np.add(start, np.subtract(to, start) * u)
+        lean = tilts[0] + (tilts[1] - tilts[0]) * u
+        return {name: pinched(x, y, size * near ** u, forward * u, tilt=lean, name=name, **how)}
+    return motion
+
+
+class CardThrows(unittest.TestCase):
+    """`motion` gives where your hands are at each moment."""
+    detector, times = ThrowDetector, Slams.times
+    THROWS = {
+        "pushing it away": {},
+        "like a dart": dict(start=(0.70, 0.35), to=(0.62, 0.62), near=1.9, forward=60),
+        "with your left hand": dict(start=(0.30, 0.45), to=(0.38, 0.50), name="Left"),
+        "with the back of your hand": dict(turned=180, near=1.7),
+        "from beside your head": dict(start=(0.62, 0.30), to=(0.70, 0.60), near=2.0, forward=45),
+        "like a frisbee": dict(start=(0.62, 0.50), to=(0.72, 0.50), near=1.6, tilts=(-50, 30)),
+    }
+
+    def test_a_throw_counts_once_when_it_ends(self):
+        for what, how in self.THROWS.items():
+            for seconds, size, fps in ((0.2, 1100, 30), (0.3, 800, 30), (0.3, 1300, 15), (0.4, 1100, 10)):
+                found = self.times(throwing(seconds, size=size, **how), fps, 1.9)
+                self.assertEqual(len(found), 1, (what, seconds, size, fps))
+                self.assertLess(abs(found[0] - 0.9 - seconds), 0.12 + 1 / fps, (what, seconds, size, fps))
+
+    def test_a_hand_that_nobody_recognises_afterwards(self):
+        """That's often so if it's close to the camera. But then a lot of the picture has its colour."""
+        for what, how in self.THROWS.items():
+            if "head" in what:
+                continue  # it ends in front of your own arm, and lowering it looks the same
+            for seconds, fps in ((0.2, 30), (0.3, 30), (0.3, 15)):
+                found = self.times(throwing(seconds, **{**how, "near": 2.2}), fps, 1.9, seen=lambda t: t < 0.93)
+                self.assertEqual(len(found), 1, (what, seconds, fps))
+                self.assertLess(found[0] - 0.9 - seconds, 0.25, (what, seconds, fps))
+
+    def test_only_flicking_it(self):
+        """Then your palm stays where it is, and only your fingers point at the camera in the end."""
+        for turned in (0, 180):
+            for fps in RATES:
+                motion = throwing(0.15, to=(0.70, 0.47), near=1.1, forward=80, turned=turned)
+                self.assertEqual(len(self.times(motion, fps, 1.9)), 1, (turned, fps))
+
+    OTHERS = {
+        "holding it": lambda t: {"Right": pinched()},
+        "holding it while you talk": lambda t: {
+            "Right": pinched(0.7 + 0.01 * np.sin(5 * t), 0.5 + 0.02 * np.sin(8 * t))},
+        "lowering it": throwing(0.2, to=(0.70, 1.35), near=1.0),
+        "lowering it to one side": throwing(0.25, to=(0.90, 1.35), near=1.0),
+        "lowering it onto the table": throwing(0.3, to=(0.60, 0.97), near=1.15, forward=40),
+        "moving it aside": throwing(0.3, to=(0.42, 0.45), near=1.0),
+        "coming closer slowly": throwing(1.5, near=1.6),
+        "a fist": lambda t: {"Right": pinched(bent=(ease(t, 0.9, 0.2),) * 2 + (0.95, 0.95))},
+        "opening your hand": lambda t: {"Right": pinched(bent=(0, 0) + (0.95 - 0.95 * ease(t, 0.9, 0.2),) * 2)},
+        "a V": throwing(apart=40),
+        "one finger": throwing(bent=(0, 0.95, 0.95, 0.95)),
+        "an open hand": throwing(bent=(0, 0, 0, 0)),
+        "a fist all the time": throwing(bent=(0.95, 0.95, 0.95, 0.95)),
+        "before there's a card": throwing(at=0.15),
+        "the other hand comes": lambda t: {
+            "Right": pinched(), "Left": pinched(0.35, 1.2 - 0.7 * ease(t, 0.9, 0.2), 1600, name="Left")},
+        "your other hand has always been there": lambda t: {
+            "Right": pinched(0.70, 0.45 + 0.9 * ease(t, 0.9, 0.2)), "Left": pinched(0.40, 0.5, 1700, name="Left")},
+    }
+
+    def test_other_movements_do_nothing(self):
+        for what, motion in self.OTHERS.items():
+            for fps, blurs in ((30, True), (15, True), (10, True), (30, False)):
+                found = self.times(motion, fps, 2.6 if "slowly" in what else 1.9, blurs)
+                self.assertEqual(found, [], (what, fps, blurs))
+
+    def test_losing_sight_of_it_is_not_a_throw(self):
+        for what in ("holding it", "lowering it", "lowering it to one side", "a fist", "opening your hand"):
+            for fps in (30, 15):
+                found = self.times(self.OTHERS[what], fps, 1.9, seen=lambda t: t < 0.93)
+                self.assertEqual(found, [], (what, fps))
+
+    def test_the_card_is_there_after_a_moment(self):
+        for motion, comes in ((throwing(at=9), True), (throwing(at=9, apart=40), False),
+                              (throwing(at=9, bent=(0, 0.95, 0.95, 0.95)), False),
+                              (lambda t: {"Right": pinched(0.4 + 0.5 * t)}, False)):  # not while it's still moving
+            detector, since = ThrowDetector(), []
+            for i in range(20):
+                hands = motion(i / FPS)
+                self.assertIsNone(detector.update(i / FPS, hands, arms(hands)))
+                since.append(detector.card)
+            self.assertEqual(since[-1] is not None, comes)
+            if comes:
+                self.assertAlmostEqual(since[-1], ThrowDetector.HOLD, delta=0.05)
+                self.assertEqual(detector.looks[-1].when, 19 / FPS)
+
+
 def knob(angle, turned=180, curl=0.3, x=0.7, y=0.45, left=False, size=1100, bent=None):
     """A hand in front of the camera that has turned this many degrees, clockwise in the picture. It turns about the
     middle of its palm, which is at x and y."""
@@ -1842,6 +1949,8 @@ class Distances(unittest.TestCase):
     ONE_HAND = Flips, Catches, Bursts, Pinches, Temples, Foreheads, Salutes, Signs, Doorknobs
     BOTH = Pulls, Punches, Palms, Crosses, Hearts, Rings
     SWIPES = Swipes("test_a_swipe_counts_once_when_it_ends"), Swipes("test_other_movements_do_nothing")
+    THROWS = [CardThrows(name) for name in ("test_a_throw_counts_once_when_it_ends", "test_only_flicking_it",
+                                            "test_other_movements_do_nothing")]
 
     def again(self, nearer, cases):
         middle = np.float32([640, 360])
@@ -1863,7 +1972,7 @@ class Distances(unittest.TestCase):
                                                      *map(seen, more))
         for detector in (HeldHand, PullDetector, PunchDetector, PalmsDetector, TempleDetector,
                          ForeheadDetector, SaluteDetector, SignDetector, CrossDetector, HeartDetector,
-                         RingDetector, TwistDetector, SwipeDetector):
+                         RingDetector, TwistDetector, SwipeDetector, ThrowDetector):
             patch = mock.patch.object(detector, "update", update(detector.update))
             patch.start()
             self.addCleanup(patch.stop)
@@ -1891,6 +2000,12 @@ class Distances(unittest.TestCase):
 
     def test_swipes_from_closer(self):  # twice as close, and it would leave the picture
         self.again(1.6, self.SWIPES)
+
+    def test_a_card_from_twice_as_far_away(self):
+        self.again(0.5, self.THROWS)
+
+    def test_a_card_from_closer(self):
+        self.again(1.5, self.THROWS)
 
 
 class Clicks(unittest.TestCase):
@@ -3510,6 +3625,143 @@ class Slashed(unittest.TestCase):
             for j, path in enumerate((None, self.LEFT, self.UP)):
                 effect = Slashes(room, who, (-1) ** j, seed=i + 7 * j, path=path)
                 self.run_through(effect, frame, (0.1, 1 / 12, 0.4, 1 / FPS)[(i + j) % 4])
+
+
+class Cards(unittest.TestCase):
+    """The card in your hand, and how it flies."""
+
+    def held(self, *hands, frame=None, dt=1 / FPS):
+        """The card after it was held like this, each time for one picture, and what others saw last."""
+        frame, card = scene()[1] if frame is None else frame, HeldCard(Card())
+        for i, hand in enumerate(hands):
+            card.follow(i * dt, 0.0 if hand is not False else None, hand and self.grip(i * dt, hand))
+            shown = card.draw(frame)
+        return card, shown
+
+    @staticmethod
+    def grip(t, hand):
+        points, _, _, flat = hand
+        return Grip(t, flat[[0, 5, 9, 13, 17]].mean(axis=0), flat[[8, 12]].mean(axis=0), palm_length(flat),
+                    nearness(points, flat), min(straightness(points, finger) for finger in FINGERS[:2]), True, flat)
+
+    def test_it_is_between_your_fingertips(self):
+        room, frame, _ = scene()
+        before = frame.copy()
+        for x, y, size, tilt, turned in ((0.7, 0.6, 1100, 0, 0), (0.3, 0.5, 700, 25, 180), (0.5, 0.75, 1800, -30, 0)):
+            hand = pinched(x, y, size, tilt=tilt, turned=turned)
+            card, shown = self.held(*[hand] * 30, frame=frame)
+            np.testing.assert_array_equal(frame, before)
+            tips, knuckles = hand[3][[8, 12]].mean(axis=0), hand[3][[5, 9]].mean(axis=0)
+            up = (tips - knuckles) / np.linalg.norm(tips - knuckles)
+            self.assertGreater((card.at - tips) @ up, 0.1 * card.tall)  # above them, and it goes on in their direction
+            self.assertLess(abs((card.at - tips) @ (-up[1], up[0])), 0.05 * card.tall)
+            self.assertAlmostEqual(card.tall / palm_length(hand[3]), 1.05, delta=0.2)
+            changed = np.abs(shown.astype(int) - frame).max(axis=2) > 40
+            places = np.mean(np.nonzero(changed)[::-1], axis=1)
+            self.assertLess(np.linalg.norm(places - card.at), 0.12 * card.tall)
+            self.assertGreater(changed.sum(), 0.6 * 0.7 * card.tall ** 2)
+
+    def test_one_finger_is_in_front_of_it(self):
+        """The other one is behind it."""
+        frame = np.full((720, 1280, 3), 110, np.uint8)
+        hand = pinched(0.5, 0.7, 1500)
+        for finger in (8, 12):
+            for a, b in zip(hand[3][finger - 3:finger], hand[3][finger - 2:finger + 1]):
+                cv2.line(frame, *(tuple(int(n) for n in at) for at in (a, b)), (60, 90, 150), 32, cv2.LINE_AA)
+        card, _ = self.held(*[hand] * 3, frame=frame)
+        shown = card.card.corners(card.at, card.tall, card.turn, squash=card.squash)
+        covers = lambda at: cv2.pointPolygonTest(shown, (float(at[0]), float(at[1])), True)
+        card.there, card.charge, card.front = 1.0, 0.0, hand[3]  # without light, or your fingers would change too
+        picture = card.draw(frame)
+        for finger, there in ((8, True), (12, False)):
+            at = hand[3][finger] + 0.1 * (hand[3][finger - 1] - hand[3][finger])
+            self.assertGreater(covers(at), 3)
+            x, y = np.round(at).astype(int)
+            self.assertEqual(np.abs(picture[y, x].astype(int) - frame[y, x]).max() < 30, there, finger)
+
+    def test_it_gets_charged_and_goes_away_again(self):
+        _, frame, _ = scene()
+        pink = lambda shown: float((shown.astype(int) - frame)[..., [0, 2]].clip(0).sum())
+        hand = pinched(0.75, 0.6)
+        card, _ = self.held(hand)
+        self.assertEqual(card.charge, 0)
+        light = [pink(self.held(*[hand] * n, frame=frame)[1]) for n in (8, 18, 32)]
+        self.assertTrue(light[0] < light[1] < light[2], light)
+        for gone in (None, False):  # it's put away, or nobody sees your hand any more
+            card, shown = self.held(*[hand] * 20, *[gone] * 16, frame=frame)
+            self.assertEqual(card.there, 0)
+            self.assertIs(shown, frame)
+        card = HeldCard(Card())
+        self.assertIs(card.draw(frame), frame)
+
+    def test_one_wrong_look_does_not_move_it(self):
+        right, wrong = pinched(0.7, 0.6), pinched(0.7, 0.6, forward=75)
+        steady, _ = self.held(*[right] * 12)
+        for looks, moves in (([wrong, right], False), ([wrong] * 4, True)):
+            card, _ = self.held(*[right] * 10, *looks)
+            self.assertEqual(np.linalg.norm(card.at - steady.at) > 0.2 * steady.tall, moves)
+
+    def test_it_never_leaves_the_picture_before_it_is_thrown(self):
+        for x, y in ((0.7, 1.3), (1.2, 0.5), (0.5, -0.6)):
+            way = [pinched(0.6 + (x - 0.6) * u, 0.5 + (y - 0.5) * u) for u in np.linspace(0, 0.5, 5)]
+            card, _ = self.held(*[pinched(0.6, 0.5)] * 9, *way, *[None] * 8)
+            self.assertTrue(np.all((card.at > 0) & (card.at < (1280, 720))), (x, y, card.at))
+
+    def run_through(self, effect, frames, dt=1 / FPS):
+        """Every picture by when it's shown, and how long each took. `frames` gives the webcam's picture at a time."""
+        shown, times = {}, []
+        with np.errstate(invalid="raise", divide="raise", over="raise"):
+            while not effect.finished:
+                self.assertLess(effect.clock, 6)
+                self.assertFalse(effect.needs_person or effect.needs_face)
+                start = time.perf_counter()
+                picture = effect.step(frames(effect.clock), None, dt)
+                times.append(1000 * (time.perf_counter() - start))
+                self.assertEqual((picture.shape, picture.dtype), (effect.room.shape, np.uint8))
+                if effect.clock >= effect.seconds:
+                    np.testing.assert_array_equal(picture, effect.room)
+                shown[effect.clock - effect.hits] = picture
+        return lambda when: shown[min(shown, key=lambda other: abs(other - when))], times
+
+    def test_it_leaves_your_hand_and_comes_closer(self):
+        room, frame, mask = scene()
+        before = frame.copy()
+        for x, side in ((0.72, 1), (0.25, -1)):
+            card, _ = self.held(*[pinched(x, 0.5)] * 30)
+            at, times = self.run_through(CardThrow(room, mask, side, held=card, seed=1), lambda t: frame)
+            print(f"\n  card: {np.median(times):.1f} ms typical, {max(times):.1f} ms worst")
+            np.testing.assert_array_equal(frame, before)
+            new = lambda when: np.abs(at(when).astype(int) - frame).max(axis=2) > 70
+            self.assertLess(np.linalg.norm(np.mean(np.nonzero(new(-0.57))[::-1], axis=1) - card.at), 0.35 * card.tall)
+            much = [new(when).mean() for when in (-0.57, -0.4, -0.2, -0.1, -0.03)]
+            self.assertTrue(np.all(np.diff(much) > 0), much)
+            self.assertLess(much[0], 0.02)
+            self.assertGreater(much[-1], 0.9)  # it covers everything when it hits
+            self.assertGreater(at(0.03).mean(axis=(0, 1))[[0, 2]].min(), 220)  # and everything is pink then
+
+    def test_you_are_gone_when_it_bursts(self):
+        room, frame, mask = scene()
+        other = 255 - frame
+        same, _ = self.run_through(CardThrow(room, mask, 1, seed=1), lambda t: frame)
+        moved, _ = self.run_through(CardThrow(room, mask, 1, seed=1), lambda t: frame if t < 0.55 else other)
+        for when in (0.02, 0.1, 0.3, 0.6, 0.9):
+            np.testing.assert_array_equal(same(when), moved(when))
+        self.assertLess(np.abs(same(0.9).astype(int) - room).mean(), 1.5)
+
+    def test_nothing_is_left_when_it_ends(self):
+        room, frame, mask = scene()
+        for seed, hits in enumerate((0.35, 0.6, 1.5)):
+            effect = CardThrow(room, mask, (-1) ** seed, hits, seed=seed, rest=0.3)
+            at, _ = self.run_through(effect, lambda t: frame, 0.02)
+            self.assertLess(np.abs(at(effect.FADES - 0.03).astype(int) - room).max(), 12, hits)
+
+    def test_slow_steps_and_from_anywhere(self):
+        room, frame, mask = scene()
+        for i, (x, y, size) in enumerate(((0.5, 0.5, 1100), (0.02, 0.1, 500), (0.98, 0.95, 3000), (0.5, 1.05, 1500),
+                                          (0.7, 0.4, 250))):
+            card, _ = self.held(*[pinched(x, y, size, forward=80 * (i % 2))] * 9, None)
+            for dt in (0.1, 1 / 12, 0.4, 1 / FPS):
+                self.run_through(CardThrow(room, mask, (-1) ** i, held=card, seed=i), lambda t: frame, dt)
 
 
 class Portals(unittest.TestCase):
@@ -5261,6 +5513,67 @@ class Leaving(unittest.TestCase):
                 file.writeframes(np.round(20000 * tone).astype("<i2").tobytes())
             wolverine.sounds(Path(folder))
             self.assertAlmostEqual(wolverine.falls, 0.7, delta=0.08)
+
+    def throw_card(self, seen=True, lower=False):
+        """You hold up two fingers, and then you throw the card, or you only `lower` them. Your hand is too close to be
+        recognised afterwards without `seen`."""
+        motion, begun = throwing(0.2, **(dict(to=(0.70, 1.35), near=1.0) if lower else dict(near=2.0))), self.now
+        for _ in range(round(1.5 * FPS)):
+            t = self.now + 1 / FPS - begun
+            hands = motion(t)
+            self.frame = cv2.resize(arms(hands), (1280, 720))
+            self.app.eyes.hands.side_effect = lambda frame: hands if t < 0.93 or seen and t > 1.07 else {}
+            self.run_for(1 / FPS)
+            if t < 0.85:
+                self.card_seen = self.card_seen or np.abs(self.app.shown.astype(int) - self.frame).max() > 60
+
+    def test_gambit_leaves_with_a_card(self):
+        app = self.app
+        for seen in (True, False):
+            self.presses.clear()
+            app.watcher.video_on = ["Discord"]
+            for name, how, lower, state in (("wolverine", (0.1, False), False, "live"),
+                                            ("gambit", (0.1, False), True, "live"),
+                                            ("gambit", (0.1, False), False, "leaving")):
+                app.pick(name)
+                app.eyes.look_for_hands.assert_called_with(*how)
+                self.card_seen = False
+                self.throw_card(seen, lower)
+                self.assertEqual((app.state, self.presses), (state, []))
+                self.assertEqual(self.card_seen, name == "gambit")  # the others see it too
+            self.assertIsInstance(app.effect, CardThrow)
+            self.assertIs(app.effect.card, app.character.card.card)  # it isn't drawn again
+            self.assertGreater(app.effect.at[0], 640)  # it starts where your hand is
+            self.assertGreater(app.effect.charge, 0.2)
+            self.run_for(6)
+            self.assertEqual((app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
+            self.assertIsNone(app.character.card.at)  # and it's away for the next time
+
+    def test_the_card_bursts_with_its_sound(self):
+        from characters import CHARACTERS
+        import app
+        config = app.load_config(*[Path(__file__).parent / "config.toml"] * 2)
+        room, frame, mask = scene()
+        with tempfile.TemporaryDirectory() as folder:
+            gambit = CHARACTERS["gambit"](config)
+            samples = gambit.sounds(Path(folder))
+            np.testing.assert_array_equal(samples[1], samples[-1][:, ::-1])
+            first = np.square(samples[1][:round(0.1 * sound.RATE)]).sum(axis=0)
+            self.assertGreater(first[1] / first[0], 1.2)  # it leaves your hand on this side
+            self.assertAlmostEqual(gambit.hits, 0.6, delta=0.03)
+            self.assertAlmostEqual(gambit.seconds, gambit.hits + CardThrow.FADES)
+            for side in (1, -1):  # without a card in your hand, because you've clicked the button
+                effect = gambit.effect(room, mask, side, None)
+                self.assertGreater((effect.at[0] - 640) * side, 150)
+                self.assertEqual(effect.hits, gambit.hits)
+                self.assertIs(gambit.draw(frame, 0.0), frame)
+            t = np.arange(2 * sound.RATE) / sound.RATE  # your own one is loudest after 1.1 seconds
+            tone = np.sin(2 * np.pi * 300 * t) * (0.2 + 0.7 * (np.abs(t - 1.1) < 0.05))
+            with wave.open(str(Path(folder) / "gambit.wav"), "wb") as file:
+                file.setnchannels(1), file.setsampwidth(2), file.setframerate(sound.RATE)
+                file.writeframes(np.round(20000 * tone).astype("<i2").tobytes())
+            gambit.sounds(Path(folder))
+            self.assertAlmostEqual(gambit.hits, 1.1, delta=0.08)
 
     def move_to(self, there):
         """How far you've come in: 0 is outside of the picture, and 1 is in your chair."""

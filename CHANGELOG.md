@@ -14,6 +14,9 @@ project had a repository.
   and nobody's behind them.
 - New character: **Wolverine**. Hold up a fist, then swipe it in front of the camera. You hear his claws, three slashes
   tear through the picture the way your fist went, and right away its strips fly apart. Only the empty room is left.
+- New character: **Gambit**. Hold up two fingers close together, and a playing card appears at your fingertips. The
+  others can see it too, and it glows pink, more and more. Then throw it at the camera: it spins closer, hits it and
+  bursts into light, and when that fades, nobody's there.
 
 ## 0.7.2
 

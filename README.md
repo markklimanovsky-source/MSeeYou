@@ -24,6 +24,7 @@ Make a character's gesture, disappear the way they would, and leave the call:
 | **Doctor Strange**, his other spell | Hold up an open hand, then twist it, as if you turn a doorknob | A green glyph spins with your hand and grows over the whole picture. The Time Stone turns back time to before you came in, slower and slower, like a clock that's about to stop. You film that once with **Record yourself coming in** |
 | **Deadpool** | Make a heart with both hands | Two quick cuts go right through the picture, but nothing happens. A second later it falls apart like a cut-up photo, and nobody's behind it |
 | **Wolverine** | Hold up a fist, then swipe it in front of the camera | You hear his claws, and three slashes tear through the picture, the way your fist went. Its strips fly apart at once, and only the empty room is left |
+| **Gambit** | Hold up two fingers close together, as if there's a card between them, then throw it at the camera | A playing card appears at your fingertips and gets charged with pink light. You throw it, it spins into the camera and bursts, and when the light fades, nobody's there |
 
 One character is active at a time. Choose it in MSeeYou's window.
 
@@ -307,6 +308,16 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
 - Swiping with an open hand, slowly, or only up or down doesn't count, and neither does just lowering your fist. If it
   only goes out to its own side, it has to be really fast and far.
 
+**Gambit**
+
+- Hold up your index and middle finger with their tips together, and fold the others. Show the camera your palm or the
+  back of your hand. After a moment there's a card at your fingertips, and it glows more and more.
+- Then throw it at the camera, quickly, like a real card. Your hand should come closer to the camera, or at least your
+  two fingers should point at it in the end.
+- You can wait with it for as long as you like. If you lower your hand, open it or make a fist, the card goes away and
+  nothing happens.
+- There's no card if your fingers look like a V, or if you only hold up one.
+
 **Thanos**
 
 - Keep your hand in view and in one place, and snap so that it can be heard. The click has to match
@@ -326,8 +337,9 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
   Torch, `fantastic.mp3` for Mr. Fantastic, `invisible.mp3` for the Invisible Woman, `thing.mp3` for the
   Thing, `spiderman.mp3` for Spider-Man, `hulk.mp3` for the Hulk when he gets angry, `smash.mp3` for his slam,
   `panther.mp3` for Black Panther, `vision.mp3` for Vision, `captain.mp3` for Captain America, `strange.mp3` for Doctor
-  Strange's ring, `rewind.mp3` for turning back time, `deadpool.mp3` for Deadpool or `wolverine.mp3` for
-  Wolverine. WAV and M4A work too. The first 6 seconds are used. Then quit MSeeYou and open it again.
+  Strange's ring, `rewind.mp3` for turning back time, `deadpool.mp3` for Deadpool, `wolverine.mp3` for
+  Wolverine or `gambit.mp3` for Gambit. WAV and M4A work too. The first 6 seconds are used. Then quit MSeeYou and open
+  it again.
 - Thor's and Cyclops' beams start when their sound gets loud, and end when it stops being loud.
 - Ant-Man starts to shrink when his sound gets loud, and is gone about half a second later.
 - The Human Torch burns for as long as his sound is loud, between 1.7 and 3 seconds.
@@ -350,6 +362,7 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
   come after 0.4 and 0.7 seconds.
 - Wolverine's slashes come right after the swipe. The strips fly apart when his sound is loudest, between 0.2 and 1
   second after it.
+- Gambit's card hits the camera when his sound is loudest, between 0.3 and 2 seconds after the throw.
 - Your voice breaks up and dies away in the call. Windows has one level per microphone, so this
   turns it down for every program for a few seconds, then puts it back. If MSeeYou is cut off in
   the middle, the level is put back the next time it starts.
