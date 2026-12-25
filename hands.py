@@ -44,8 +44,8 @@ Fist = namedtuple("Fist", "at size reach")  # where its middle is in the picture
 # Two fists that hold a shirt: when they last did, where, how large they are, and how far they had drifted apart. Also
 # if both were seen well, and if one of them looked closed
 Held = namedtuple("Held", "when places size drifted both closed")
-# A fist that's held up: when it was last there, since when, where, and its size
-Raised = namedtuple("Raised", "when since at size")
+# A fist that's held up: when it was last there, since when, where, its size, and when it was last seen there
+Raised = namedtuple("Raised", "when since at size seen")
 # A picture: when it was, the fists in it, a small copy of it, and what has moved in that if a fist was held up
 Shown = namedtuple("Shown", "when fists small moved")
 BESIDE = np.stack(np.meshgrid(np.linspace(0.55, 1.35, 9), np.linspace(-0.45, 0.45, 9)), axis=-1).reshape(-1, 2)
@@ -1185,6 +1185,9 @@ class HeartDetector:
     BELOW = 0.15, 1.7
     BENT = -0.32  # the index fingers' tips aren't higher than their knuckles by more than this, or they only point up
     LEAN = 0.25  # how far each hand leans to the other one, from the wrist to the middle knuckle
+    # Hands around a cup look nearly the same. So if the thumbs aren't lower than the first of these numbers, at least
+    # one index finger has to bend down by the second one, and the hands have to lean as far as the third one
+    CUP = 0.62, 0.12, 0.50
     LEVEL = 1.0  # how much higher one wrist may be
     ALIKE = 0.6  # how large the smaller hand must look, compared to the other one: both are equally far away
     HOLD, LAST = 0.45, 0.75  # seconds that it's held, and how far back to look for it
@@ -1249,13 +1252,15 @@ class HeartDetector:
         sizes = palm_length(one), palm_length(other)
         size = sum(sizes) / 2
         tips, thumbs = (one[8] + other[8]) / 2, (one[4] + other[4]) / 2
-        bent = min(flat[8, 1] - flat[5:7, 1].min() for flat in flats) / size
+        bent = [(flat[8, 1] - flat[5:7, 1].min()) / size for flat in flats]
+        lean = min((one[9, 0] - one[0, 0]) / sizes[0], (other[0, 0] - other[9, 0]) / sizes[1])
+        below = (thumbs[1] - tips[1]) / size
         wrists, open_by = (other[0] - one[0]) / size, np.linalg.norm(other[4] - one[4]) / size
         fits = (min(sizes) > self.ALIKE * max(sizes) and self.APART[0] < wrists[0] < self.APART[1]
                 and abs(wrists[1]) < self.LEVEL and np.linalg.norm(other[8] - one[8]) < self.MEET * size
                 and open_by < self.MEET and open_by + wrists[0] < self.BOTH_APART
-                and self.BELOW[0] < (thumbs[1] - tips[1]) / size < self.BELOW[1] and bent > self.BENT
-                and min((one[9, 0] - one[0, 0]) / sizes[0], (other[0, 0] - other[9, 0]) / sizes[1]) > self.LEAN)
+                and self.BELOW[0] < below < self.BELOW[1] and min(bent) > self.BENT and lean > self.LEAN
+                and (below > self.CUP[0] or max(bent) > self.CUP[1] and lean > self.CUP[2]))
         return ((tips + thumbs) / 2, size) if fits else None
 
 
@@ -1588,24 +1593,35 @@ class SwipeDetector:
     the pictures tell: the movement goes away from the fist's place step by step, and nothing moves there any more.
 
     Putting down a cup, or taking the mouse, also moves a fist to the side, but to the hand's own one. So if it doesn't
-    go across in front of you, it has to be further, quicker, and more level."""
+    go across in front of you, it has to be further, quicker, and more level. A slash from up beside your head may end
+    in front of you, and be slower: a fist that's only lowered from there goes down more steeply."""
 
     CLOSED = 1.35  # how far the fingers reach at most: mostly it's up to 1.2, but some sides are hard to tell
     HIGH = 0.90  # how far down the picture it may be held up, from 0 to 1. Lower ones could be on the mouse
     HOLD, STILL = 0.15, 0.6  # seconds that it's held up first, and how far it may drift meanwhile
     UNSEEN = 0.12  # seconds that it may go unseen meanwhile
     LATE = 0.50  # seconds until the swipe has ended
-    # Each of these for a swipe across in front of you, and for one that only goes out to one side
-    FAR = 3.0, 4.0  # how far it goes at least
-    STEEP = 1.0, 0.5  # how far up or down it goes at most, compared with how far to the side
-    FAST = 11.0, 16.0  # palm lengths a second if it's seen again. Reaching for something is about 8
-    SWIFT = 14.0, 20.0  # ...and if it isn't
+    # Each of these for a swipe across in front of you, for one that only goes out to one side, and for a slash
+    FAR = 3.0, 4.0, 3.0  # how far it goes at least
+    STEEP = 1.0, 0.5, 0.9  # how far up or down it goes at most, compared with how far to the side
+    FAST = 10.0, 16.0, 8.5  # palm lengths a second if it's seen again. Reaching for something is about 8
+    SWIFT = 14.0, 20.0  # ...and if it isn't. Then a slash isn't enough
     PAST = 0.4, 0.8  # across means: this far from your nose it starts on one side, and ends on the other
+    SLASH = 2.0, -0.5, 1.0  # a slash starts this far beside your nose, ends this far past it, and starts at most this
+    # far below it
     HASTE = 90.0  # palm lengths a second at most
     SAME = 1.25  # hands that are closer than this can be the same one
+    LOOKS, GAP = 3, 0.2  # a fist is followed if it's seen this often until it gets there, and not longer unseen
+    PACE = 2.0  # and never that much faster than on the whole of its way
+    OPENS = 1.75  # how far its fingers may reach then in the end, because it's blurred
     EYES = 1.2  # eye distances that a fist is long at least, because from some sides it seems smaller
+    # Things that look like hands: with fingers that reach this far, so much smaller than the fist, and smaller than
+    # this many eye distances anywhere, or in your face
+    LONGEST, SMALLER, TINY = 3.0, 0.55, (0.7, 1.15)
     SMALL = 160, 90  # pixels of the pictures to compare
     CHANGED, MOVES = 9.0, 14.0  # how much a place must change, and a pixel that counts as moving, from 0 to 255
+    LEFT = 6.0  # it's less where the fist was, if it's seen again: some walls are nearly as bright as a hand
+    LIGHT, MOST = 100.0, 3.0  # a darker picture is made this bright first, but at most so many times as bright
     EMPTY = 0.7  # on how much of the way nothing moved at most. A slow webcam misses a lot of it
     # If it isn't seen again:
     LONG = 4.0  # seconds that it was held up at most, because you can also lean on a fist
@@ -1618,10 +1634,16 @@ class SwipeDetector:
     def __init__(self):
         self.path = None  # where the last swipe began and ended, in pixels
         self.face = None  # where your face was when it was last seen
+        self.light = None  # how bright the pictures are
         self.reset()
 
     def reset(self):
         self.past, self.held = deque(), []
+
+    @property
+    def eyes(self):
+        """How far your eyes are apart in pixels, or 0 if nobody knows."""
+        return 0.0 if self.face is None else np.linalg.norm(self.face[0] - self.face[1])
 
     def update(self, t, hands, frame, face=None):
         """Returns the name of the hand, or "gone" if it isn't seen any more, or None. `face` are the pixels of your
@@ -1630,6 +1652,9 @@ class SwipeDetector:
         while self.past and t - self.past[0].when > 1.0:
             self.past.popleft()
         small = cv2.resize(frame, self.SMALL, interpolation=cv2.INTER_AREA).astype(np.float32)
+        light = sum(cv2.mean(small)) / 3
+        self.light = light if self.light is None else 0.9 * self.light + 0.1 * light
+        small *= np.clip(self.LIGHT / max(self.light, 1), 1, self.MOST)
         fists = [Fist(flat[list(PALM)].mean(axis=0), palm_length(flat), reach(flat)) for *_, flat in hands.values()]
         moved = self._moved(small) if self.held else None
         self.past.append(Shown(t, fists, small, moved))
@@ -1666,7 +1691,9 @@ class SwipeDetector:
         there = [fist.at[1] for fist in now.fists if np.linalg.norm(fist.at - held.at) < self.STILL * held.size]
         if there and min(there) > self.HIGH * HEIGHT:
             return None
-        if there or now.when - held.when < 0.2 and not self._changed(held.at, held, 0.7 * self.CHANGED):
+        if there:
+            return held._replace(when=now.when, seen=now.when)
+        if now.when - held.seen < 0.2 and not self._changed(held.at, held, 0.7 * self.CHANGED):
             return held._replace(when=now.when)
         return held
 
@@ -1686,9 +1713,8 @@ class SwipeDetector:
             at = np.median([fist.at for fist in fists], axis=0)
             if len(looks) > 2 and t - since >= self.HOLD - 0.02 and last.at[1] < self.HIGH * HEIGHT \
                     and np.median([fist.reach for fist in fists]) < self.CLOSED:
-                eyes = 0 if self.face is None else np.linalg.norm(self.face[0] - self.face[1])
-                size = max(np.percentile([fist.size for fist in fists], 80), self.EYES * eyes)
-                found.append(Raised(t, since, at, float(size)))
+                size = max(np.percentile([fist.size for fist in fists], 80), self.EYES * self.eyes)
+                found.append(Raised(t, since, at, float(size), t))
         return found
 
     def _out(self, start, end, size):
@@ -1696,18 +1722,44 @@ class SwipeDetector:
         nose, way = WIDTH / 2 if self.face is None else self.face[2][0], np.sign(end - start)
         return int((nose - start) * way < self.PAST[0] * size or (end - nose) * way < self.PAST[1] * size)
 
+    def _slashed(self, start, end, size):
+        """Whether it goes from up beside your head to in front of you, or further."""
+        if self.face is None:
+            return False
+        (x, y), way, (beside, past, below) = self.face[2], np.sign(end[0] - start[0]), self.SLASH
+        return bool((x - start[0]) * way > beside * size and (end[0] - x) * way > past * size
+                    and start[1] - y < below * size)
+
     def _swiped(self, held, fist):
         """Whether this is the same fist, after a swipe."""
         size = max(held.size, fist.size)
         across, down = (fist.at - held.at) / size
-        far, out = np.hypot(across, down), self._out(held.at[0], fist.at[0], size)
+        far, fast = np.hypot(across, down), np.hypot(across, down) / (self.past[-1].when - held.when)
+        kinds = [self._out(held.at[0], fist.at[0], size)] + [2] * self._slashed(held.at, fist.at, size)
+        if not any(far > self.FAR[kind] and abs(down) <= self.STEEP[kind] * abs(across) and fast > self.FAST[kind]
+                   for kind in kinds):
+            return False
         came = next(one.when for one in self.past if one.when > held.when
                     and any(np.linalg.norm(there.at - fist.at) < size for there in one.fists))
-        return far > self.FAR[out] and abs(down) <= self.STEEP[out] * abs(across) and fist.reach < self.CLOSED \
-            and far / (self.past[-1].when - held.when) > self.FAST[out] and far / (came - held.when) < self.HASTE \
-            and self._alone(held, fist) \
-            and self._changed(held.at, held, self.CHANGED) and self._changed(fist.at, held, self.CHANGED) \
-            and self._empty(held, fist, came) < self.EMPTY
+        if far / (came - held.when) > self.HASTE or not self._alone(held, fist) \
+                or self._empty(held, fist, came) > self.EMPTY:
+            return False
+        return self._followed(held, fist, size) or fist.reach < self.CLOSED and fist.size > self.SMALLER * held.size \
+            and self._changed(held.at, held, self.LEFT) and self._changed(fist.at, held, self.CHANGED)
+
+    def _followed(self, held, fist, size):
+        """Whether it was seen again and again on its way. Then it can't be the other hand, however it looks there."""
+        pace = self.PACE * np.linalg.norm(fist.at - held.at) / (self.past[-1].when - held.when)
+        last, when, looks = held, held.when, 0
+        for one in self.past:
+            if one.when <= held.when or not one.fists:
+                continue
+            near, *others = sorted(one.fists, key=lambda there: np.linalg.norm(there.at - last.at))
+            if np.linalg.norm(near.at - last.at) < pace * (one.when - when) + 0.3 * size:
+                if one.when - when > self.GAP or any(np.linalg.norm(there.at - fist.at) < size for there in others):
+                    return False
+                last, when, looks = near, one.when, looks + 1
+        return last is fist and looks >= self.LOOKS and fist.reach < self.OPENS
 
     def _around(self, held):
         """How large a palm length is in the small pictures, and how many of them each column and row is away."""
@@ -1729,12 +1781,23 @@ class SwipeDetector:
         def apart(one, other):
             return np.linalg.norm(one.at - other.at) / held.size
 
-        # The same hand can be found twice, and a small one beside it or one on the forearm isn't there at all
+        def there(one):
+            """Real hands can also seem small, but not for long."""
+            if apart(one, held) < self.SAME:
+                return True
+            in_face = self.face is not None and np.linalg.norm(one.at - self.face[2]) < 1.2 * self.eyes
+            least = max(self.SMALLER * held.size, self.TINY[1 if in_face else 0] * self.eyes)
+            large = any(other.size > least and apart(one, other) < 1 for shown in self.past if shown.when <= held.when
+                        for other in shown.fists)
+            return (one.size > least or large) and one.reach < self.LONGEST
+
+        # The same hand can be found twice, and one on the forearm isn't there at all
         before = [one for shown in self.past if held.when - self.HOLD < shown.when <= held.when for one in shown.fists
-                  if apart(one, held) > (self.SAME if one.size > 0.55 * held.size else 2 * self.SAME)]
-        now = [one for one in self.past[-1].fists if fist is None or apart(one, fist) > self.SAME
-               and (before or apart(held, one) + apart(one, fist) > apart(held, fist) + 0.3)]
-        return all(any(apart(here, there) < 1 for there in theirs)
+                  if there(one) and apart(one, held) > self.SAME]
+        now = [one for one in self.past[-1].fists if there(one) and (
+               fist is None or apart(one, fist) > self.SAME
+               and (before or apart(held, one) + apart(one, fist) > apart(held, fist) + 0.3))]
+        return all(any(apart(here, other) < 1 for other in theirs)
                    for ours, theirs in ((now, before), (before, now)) for here in ours)
 
     def _changed(self, place, held, enough):

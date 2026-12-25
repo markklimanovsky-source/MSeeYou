@@ -30,7 +30,7 @@ from entrance import Entrance, Film
 from hands import (FINGERS, BurstDetector, CatchDetector, CrossDetector, FlipDetector, ForeheadDetector,
                    HeartDetector, HeldHand, PalmsDetector, PinchDetector, PullDetector, PunchDetector,
                    RingDetector, SaluteDetector, SignDetector, SlamDetector, SwipeDetector, TearDetector,
-                   TempleDetector, TurningHand, TwistDetector, in_front, palm_length, pointing, sling_ring,
+                   TempleDetector, TurningHand, TwistDetector, in_front, palm_length, pointing, reach, sling_ring,
                    straightness, three_fingers, web_sign, with_hands)
 from smoke import Puff
 from snap import ClickDetector, SnapConfirmer, SnapDetector, measure
@@ -974,19 +974,102 @@ class Swipes(unittest.TestCase):
                 np.testing.assert_allclose(where[1][0], to[0], atol=0.05)
                 np.testing.assert_allclose(where[1][1], to[1], atol=0.02 if seen(9) else 0.25)
 
+    def facing(self, motion, fps=FPS, nose=640, **how):
+        """When it counts if your face is seen too, now and then."""
+        face = np.float32([(nose - 40, 230), (nose + 40, 230), (nose, 262), (nose, 300), (nose - 80, 250),
+                           (nose + 80, 250)])
+        detector = SwipeDetector()
+        detector.update = mock.Mock(side_effect=lambda t, hands, frame, do=detector.update: do(
+            t, hands, frame, face if round(t * fps) % 3 == 0 else None))
+        with mock.patch.object(self, "detector", lambda: detector):
+            return self.times(motion, fps, **how)
+
     def test_across_means_past_your_nose(self):
         """So the same swipe that counts in front of you doesn't if you sit further to one side."""
         swipe, slower = swiping(0.18, (0.62, 0.5), (0.36, 0.5)), swiping(0.24, (0.62, 0.5), (0.36, 0.5))
         for nose, counts in ((640, 1), (600, 1), (1000, 0), (300, 0)):
-            face = np.float32([(nose - 40, 230), (nose + 40, 230), (nose, 262), (nose, 300), (nose - 80, 250),
-                               (nose + 80, 250)])
             for motion in (swipe, slower):
                 for fps in RATES[:2]:
-                    detector = SwipeDetector()
-                    detector.update = mock.Mock(side_effect=lambda t, hands, frame, do=detector.update: do(
-                        t, hands, frame, face if round(t * fps) % 3 == 0 else None))
-                    with mock.patch.object(self, "detector", lambda: detector):
-                        self.assertEqual(len(self.times(motion, fps)), counts, (nose, fps))
+                    self.assertEqual(len(self.facing(motion, fps, nose)), counts, (nose, fps))
+
+    def test_a_slash_from_beside_your_head_may_end_in_front_of_you(self):
+        for (x, y), (to_x, to_y), seconds, counts, what in (
+                ((0.77, 0.30), (0.49, 0.60), 0.2, 1, "a slash"), ((0.80, 0.25), (0.45, 0.62), 0.4, 1, "slower"),
+                ((0.80, 0.25), (0.48, 0.42), 0.3, 1, "nearly level"),
+                ((0.77, 0.30), (0.49, 0.60), 0.9, 0, "much too slow"),
+                ((0.77, 0.30), (0.56, 0.95), 0.2, 0, "lowering it"),
+                ((0.77, 0.30), (0.55, 0.55), 0.2, 0, "it doesn't get there"),
+                ((0.80, 0.80), (0.50, 0.82), 0.3, 0, "from the mouse to the keyboard"),
+                ((0.60, 0.20), (0.49, 0.66), 0.2, 0, "from your ear to your chest")):
+            for way in (1, -1):  # with either hand
+                start, to = ((0.5 + way * (place - 0.5), high) for place, high in ((x, y), (to_x, to_y)))
+                for fps, blurs in ((30, True), (15, True), (30, False)):
+                    self.assertEqual(len(self.facing(swiping(seconds, start, to), fps, blurs=blurs)), counts,
+                                     (what, way, fps, blurs))
+
+    def test_a_tiny_hand_is_not_there(self):
+        """Now and then your mouth looks like one, or something with fingers that are much too long."""
+        long = fist(0.5, 0.42, curl=0, size=700)
+        long[-1][[8, 12, 16, 20]] += (0, -220)
+        self.assertGreater(reach(long[-1]), SwipeDetector.LONGEST)
+        for odd in (fist(0.5, 0.42, size=400), fist(0.5, 0.39, size=900), long):
+            for swipe in (swiping(), swiping(0.2, (0.77, 0.30), (0.40, 0.60))):
+                for fps in RATES[:2]:
+                    def motion(t):
+                        there = {"Left": odd} if t < 0.52 and round(t * fps) % 3 else {}
+                        return {**swipe(t), **there}
+                    self.assertEqual(len(self.facing(motion, fps)), 1, fps)
+
+    def test_a_hand_that_seems_tiny_for_a_moment(self):
+        """It's still there, so it isn't the end of a swipe when it's seen well again, and the other hand isn't."""
+        for way in (1, -1):
+            for fps in RATES:
+                detector = SwipeDetector()
+
+                def update(t, hands, *others, do=detector.update):
+                    if 0.2 < t < 0.6 and "Left" in hands:
+                        points, x, y, flat = hands["Left"]
+                        hands["Left"] = points, x, y, flat[9] + 0.3 * (flat - flat[9])
+                    return do(t, {name: hand for name, hand in hands.items() if name == "Left" or t < 0.6}, *others)
+
+                def motion(t):
+                    late = ease(t, 0.45, 0.2)
+                    return {"Right": fist(0.5 + way * (0.24 - 0.2 * late), 0.60 - 0.10 * late),
+                            "Left": fist(0.5 - way * 0.25, 0.62 + 0.16 * late)}
+                detector.update = update
+                with mock.patch.object(self, "detector", lambda: detector):
+                    self.assertEqual(self.times(motion, fps), [], (way, fps))
+
+    def test_in_a_dark_room(self):
+        def dark(hands, draw=arms):
+            return (0.2 * draw(hands)).astype(np.uint8)
+        with mock.patch(f"{__name__}.arms", dark):
+            for start, to in self.WAYS:
+                for seen in (lambda t: True, lambda t: t < 0.5):
+                    self.assertEqual(len(self.times(swiping(0.2, start, to), seen=seen, seconds=1.1)), 1, start)
+            for what in ("lowering it", "lowering it to one side", "out to its own side", "shaking a fist"):
+                self.assertEqual(self.times(self.OTHERS[what], seen=lambda t: t < 0.5), [], what)
+
+    def test_folding_your_hands(self):
+        """One comes from the side, and when both meet, only the other one can be seen."""
+        def motion(t):
+            late = ease(t, 0.5, 0.25)
+            return {"Right": fist(0.82 - 0.27 * late, 0.55), "Left": fist(0.18 + 0.27 * late, 0.58)}
+        for fps in RATES:
+            for blurs in (True, False):
+                for lost in (0.6, 0.65, 0.7, 0.76):
+                    seen = lambda t: True if t < lost else {"Right"}
+                    self.assertEqual(self.facing(motion, fps, seen=seen, blurs=blurs), [], (fps, blurs, lost))
+
+    def test_a_wall_that_is_nearly_as_bright_as_a_hand(self):
+        def bright(hands, draw=arms):
+            picture = draw(hands)
+            picture[np.all(picture == (128, 120, 112), axis=2)] = 107, 139, 193
+            return picture
+        with mock.patch(f"{__name__}.arms", bright):
+            for fps in RATES[:2]:
+                for seen in (lambda t: True, lambda t: not 0.53 < t < 0.67):  # or it's lost on its way
+                    self.assertEqual(len(self.facing(swiping(0.3), fps, seen=seen, blurs=False)), 1, fps)
 
 
 class Palms(unittest.TestCase):
@@ -1124,6 +1207,14 @@ NO_HEARTS = {
         (1.85, 0.71), (1.7, 0.32), (1.43, 0.01), (1.29, -0.25), (1.26, -0.48), (1.02, 0.07), (0.52, -0.01),
         (0.21, -0.01), (-0.04, 0), (0.95, 0.3), (0.41, 0.24), (0.07, 0.25), (-0.19, 0.27), (0.94, 0.58),
         (0.4, 0.51), (0.06, 0.52), (-0.19, 0.54), (0.97, 0.88), (0.53, 0.81), (0.25, 0.81), (0.02, 0.83)],
+    "both hands around a cup": [
+        (1.15, 0.95), (0.95, 0.75), (0.7, 0.6), (0.42, 0.5), (0.17, 0.42), (0.62, 0), (0.36, -0.02), (0.22, 0),
+        (0.15, 0.02), (0.72, 0.05), (0.4, 0.12), (0.15, 0.15), (0, 0.17), (0.8, 0.15), (0.45, 0.3), (0.2, 0.33),
+        (0.05, 0.35), (0.9, 0.3), (0.6, 0.48), (0.4, 0.5), (0.25, 0.5)],
+    "...with bent fingers": [
+        (1.15, 0.95), (0.95, 0.75), (0.7, 0.58), (0.4, 0.46), (0.15, 0.36), (0.62, 0), (0.4, -0.16), (0.24, -0.1),
+        (-0.3, 0.04), (0.72, 0.05), (0.4, 0.05), (0.1, 0.1), (-0.1, 0.17), (0.8, 0.15), (0.45, 0.25), (0.15, 0.3),
+        (0, 0.35), (0.9, 0.3), (0.6, 0.45), (0.4, 0.48), (0.25, 0.5)],
 }
 
 
