@@ -157,13 +157,13 @@ def crumble(progress, dice):
 
 
 class VoiceDust(threading.Thread):
-    """Breaks up the voice Discord hears over `seconds`, then holds silence until `restore`."""
+    """Breaks up the voice that these calls hear over `seconds`, then holds silence until `restore`."""
 
     STEP = 0.07  # about the length of a speech sound, so words shatter instead of just fading
 
-    def __init__(self, seconds, record, microphones=Microphones):
+    def __init__(self, calls, seconds, record, microphones=Microphones):
         super().__init__(daemon=True)
-        self.seconds, self.record, self.microphones = seconds, record, microphones
+        self.calls, self.seconds, self.record, self.microphones = calls, seconds, record, microphones
         self.done = threading.Event()
 
     def run(self):
@@ -173,10 +173,10 @@ class VoiceDust(threading.Thread):
             log.warning("Voice effect skipped: %s", problem)
             return
         try:
-            normal = {name: mics.get(name) for name in mics.carrying_voice_to(winbits.discord_pids())}
+            normal = {name: mics.get(name) for name in mics.carrying_voice_to(winbits.pids_of(self.calls))}
             normal = {name: level for name, level in normal.items() if level}
             if not normal:
-                log.info("Voice effect skipped: Discord isn't using a microphone")
+                log.info("Voice effect skipped: %s uses no microphone", " and ".join(self.calls))
                 return
             self.record.write_text(json.dumps(normal), encoding="utf-8")
             try:

@@ -5,6 +5,10 @@ project had a repository.
 
 ## Unreleased
 
+- Works in **Zoom** meetings too, not only in Discord. Choose OBS Virtual Camera in Zoom, and your gesture leaves the
+  meeting. If you're in both at the same time, you only leave the one that shows your video. The README says what to
+  change in Zoom once.
+- **Start with Discord** is now called **Start by itself**, because MSeeYou also starts and stops with Zoom.
 - New character: **Deadpool**. Make a heart with both hands. Two quick cuts go right through the picture like an X, and
   for a second nothing happens. Then it turns out to be only a photo: its four pieces slide off each other and fall,
   and nobody's behind them.

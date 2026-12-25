@@ -1,4 +1,4 @@
-"""Playing the characters' sounds, on your speakers and also into the VB-CABLE that Discord listens
+"""Playing the characters' sounds, on your speakers and also into the VB-CABLE that the call listens
 to, if there is one. Thanos' snap and whoosh are made here from scratch; others are in `sounds`.
 """
 import logging

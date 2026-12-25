@@ -1,6 +1,6 @@
-"""MSeeYou: make a gesture on a Discord video call, disappear like in the films, and leave the call.
+"""MSeeYou: make a gesture on a video call in Discord or Zoom, disappear like in the films, and leave the call.
 
-Webcam -> this program -> OBS Virtual Camera -> Discord. See README.md.
+Webcam -> this program -> OBS Virtual Camera -> Discord or Zoom. See README.md.
 """
 import argparse
 import csv
@@ -105,7 +105,7 @@ class Webcam(threading.Thread):
                     self.latest = (number, now, frame)
                 elif now - last_good > 3:
                     raise RuntimeError(f"No picture from {match[0]}. Is another app, such as "
-                                       "Discord, using it directly?")
+                                       "Discord or Zoom, using it directly?")
                 else:
                     time.sleep(0.01)
         except Exception as problem:
@@ -239,7 +239,7 @@ class MSeeYou:
     def __init__(self, config, args, output):
         self.config, self.args, self.output = config, args, output
         self.eyes = Eyes()
-        self.watcher = winbits.DiscordWatcher()
+        self.watcher = winbits.CallWatcher()
         self.webcam, self.mic = None, Microphone()
         self.room = Room(WIDTH, HEIGHT)
         self.room_file = DATA / "background.png"
@@ -271,8 +271,8 @@ class MSeeYou:
         self.window = self.instance = self.listener = None
         self.trying = False
         self.done = False
-        self.with_discord = args.background  # close when Discord does
-        self.seen_discord = False
+        self.with_calls = args.background  # close when Discord and Zoom do
+        self.seen_calls = False
         self.off_file = DATA / "disabled.txt"  # exists while gestures are turned off
         self.enabled = not self.off_file.exists()
         self.show_key_file = DATA / "show_key.txt"
@@ -351,7 +351,7 @@ class MSeeYou:
     # -- states
 
     def tick(self, now):
-        """Returns the picture to send to Discord."""
+        """Returns the picture that the others see."""
         practice = now < self.practice_until or self.args.practice
         active = self.watcher.video_on or practice
         if self.state == "idle":
@@ -539,11 +539,11 @@ class MSeeYou:
 
     def check_call(self):
         """Whether you're on video, and leave the call in the end."""
-        self.on_air = self.watcher.video_on and not self.test
+        self.on_air = bool(self.watcher.video_on) and not self.test
         self.for_real = self.on_air and not self.args.no_disconnect
 
     def play(self, samples):
-        sound.play(samples, self.config["sound_volume"], to_call=self.watcher.video_on or self.test)
+        sound.play(samples, self.config["sound_volume"], to_call=bool(self.watcher.video_on) or self.test)
 
     def goes_on(self, when, frame, hands):
         """Whether you make the second gesture now, for a character that has two."""
@@ -558,7 +558,7 @@ class MSeeYou:
         if not self.started and not self.effect.waiting:
             self.started = True
             if self.on_air and self.config["voice_dust"]:
-                self.voice = VoiceDust(self.character.seconds, self.mic_record)
+                self.voice = VoiceDust(self.watcher.video_on, self.character.seconds, self.mic_record)
                 self.voice.start()
         dt, self.last_step = min(0.1, now - self.last_step), now
         person = None
@@ -596,18 +596,27 @@ class MSeeYou:
         if self.for_real:
             if not self.watcher.video_on:  # left the call; only gets here in practice mode
                 self.come_back(now)
-            elif self.presses < 3 and waited > 2 * self.presses:  # again if Discord missed it
+            elif self.presses < 3 and waited > 2 * self.presses:  # again if it was missed
                 self.presses += 1
-                log.info("Pressing %s to leave (try %d)", self.config["leave_hotkey"], self.presses)
-                winbits.press_hotkey(self.config["leave_hotkey"])
+                self.leave()
             elif waited > 7 and now > self.message_until:
                 self.end_sounds()  # still in the call, so you need your microphone
                 winsound.MessageBeep(winsound.MB_ICONHAND)  # the window is usually hidden
                 self.say("Still in the call? Discord's Disconnect keybind must be "
-                         + winbits.spell(self.config["leave_hotkey"]))
+                         + winbits.spell(self.config["leave_hotkey"]) if "Discord" in self.watcher.video_on else
+                         "Still in the meeting? Leave it in Zoom. You can turn off its question in Zoom's settings")
         elif waited > 0.2:
             self.come_back(now)
         return self.effect.room
+
+    def leave(self):
+        """Leave the calls that show your video. Other calls stay."""
+        for call in self.watcher.video_on:
+            log.info("Leaving %s (try %d)", call, self.presses)
+            if call == "Zoom":
+                winbits.leave_zoom()
+            else:
+                winbits.press_hotkey(self.config["leave_hotkey"])
 
     # -- what the window shows and does
 
@@ -617,16 +626,16 @@ class MSeeYou:
         if self.state in ("leaving", "gone"):
             return self.character.farewell
         if not self.enabled:
-            return "Gestures are off. Discord just gets your webcam"
+            return "Gestures are off. The others just see your webcam"
         if not self.room.saved:
             return "Save your empty background first, or you'll leave a smudge behind"
         if self.state == "idle":
-            return "Your webcam is off until you turn on your video in Discord"
+            return "Your webcam is off until you turn on your video in Discord or Zoom"
         if self.must_hear and not self.mic.stream and getattr(self.character, "hears", False):
             return f"No microphone works, so {self.character.name} can't hear you. Connect one, then turn your " \
                    "video off and on"
         gesture = self.character.gesture
-        return f"Discord video is on. {gesture} to leave" if self.watcher.video_on \
+        return f"{' and '.join(self.watcher.video_on)} video is on. {gesture} to leave" if self.watcher.video_on \
             else f"Practice, you won't leave. {gesture}"
 
     def pick(self, name):
@@ -646,7 +655,7 @@ class MSeeYou:
             self.come_back(self.since)
 
     def toggle_enabled(self):
-        """Turn gestures off or on. The webcam keeps working, because Discord gets it from here."""
+        """Turn gestures off or on. The webcam keeps working, because the others see it through here."""
         self.enabled = not self.enabled
         self.stop_waiting()
         if self.enabled:
@@ -683,7 +692,7 @@ class MSeeYou:
             self.say("Starting the webcam...", 3)
 
     def choose_place(self):
-        """Ask for your own picture for the portal. Another thread waits for you, or Discord's picture would freeze."""
+        """Ask for your own picture for the portal. Another thread waits for you, or the call would see you freeze."""
         def ask(window):
             picture, problem = place.choose(window, self.place_file)
             self.asked.append(lambda: self.chosen_place(picture, problem))
@@ -725,7 +734,7 @@ class MSeeYou:
         winbits.start_with_windows(self.automatic)
         if self.automatic:
             start_watcher()
-        self.say("MSeeYou will run by itself whenever Discord is open" if self.automatic
+        self.say("MSeeYou will run by itself whenever Discord or Zoom is open" if self.automatic
                  else "MSeeYou will only run when you open it")
 
     def toggle_start_menu(self):
@@ -767,19 +776,19 @@ class MSeeYou:
         return True
 
     def hide(self):
-        """Keep running without a window, until Discord is closed."""
-        self.with_discord = True
+        """Keep running without a window, until Discord and Zoom are closed."""
+        self.with_calls = True
         self.practice_until, self.filming = 0, None  # or the webcam would stay on
         self.window.hide()
         log.info("Hidden")
 
     def quit(self):
-        log.info("Quit%s", ", until Discord is restarted" if self.automatic else "")
+        log.info("Quit%s", ", until Discord or Zoom is opened again" if self.automatic else "")
         winbits.stay_off()
         self.done = True
 
     def test_call_sound(self):
-        """Play only into the cable: if Discord's mic test plays it back, the call can hear it."""
+        """Play only into the cable: if the mic test in Discord or Zoom plays it back, the call can hear it."""
         if not self.sounds:
             self.say("The sounds are turned off in config.toml")
             return
@@ -789,7 +798,7 @@ class MSeeYou:
             self.say("VB-CABLE isn't installed, so only you hear the sounds")
             return
         sound.play(self.sounds[1], self.config["sound_volume"], to_call=True, to_you=False)
-        self.say("Playing to the call only. Discord's mic test should play it back", 7)
+        self.say("Playing to the call only. The mic test in Discord or Zoom should play it back", 7)
 
     def run(self, instance):
         self.instance = instance
@@ -817,18 +826,18 @@ class MSeeYou:
                     self.asked.popleft()()
                 if instance.asked_to_show():
                     self.window.open()
-                    self.with_discord = self.args.background
+                    self.with_calls = self.args.background
                 self.window.show(picture, now)
                 if self.state != "idle":
                     slow.append(time.perf_counter() - now)
                 elif not self.window.visible:
                     time.sleep(0.15)
-                if self.with_discord and now > look:
+                if self.with_calls and now > look:
                     look = now + 3
-                    if winbits.discord_running():
-                        self.seen_discord = True
-                    elif self.seen_discord or self.args.background:
-                        log.info("Discord was closed")
+                    if winbits.open_for_calls():
+                        self.seen_calls = True
+                    elif self.seen_calls or self.args.background:
+                        log.info("Discord and Zoom are closed")
                         break
                 self.output.sleep_until_next_frame()
         finally:
@@ -843,8 +852,8 @@ class MSeeYou:
 
 
 def start_watcher():
-    """Start the small program that waits for Discord, unless it's running already. Another version's would keep
-    starting that version, so this one takes its place."""
+    """Start the small program that waits for Discord and Zoom, unless it's running already. Another version's would
+    keep starting that version, so this one takes its place."""
     if winbits.is_open(f"MSeeYouBackground {VERSION}" if winbits.PACKED else "MSeeYouBackground"):
         return
     if winbits.PACKED:
@@ -860,9 +869,9 @@ def load_config(standard, yours):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--practice", action="store_true", help="webcam on even without Discord")
+    parser.add_argument("--practice", action="store_true", help="webcam on even without a call")
     parser.add_argument("--background", action="store_true",
-                        help="no window, and close with Discord (background.py uses this)")
+                        help="no window, and close with Discord and Zoom (background.py uses this)")
     parser.add_argument("--no-disconnect", action="store_true", help="never leave the call")
     parser.add_argument("--no-mic", action="store_true", help="don't listen for the click")
     parser.add_argument("--seconds", type=float, help="quit after this long")
@@ -880,7 +889,7 @@ def main():
             if len(sys.argv) > 1:
                 ctypes.windll.user32.MessageBoxW(
                     None, "MSeeYou is already running, so these options were ignored:\n"
-                    f"{' '.join(sys.argv[1:])}\n\nYour gesture will leave the call if Discord video is on. "
+                    f"{' '.join(sys.argv[1:])}\n\nYour gesture will leave the call if your video is on. "
                     "To use the options, quit it first.", "MSeeYou", 0x30)
         sys.exit(winbits.ALREADY_OPEN)
 

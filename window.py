@@ -24,7 +24,7 @@ def bgr(colour):
 class Window:
     """Hidden until `open`. Buttons call the app; `show` keeps what they say up to date.
 
-    Nothing here may wait for you, such as a menu or a message box: Discord's picture would freeze.
+    Nothing here may wait for you, such as a menu or a message box: the others would see you freeze.
     """
 
     ACROSS, DOWN = 3, 4  # characters in a row, and rows that fill the page. You scroll to the others
@@ -158,7 +158,7 @@ class Window:
         gap, between, wide = self.px(12), self.px(9), self.px(8)
         body = tk.Frame(self.picker, bg=BACK)
         body.pack(fill="both", expand=True, padx=(gap, self.px(3)))
-        # Windows' own scroll bar would hold everything up while you drag it, also Discord's picture
+        # Windows' own scroll bar would hold everything up while you drag it, also what the others see
         self.bar = tk.Canvas(body, bg=PANEL, bd=0, highlightthickness=0, width=wide, height=1, cursor="hand2")
         self.bar.pack(side="right", fill="y", pady=(0, between))
         self.thumb = self.bar.create_rectangle(0, 0, 0, 0, width=0, fill=KNOB)
@@ -218,11 +218,11 @@ class Window:
             made.pack(side="right", padx=gap)
             return made
 
-        line, _ = row("Enabled", "When it's off, gestures do nothing and Discord just gets your webcam")
+        line, _ = row("Enabled", "When it's off, gestures do nothing and the others just see your webcam")
         self.enabled = switch(line, self.app.toggle_enabled)
         line, self.background = row("Empty background", "")
         button(line, "Save", self._save_background)
-        line, _ = row("Start with Discord", "Opens by itself, without a window, whenever Discord is open")
+        line, _ = row("Start by itself", "Runs without a window whenever Discord or Zoom is open")
         self.automatic = switch(line, self.app.toggle_automatic)
         line, self.key_help = row("Key to show MSeeYou", "")
         self.key_button = button(line, "", lambda: self.capture(not self.capturing))
@@ -285,7 +285,7 @@ class Window:
             key = f" or {winbits.spell(self.app.show_key)}" if self.app.show_key else ""
             return f"Keeps running. The icon by the clock{key} brings it back"
         if self.under_mouse is self.quit_button:
-            return "Like the red X. " + ("It opens again the next time you start Discord"
+            return "Like the red X. " + ("It opens again with Discord or Zoom"
                                          if self.app.automatic
                                          else "Gestures stop working until you open it again")
         return ""

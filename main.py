@@ -1,4 +1,4 @@
-"""Starts MSeeYou, or with --watch the small program that waits for Discord."""
+"""Starts MSeeYou, or with --watch the small program that waits for Discord and Zoom."""
 import sys
 
 if __name__ == "__main__":

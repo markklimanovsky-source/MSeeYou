@@ -4367,6 +4367,7 @@ class FakeMicrophones:
     levels, history = {}, []
 
     def carrying_voice_to(self, pids):
+        FakeMicrophones.pids = pids
         return ["mic"]
 
     def get(self, name):
@@ -4391,10 +4392,11 @@ class Voice(unittest.TestCase):
         FakeMicrophones.levels, FakeMicrophones.history = {"mic": 0.82}, []
 
     def test_level_is_put_back(self):
-        effect = voice.VoiceDust(0.5, self.record, FakeMicrophones)
-        effect.start()
-        time.sleep(0.9)
-        self.assertEqual(FakeMicrophones.levels["mic"], 0)
+        effect = voice.VoiceDust(["Zoom"], 0.5, self.record, FakeMicrophones)
+        with mock.patch.object(winbits, "pids_of", lambda calls: calls):
+            effect.start()
+            time.sleep(0.9)
+        self.assertEqual((FakeMicrophones.levels["mic"], FakeMicrophones.pids), (0, ["Zoom"]))
         self.assertTrue(self.record.exists())
         effect.restore()
         self.assertEqual(FakeMicrophones.levels["mic"], 0.82)
@@ -4408,9 +4410,9 @@ class Voice(unittest.TestCase):
         self.assertEqual(FakeMicrophones.levels["mic"], 0.82)
         self.assertFalse(self.record.exists())
 
-    def test_can_find_the_microphone_discord_uses(self):
+    def test_can_find_the_microphone_the_call_uses(self):
         mics = voice.Microphones()
-        for name in mics.used_by(winbits.discord_pids()):
+        for name in mics.used_by(winbits.pids_of(winbits.CALLS)):
             self.assertTrue(0 <= mics.get(name) <= 1)
         self.assertEqual(mics.used_by([]), [])
         titles = []
@@ -4440,7 +4442,7 @@ class Voice(unittest.TestCase):
 
 
 class Leaving(unittest.TestCase):
-    """The whole app on a made-up clock, with a fake webcam, fake hands and a fake Discord."""
+    """The whole app on a made-up clock, with a fake webcam, fake hands and fake calls."""
 
     def setUp(self):
         import app
@@ -4465,10 +4467,11 @@ class Leaving(unittest.TestCase):
         patch = mock.patch.object(app, "VoiceDust", self.voice)
         patch.start()
         self.addCleanup(patch.stop)
-        patch = mock.patch.object(winbits, "press_hotkey", self.pressed)
-        patch.start()
-        self.addCleanup(patch.stop)
-        self.webcam, self.leaves = webcam, 1  # how many presses it takes Discord to react
+        for name, value in {"press_hotkey": self.pressed, "leave_zoom": lambda: self.pressed("Zoom")}.items():
+            patch = mock.patch.object(winbits, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.webcam, self.leaves = webcam, 1  # how many presses it takes until the call reacts
         config = dict(leave_hotkey="ctrl+shift+alt+l", camera="", microphone=False,
                       pause_seconds=0.5, dust_seconds=1.0, illusion_seconds=1.0, bifrost_seconds=1.0, empty_seconds=0.8,
                       sound=False, voice_dust=True)
@@ -4481,7 +4484,7 @@ class Leaving(unittest.TestCase):
     def pressed(self, keys):
         self.presses.append((keys, self.app.state))
         if len(self.presses) >= self.leaves:
-            self.app.watcher.video_on = False
+            self.app.watcher.video_on = []
 
     def hands(self):
         if self.snap_at is None or self.now < self.snap_at:
@@ -4506,7 +4509,7 @@ class Leaving(unittest.TestCase):
         self.snap_at = self.now
 
     def test_snap_with_video_on_leaves_once(self):
-        self.app.watcher.video_on = True
+        self.app.watcher.video_on = ["Discord"]
         self.run_for(1)
         self.snap()
         self.run_for(1.5)
@@ -4519,7 +4522,7 @@ class Leaving(unittest.TestCase):
 
     def test_space_stops_it_and_you_stay(self):
         for wait in (0.6, 1.5, 3.2):  # before the first dust, halfway, and in the empty room
-            self.app.watcher.video_on = True
+            self.app.watcher.video_on = ["Discord"]
             self.run_for(1)
             self.snap()
             self.run_for(wait)
@@ -4531,7 +4534,7 @@ class Leaving(unittest.TestCase):
 
     def test_without_a_microphone_a_snap_only_counts_if_you_turned_it_off_yourself(self):
         self.app.mic, self.app.room.saved = mock.Mock(heard=[], stream=None), True
-        self.app.watcher.video_on, self.args.no_mic = True, False
+        self.app.watcher.video_on, self.args.no_mic = ["Discord"], False
         for wanted, state in ((True, "live"), (False, "leaving")):
             self.app.config["microphone"] = wanted
             self.run_for(1)
@@ -4546,7 +4549,7 @@ class Leaving(unittest.TestCase):
         self.assertNotIn("microphone", self.app.status(self.now))
 
     def test_trying_the_effect_in_a_call_does_not_leave(self):
-        self.app.watcher.video_on = True
+        self.app.watcher.video_on = ["Discord"]
         self.run_for(1)
         self.app.try_effect(self.now)
         self.run_for(1 / FPS)
@@ -4561,7 +4564,7 @@ class Leaving(unittest.TestCase):
         with mock.patch.object(sound, "play") as play, mock.patch.object(sound, "refresh"):
             self.app.practice(self.now)
             for video, test in ((False, False), (True, True), (True, False)):
-                self.app.watcher.video_on = video
+                self.app.watcher.video_on = ["Discord"] if video else []
                 self.run_for(1)
                 if test:
                     self.app.try_effect(self.now)
@@ -4599,7 +4602,7 @@ class Leaving(unittest.TestCase):
     def test_loki_leaves_with_a_flip_and_not_a_snap(self):
         self.app.pick("loki")
         self.assertEqual(self.app.character.name, "Loki")
-        self.app.watcher.video_on = True
+        self.app.watcher.video_on = ["Discord"]
         self.run_for(1)
         self.snap()
         self.run_for(3)
@@ -4613,7 +4616,7 @@ class Leaving(unittest.TestCase):
 
     def test_thor_leaves_with_a_catch_and_nothing_else(self):
         self.app.pick("thor")
-        self.app.watcher.video_on = True
+        self.app.watcher.video_on = ["Discord"]
         for self.flipping, self.catching in ((False, False), (True, False)):
             self.run_for(1)
             self.snap()
@@ -4633,7 +4636,7 @@ class Leaving(unittest.TestCase):
         eyes, hand = self.app.eyes, [None]
         eyes.face.side_effect = lambda frame: FACE
         eyes.hands.side_effect = lambda frame: {"Right": hand[0]} if hand[0] else {}
-        self.app.watcher.video_on = True
+        self.app.watcher.video_on = ["Discord"]
         for name, state in (("thor", "live"), ("cyclops", "leaving")):
             self.app.pick(name)
             hand[0] = None
@@ -4651,7 +4654,7 @@ class Leaving(unittest.TestCase):
     def test_antman_leaves_with_a_pinch(self):
         eyes, gap = self.app.eyes, [None]
         eyes.hands.side_effect = lambda frame: {} if gap[0] is None else {"Right": pinching(gap[0])}
-        self.app.watcher.video_on = True
+        self.app.watcher.video_on = ["Discord"]
         for name, state in (("thor", "live"), ("antman", "leaving")):
             self.app.pick(name)
             for gap[0] in (None, 0.8, 0.1):
@@ -4665,7 +4668,7 @@ class Leaving(unittest.TestCase):
     def test_spiderman_leaves_with_the_web_sign(self):
         eyes, shown = self.app.eyes, [False]
         eyes.hands.side_effect = lambda frame: signing() if shown[0] else {}
-        self.app.watcher.video_on = True
+        self.app.watcher.video_on = ["Discord"]
         for name, state in (("thor", "live"), ("torch", "live"), ("spiderman", "leaving")):
             self.app.pick(name)
             for shown[0] in (False, True):
@@ -4679,7 +4682,7 @@ class Leaving(unittest.TestCase):
         eyes, closed = self.app.eyes, [None]
         eyes.hands.side_effect = lambda frame: {} if closed[0] is None else {
             "Right": (open_hand(0, curl=closed[0]), 0.7, 0.5)}
-        self.app.watcher.video_on = True
+        self.app.watcher.video_on = ["Discord"]
         for name, state in (("antman", "live"), ("torch", "leaving")):
             self.app.pick(name)
             for closed[0] in (None, 0.95, 0):
@@ -4701,7 +4704,7 @@ class Leaving(unittest.TestCase):
                                     ("thing", pull, None), ("fantastic", punch, None), ("invisible", punch, None),
                                     ("fantastic", pull, Stretch), ("invisible", hold, Glass),
                                     ("thing", punch, Rocks)):
-            self.app.watcher.video_on = True
+            self.app.watcher.video_on = ["Discord"]
             self.app.pick(name)
             self.presses.clear()
             for shown[0] in ({}, *moves):
@@ -4730,7 +4733,7 @@ class Leaving(unittest.TestCase):
 
     def test_the_hulk_tears_his_shirt_open_and_leaves_with_a_slam(self):
         app = self.app
-        app.watcher.video_on = True
+        app.watcher.video_on = ["Discord"]
         for name in ("thing", "invisible", "hulk"):
             app.pick(name)
             self.slam()  # doesn't count without the other one
@@ -4754,7 +4757,7 @@ class Leaving(unittest.TestCase):
     def test_without_a_slam_the_hulk_calms_down_and_stays(self):
         app = self.app
         app.pick("hulk")
-        app.watcher.video_on = True
+        app.watcher.video_on = ["Discord"]
         with mock.patch.object(Smash, "WAITS", 2.0):
             for _ in range(2):
                 self.run_for(0.5)
@@ -4770,7 +4773,7 @@ class Leaving(unittest.TestCase):
     def test_the_hulk_stops_waiting_when_you_want_something_else(self):
         app = self.app
         app.pick("hulk")
-        app.watcher.video_on = True
+        app.watcher.video_on = ["Discord"]
         for change in (lambda: app.stop(self.now), app.toggle_enabled, lambda: app.pick("thor")):
             self.run_for(0.5)
             self.tear()
@@ -4793,11 +4796,11 @@ class Leaving(unittest.TestCase):
         app.pick("hulk")
         app.practice(self.now)
         for video, state, presses in ((False, "live", 0), (True, "idle", 1)):
-            app.watcher.video_on = not video
+            app.watcher.video_on = [] if video else ["Discord"]
             self.run_for(0.5)
             self.tear()
             self.assertEqual((app.state, app.for_real), ("leaving", not video))
-            app.watcher.video_on = video
+            app.watcher.video_on = ["Discord"] if video else []
             if video:
                 app.practice_until = 0
             self.run_for(0.5)
@@ -4827,7 +4830,7 @@ class Leaving(unittest.TestCase):
     def test_trying_the_hulk_slams_by_itself(self):
         app = self.app
         app.pick("hulk")
-        app.watcher.video_on = True
+        app.watcher.video_on = ["Discord"]
         self.run_for(0.5)
         app.sounds = {1: "roar", -1: "roar", "then": "smash"}
         app.config["sound_volume"] = 0.5
@@ -4846,7 +4849,7 @@ class Leaving(unittest.TestCase):
     def test_black_panther_leaves_with_crossed_arms(self):
         eyes, crossed = self.app.eyes, [False]
         eyes.hands.side_effect = lambda frame: crossing(y=0.5) if crossed[0] else {}
-        self.app.watcher.video_on = True
+        self.app.watcher.video_on = ["Discord"]
         for name, state, sure in (("thing", "live", 0.2), ("thor", "live", 0.5), ("panther", "leaving", 0.1)):
             self.app.pick(name)
             eyes.look_for_hands.assert_called_with(sure, False)
@@ -4868,7 +4871,7 @@ class Leaving(unittest.TestCase):
         eyes, hand = self.app.eyes, [None]
         eyes.face.side_effect = lambda frame: FACE
         eyes.hands.side_effect = lambda frame: {"Right": hand[0]} if hand[0] else {}
-        self.app.watcher.video_on = True
+        self.app.watcher.video_on = ["Discord"]
         for name, state, sure in (("cyclops", "live", 0.5), ("spiderman", "live", 0.5), ("vision", "leaving", 0.1)):
             self.app.pick(name)
             eyes.look_for_hands.assert_called_with(sure, False)
@@ -4893,7 +4896,7 @@ class Leaving(unittest.TestCase):
         eyes, hand = self.app.eyes, [None]
         eyes.face.side_effect = lambda frame: FACE
         eyes.hands.side_effect = lambda frame: {"Right": hand[0]} if hand[0] else {}
-        self.app.watcher.video_on = True
+        self.app.watcher.video_on = ["Discord"]
         for name, state, sure in (("cyclops", "live", 0.5), ("vision", "live", 0.1), ("captain", "leaving", 0.1)):
             self.app.pick(name)
             eyes.look_for_hands.assert_called_with(sure, False)
@@ -4911,7 +4914,7 @@ class Leaving(unittest.TestCase):
     def test_deadpool_leaves_with_a_heart(self):
         eyes, there = self.app.eyes, [False]
         eyes.hands.side_effect = lambda frame: hearted(0.45, 0.6) if there[0] else {}
-        self.app.watcher.video_on = True
+        self.app.watcher.video_on = ["Discord"]
         for name, state, how in (("panther", "live", (0.1, False)), ("fantastic", "live", (0.5, False)),
                                  ("deadpool", "leaving", (0.1, True))):
             self.app.pick(name)
@@ -4964,13 +4967,13 @@ class Leaving(unittest.TestCase):
 
     def test_wolverine_leaves_with_a_swipe(self):
         app = self.app
-        app.watcher.video_on = True
+        app.watcher.video_on = ["Discord"]
         face = np.float32([(600, 220), (680, 220), (640, 255), (640, 300), (560, 240), (720, 240)])
         app.eyes.face.side_effect = lambda frame: face
         for seen in (True, False):
             for start, to, way in (((0.72, 0.5), (0.28, 0.55), -1), ((0.28, 0.5), (0.72, 0.55), 1)):
                 self.presses.clear()
-                app.watcher.video_on = True
+                app.watcher.video_on = ["Discord"]
                 for name, how in (("deadpool", (0.1, True)), ("fantastic", (0.5, False)),
                                   ("wolverine", (0.1, False))):
                     app.pick(name)
@@ -5064,7 +5067,7 @@ class Leaving(unittest.TestCase):
         self.run_for(11)
         self.assertEqual(app.state, "idle")  # the webcam is off again
 
-        app.watcher.video_on = True
+        app.watcher.video_on = ["Discord"]
         self.run_for(1.5)
         self.assertEqual(app.state, "live")
         self.assertNotIn("changed", app.status(self.now))
@@ -5128,7 +5131,7 @@ class Leaving(unittest.TestCase):
     def test_without_a_film_time_cannot_turn_back(self):
         app = self.app
         app.choose("strange")
-        app.watcher.video_on = True
+        app.watcher.video_on = ["Discord"]
         self.run_for(1)
         self.twist()
         shown = [self.run_for(1 / FPS) for _ in range(45)]
@@ -5140,7 +5143,7 @@ class Leaving(unittest.TestCase):
         app = self.app
         app.choose("strange")
         self.film_yourself()
-        app.watcher.video_on = True
+        app.watcher.video_on = ["Discord"]
         def turning(t):
             return knob(-45 + 90 * ease(t, 0.6, 0.4))
         for hands, spell in (
@@ -5308,7 +5311,7 @@ class Leaving(unittest.TestCase):
     def test_doctor_strange_leaves_with_a_circle(self):
         eyes, starts = self.app.eyes, [None]
         eyes.hands.side_effect = lambda frame: casting(self.now - starts[0], start=0, speed=-1.0, first=1.0)
-        self.app.watcher.video_on = True
+        self.app.watcher.video_on = ["Discord"]
         for name, state, sure in (("cyclops", "live", 0.5), ("vision", "live", 0.1), ("strange", "leaving", 0.1)):
             self.app.pick(name)
             eyes.look_for_hands.assert_called_with(sure, False)
@@ -5384,7 +5387,7 @@ class Leaving(unittest.TestCase):
         palm = np.linalg.norm(np.subtract(*pulling(0)["Left"][3][[0, 9]])) / 1280
         for way in (1, -1):
             for holds in (0.5, 0.5 - 0.3 * way):  # in front of you, and all of it beside you
-                self.app.watcher.video_on = True
+                self.app.watcher.video_on = ["Discord"]
                 for distance in (0, 0.3, 1.4, 3.2):
                     shown[0] = pulling(distance, at=(holds + way * distance * palm / 2, 0.5)) if distance else {}
                     self.run_for(0.4)
@@ -5398,10 +5401,10 @@ class Leaving(unittest.TestCase):
         with mock.patch.object(winbits, "full_speed") as full_speed:
             self.run_for(0.5)
             full_speed.assert_not_called()
-            self.app.watcher.video_on = True
+            self.app.watcher.video_on = ["Discord"]
             self.run_for(0.5)
             self.assertEqual(full_speed.call_args_list, [mock.call(True)])
-            self.app.watcher.video_on = False
+            self.app.watcher.video_on = []
             self.run_for(0.5)
             self.assertEqual(full_speed.call_args_list, [mock.call(True), mock.call(False)])
 
@@ -5566,7 +5569,7 @@ class Leaving(unittest.TestCase):
                 self.assertLess(abs(samples[-1]).max(), 0.01)
 
     def test_a_flip_does_nothing_for_thanos(self):
-        self.app.watcher.video_on = self.flipping = True
+        self.app.watcher.video_on, self.flipping = ["Discord"], True
         self.run_for(1)
         self.snap()
         self.run_for(4)
@@ -5620,30 +5623,53 @@ class Leaving(unittest.TestCase):
         self.assertEqual((self.app.state, self.presses), ("idle", []))
 
     def test_turning_video_off_midway_cancels_leaving(self):
-        self.app.watcher.video_on = True
+        self.app.watcher.video_on = ["Discord"]
         self.run_for(1)
         self.snap()
         self.run_for(1.5)
-        self.app.watcher.video_on = False
+        self.app.watcher.video_on = []
         self.run_for(6)
         self.assertEqual((self.app.state, self.presses), ("idle", []))
 
     def test_tries_again_if_discord_misses_the_keys(self):
-        self.leaves, self.app.watcher.video_on = 2, True
+        self.leaves, self.app.watcher.video_on = 2, ["Discord"]
         self.run_for(1)
         self.snap()
         self.run_for(10)
         self.assertEqual((self.app.state, len(self.presses)), ("idle", 2))
 
-    def test_stays_gone_if_discord_ignores_the_keys(self):
-        self.leaves, self.app.watcher.video_on = 99, True
+    def test_stays_gone_if_the_call_goes_on(self):
+        for call, help_ in ("Discord", "Discord's Disconnect keybind"), ("Zoom", "Leave it in Zoom"):
+            self.leaves, self.app.watcher.video_on, self.presses, self.app.voice = 99, [call], [], None
+            self.run_for(1)
+            self.snap()
+            picture = self.run_for(14)
+            self.assertEqual((self.app.state, len(self.presses)), ("gone", 3))
+            self.assertIsNone(self.app.voice)  # you're still in the call, so you can talk again
+            self.beeps.MessageBeep.assert_called()
+            self.assertIn(help_, self.app.message)
+            self.assertIs(picture, self.app.effect.room)
+            self.beeps.reset_mock()
+            self.snap_at, self.app.watcher.video_on, self.app.message_until = None, [], 0
+            self.run_for(1)
+            self.assertEqual(self.app.state, "idle")
+
+    def test_leaves_the_zoom_meeting(self):
+        self.app.watcher.video_on, self.app.room.saved = ["Zoom"], True
+        self.run_for(1)
+        self.assertIn("Zoom video is on", self.app.status(self.now))
+        self.snap()
+        self.run_for(7.5)
+        self.assertEqual((self.app.state, self.presses), ("idle", [("Zoom", "gone")]))  # and no keys for Discord
+        self.assertEqual(self.voice.call_args.args[0], ["Zoom"])
+
+    def test_leaves_both_if_both_show_you(self):
+        self.leaves, self.app.watcher.video_on = 2, ["Discord", "Zoom"]
         self.run_for(1)
         self.snap()
-        picture = self.run_for(14)
-        self.assertEqual((self.app.state, len(self.presses)), ("gone", 3))
-        self.assertIsNone(self.app.voice)  # you're still in the call, so you can talk again
-        self.beeps.MessageBeep.assert_called()
-        self.assertIs(picture, self.app.effect.room)
+        self.run_for(7.5)
+        self.assertEqual((self.app.state, self.presses),
+                         ("idle", [("ctrl+shift+alt+l", "gone"), ("Zoom", "gone")]))
 
     def test_practice_never_leaves_and_can_repeat(self):
         self.app.practice(self.now)
@@ -5660,7 +5686,7 @@ class Leaving(unittest.TestCase):
 
     def test_practice_on_during_a_real_call_recovers(self):
         self.app.practice(self.now)
-        self.app.watcher.video_on = True
+        self.app.watcher.video_on = ["Discord"]
         self.run_for(1)
         self.snap()
         self.run_for(1)
@@ -5677,7 +5703,7 @@ class Menu(unittest.TestCase):
         import window
         Leaving.setUp(self)
         self.app.instance = mock.Mock()
-        self.discord, self.held, self.taken = True, [], []
+        self.held, self.taken = [], []
         self.listening = []  # the combinations that are being listened for
 
         def listener(keys, pressed):
@@ -5688,7 +5714,7 @@ class Menu(unittest.TestCase):
                             "start_with_windows": mock.Mock(), "stay_off": mock.Mock(),
                             "put_in_start_menu": mock.Mock(), "to_front": mock.Mock(),
                             "Tray": mock.Mock(),
-                            "discord_running": lambda: self.discord}.items():
+                            "open_for_calls": lambda: ["Discord"]}.items():
             patch = mock.patch.object(winbits, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -5709,7 +5735,7 @@ class Menu(unittest.TestCase):
         for name in app.characters:
             app.choose(name)
             for app.state in ("idle", "live", "leaving"):
-                for app.watcher.video_on in (True, False):
+                for app.watcher.video_on in (["Discord"], ["Discord", "Zoom"], []):
                     for app.room.saved, app.enabled in ((True, True), (False, True), (False, False)):
                         for window.capturing in (True, False):
                             window.refresh(self.now)
@@ -5728,6 +5754,7 @@ class Menu(unittest.TestCase):
                                      if part.winfo_manager()), window.size[0] - 2 * window.px(12) + window.px(9))
         for text in ("Discord video is on. Hold up an open hand, then turn it around to leave",
                      "Still in the call? Discord's Disconnect keybind must be Ctrl + Shift + Alt + L",
+                     "Still in the meeting? Leave it in Zoom. You can turn off its question in Zoom's settings",
                      "Discord video is on. Hold up an open hand, then make a fist to leave",
                      "No webcam matching 'c920'. Found: " + 4 * "'A camera with a long name', "):
             app.say(text)
@@ -5890,7 +5917,7 @@ class Menu(unittest.TestCase):
                         self.assertTrue(0 <= [*characters].index(name) // window.ACROSS - seen() < window.DOWN)
 
     def test_stop_replaces_the_buttons_and_space_works_on_every_page(self):
-        self.app.watcher.video_on = True
+        self.app.watcher.video_on = ["Discord"]
         for page in self.window.pages:
             self.run_for(1)
             self.app.begin(self.now, self.frame)
@@ -5940,7 +5967,7 @@ class Menu(unittest.TestCase):
     def test_the_menu_of_the_icon(self):
         import app
         self.app.output, self.args.seconds = mock.Mock(), 5
-        self.app.watcher = mock.Mock(video_on=False)
+        self.app.watcher = mock.Mock(video_on=[])
         instance, seen = mock.Mock(), []
 
         def next_round():  # each round, choose something from the menu, as its own thread would
@@ -5956,13 +5983,13 @@ class Menu(unittest.TestCase):
         self.assertTrue(self.app.done)
         winbits.Tray.return_value.stop.assert_called_once()  # or the icon would stay behind
 
-    def test_hidden_it_closes_with_discord_but_not_before_it(self):
+    def test_hidden_it_closes_with_the_calls_but_not_before(self):
         import app
         self.app.output, self.args.seconds = mock.Mock(), 1
-        for looks, ends in (([False] * 9, "time"), ([True, False], "Discord")):
+        for looks, ends in ((9 * [[]], "time"), ([["Discord", "Zoom"], ["Zoom"], []], "calls")):
             answers, clock = iter(looks), [100.0]
-            self.app.seen_discord, self.app.done, self.app.with_discord = False, False, True
-            self.app.watcher = mock.Mock(video_on=False)
+            self.app.seen_calls, self.app.done, self.app.with_calls = False, False, True
+            self.app.watcher = mock.Mock(video_on=[])
 
             def later():
                 clock[0] += 0.5
@@ -5970,16 +5997,16 @@ class Menu(unittest.TestCase):
             self.args.seconds = 20
             with mock.patch.object(app, "Window"), mock.patch.object(app.time, "perf_counter", later), \
                     mock.patch.object(app.time, "sleep"), \
-                    mock.patch.object(winbits, "discord_running", lambda: next(answers)):
+                    mock.patch.object(winbits, "open_for_calls", lambda: next(answers)):
                 self.app.run(mock.Mock(asked_to_show=lambda: False))
-            self.assertEqual("time" if clock[0] > 119 else "Discord", ends)
+            self.assertEqual("time" if clock[0] > 119 else "calls", ends)
 
     def test_turned_off_the_webcam_works_and_gestures_do_nothing(self):
         import app
         self.app.config["microphone"], self.args.no_mic = True, False
         self.app.mic, self.app.room.saved = mock.Mock(heard=[], stream=None), True
         self.app.toggle_enabled()
-        self.app.watcher.video_on = True
+        self.app.watcher.video_on = ["Discord"]
         self.assertIs(self.run_for(1), self.frame)
         self.app.mic.start.assert_not_called()
         self.snap_at = self.now + 0.3
@@ -6052,10 +6079,10 @@ class Menu(unittest.TestCase):
     def test_runs_hidden_until_it_is_asked_to_show(self):
         import app
         self.args.background, self.args.seconds = True, 0.5
-        self.app.with_discord, self.app.output = True, mock.Mock()
+        self.app.with_calls, self.app.output = True, mock.Mock()
         asked = iter([False, False, True])
         instance = mock.Mock(asked_to_show=lambda: next(asked, False))
-        self.app.watcher = mock.Mock(video_on=False)
+        self.app.watcher = mock.Mock(video_on=[])
         with mock.patch.object(app, "Window") as window:
             window.return_value.visible = False
             self.app.run(instance)
@@ -6111,11 +6138,57 @@ class Menu(unittest.TestCase):
 REAL_LISTENER, REAL_PRESS, REAL_TRAY = winbits.Listener, winbits.press_hotkey, winbits.Tray
 
 
+class Calls(unittest.TestCase):
+    """Which programs are there for calls, and leaving a meeting. Its windows are made up and have other names than
+    Zoom's, so this can't end a real meeting."""
+
+    def test_which_ones_are_open(self):
+        def processes(names):
+            return [(name, 10 + i, 1) for i, name in enumerate(there) if name.startswith(names)]
+        with mock.patch.object(winbits, "_processes", processes):
+            for there, calls in ((["explorer.exe"], []), (["discordsystemhelper.exe"], []), (["zoom_launcher.exe"], []),
+                                 (["discord.exe", "discord.exe", "discordsystemhelper.exe"], ["Discord"]),
+                                 (["zoom.exe", "discordptb.exe"], ["Discord", "Zoom"])):
+                self.assertEqual(winbits.open_for_calls(), calls)
+            there = ["discord.exe", "zoom.exe", "chrome.exe", "zoom.exe"]
+            self.assertEqual([winbits.pids_of(calls) for calls in ([], ["Zoom"], ["Discord"], winbits.CALLS)],
+                             [[], [11, 13], [10], [10, 11, 13]])
+
+    def test_leaving_a_meeting(self):
+        import tkinter
+        closed, kind, mine = [], ("TkTopLevel",), [os.getpid()]
+        root = tkinter.Tk()
+        self.addCleanup(root.destroy)
+        root.withdraw()  # Zoom has a hidden one all the time
+        root.protocol("WM_DELETE_WINDOW", lambda: closed.append("spare"))
+        window = tkinter.Toplevel(root)
+        window.overrideredirect(True)  # no button for it in the taskbar
+        window.geometry("90x90+-9000+-9000")
+        window.protocol("WM_DELETE_WINDOW", lambda: closed.append("meeting"))
+        small = ctypes.windll.user32.CreateWindowExW(0x80, "Static", None, 0x90000000, -9000, -9000, 9, 9, 0, 0, 0, 0)
+        self.addCleanup(ctypes.windll.user32.DestroyWindow, small)
+
+        def leave(pids=mine, question=(), small=()):
+            root.update()
+            closed.clear()
+            with mock.patch.object(winbits, "pids_of", lambda calls: pids if calls == ["Zoom"] else []), \
+                    mock.patch.multiple(winbits, MEETING=kind, QUESTION=question, SMALL=small):
+                winbits.leave_zoom()
+            root.update()
+            return sorted(closed)
+        self.assertEqual(leave(), ["meeting"])
+        self.assertEqual(leave(pids=[4]), [])  # other programs have such windows too
+        self.assertEqual(leave(question=kind), [])  # it's asking already
+        window.withdraw()  # like Zoom when you minimise the meeting
+        self.assertEqual(leave(small=("Static",)), ["meeting", "spare"])
+        self.assertEqual(leave(), [])  # no small window, so there's no meeting
+
+
 class Background(unittest.TestCase):
-    def watch(self, discord, results, quits=()):
-        """Plays `discord` (open or not, one look at a time) and returns what happened."""
+    def watch(self, calls, results, quits=()):
+        """Plays `calls` (D and Z for Discord and Zoom, one look at a time) and returns what happened."""
         import background
-        looks, events = iter(discord), []
+        looks, events = iter(calls), []
 
         class Over(Exception):
             pass
@@ -6125,7 +6198,7 @@ class Background(unittest.TestCase):
                 return next(looks)
             except StopIteration:
                 raise Over from None
-        with mock.patch.object(winbits, "discord_running", running), \
+        with mock.patch.object(winbits, "open_for_calls", running), \
                 mock.patch.object(winbits, "is_open", lambda: False), \
                 mock.patch.object(winbits, "starts_with_windows", lambda: True):
             quits = iter(quits)
@@ -6135,13 +6208,13 @@ class Background(unittest.TestCase):
             except Over:
                 return events
 
-    def test_follows_discord(self):
-        self.assertEqual(self.watch([False, False, True, False, True], [0, 0]),
-                         [3, 3, "run", 3, "run"])
+    def test_follows_discord_and_zoom(self):
+        self.assertEqual(self.watch(["", "", "D", "", "Z"], [0, 0]), [3, 3, "run", 3, "run"])
 
-    def test_turned_off_until_discord_restarts(self):
-        self.assertEqual(self.watch([True, True, True, False, True], [0, 0], [False, True]),
-                         ["run", 3, 3, "run"])
+    def test_turned_off_until_one_of_them_is_opened_again(self):
+        for looks, pauses in ((["D", "D", "D", "", "D"], 2), (["D", "D", "DZ", "DZ"], 1),
+                              (["DZ", "DZ", "D", "D", "DZ", "DZ"], 3), (["Z", "", "D"], 0)):
+            self.assertEqual(self.watch(looks, [0, 0], [False, True]), ["run", *pauses * [3], "run"], looks)
 
     def test_quit_reaches_the_watcher(self):
         with mock.patch.object(winbits, "OFF", "MSeeYouOffTest"):  # not the real one
@@ -6161,7 +6234,7 @@ class Background(unittest.TestCase):
         self.assertFalse(winbits.is_open("MSeeYouTest2"))
 
     def test_waits_before_retrying_after_a_problem(self):
-        self.assertEqual(self.watch([True, True], [1, 0]), ["run", 20, "run"])
+        self.assertEqual(self.watch(["D", "D"], [1, 0]), ["run", 20, "run"])
 
     def test_one_copy_at_a_time(self):
         first, second = winbits.Instance("MSeeYouTest"), winbits.Instance("MSeeYouTest")
@@ -6351,10 +6424,11 @@ class Windows(unittest.TestCase):
                 pid = int(child.stdout.readline())
                 self.assertEqual(winbits.vcam_readers(), 1)
                 self.assertTrue(winbits.is_watching_vcam(pid))
-                # Someone is watching, but it isn't Discord, so a snap must not leave the call
-                self.assertFalse(winbits.DiscordWatcher().check())
-                with mock.patch.object(winbits, "discord_pids", lambda: [pid]):
-                    self.assertTrue(winbits.DiscordWatcher().check())
+                # Someone is watching, but it isn't Discord or Zoom, so a snap must not leave a call
+                self.assertEqual(winbits.CallWatcher().check(), [])
+                for call in winbits.CALLS:
+                    with mock.patch.object(winbits, "pids_of", lambda calls: [pid] if call in calls else []):
+                        self.assertEqual(winbits.CallWatcher().check(), [call])
                 child.stdin.write("\n"); child.stdin.flush()
                 self.assertEqual(child.stdout.readline().strip(), "released")
                 time.sleep(0.2)

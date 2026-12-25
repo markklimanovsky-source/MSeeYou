@@ -1,4 +1,4 @@
-"""Windows-only plumbing: camera names, the leave-call hotkey, and "is Discord watching?"."""
+"""Windows-only plumbing: camera names, leaving a call, and "who's watching?"."""
 import contextlib
 import ctypes
 import os
@@ -349,7 +349,7 @@ class Tray(threading.Thread):
         self.join(5)
 
 
-# ------------------------------------------------------- is Discord watching?
+# -------------------------------------------------------------- who's watching?
 
 class _PROCESSENTRY32W(ctypes.Structure):
     _fields_ = [("dwSize", wt.DWORD), ("cntUsage", wt.DWORD), ("pid", wt.DWORD),
@@ -378,7 +378,7 @@ kernelbase.CompareObjectHandles.argtypes = [wt.HANDLE, wt.HANDLE]
 
 
 def fix_vcam_formats(width, height, fps):
-    """Make the virtual camera usable in Discord even when nothing is feeding it.
+    """Make the virtual camera usable in Discord and Zoom even when nothing is feeding it.
 
     On its own it takes its picture size from a file that OBS writes the first time OBS's virtual
     camera is started. Without that file it claims to have no formats, and Discord gives up on it.
@@ -408,7 +408,8 @@ def vcam_readers():
 
 
 def _processes(name):
-    """(name, process ID, the ID of what started it) of every program whose name starts like this."""
+    """(name, process ID, the ID of what started it) of every program whose name starts like this, or like one of
+    these if it's a tuple."""
     snap = k32.CreateToolhelp32Snapshot(2, 0)
     entry, found = _PROCESSENTRY32W(dwSize=ctypes.sizeof(_PROCESSENTRY32W)), []
     more = k32.Process32FirstW(snap, ctypes.byref(entry))
@@ -420,14 +421,19 @@ def _processes(name):
     return found
 
 
-def discord_pids():
-    return [pid for _, pid, _ in _processes("discord")]
+# The programs for calls. The names of their helpers start in the same way
+CALLS = {"Discord": ("discord.exe", "discordptb.exe", "discordcanary.exe"), "Zoom": ("zoom.exe",)}
 
 
-def discord_running():
-    """Whether Discord itself is open, also in the tray. Its helper services don't count."""
-    return any(name in ("discord.exe", "discordptb.exe", "discordcanary.exe")
-               for name, *_ in _processes("discord"))
+def pids_of(calls):
+    """The process IDs of these programs and their helpers."""
+    return [pid for _, pid, _ in _processes(tuple(call.lower() for call in calls))]
+
+
+def open_for_calls():
+    """Which programs for calls are open, also in the tray. Their helper services don't count."""
+    running = {name for name, *_ in _processes(tuple(call.lower() for call in CALLS))}
+    return [call for call, names in CALLS.items() if running.intersection(names)]
 
 
 class _HANDLEENTRY(ctypes.Structure):
@@ -475,23 +481,68 @@ def is_watching_vcam(pid):
             k32.CloseHandle(process)
 
 
-class DiscordWatcher(threading.Thread):
-    """Keeps `video_on` true only while Discord is actually showing the virtual camera."""
+class CallWatcher(threading.Thread):
+    """Keeps `video_on` up to date: the programs for calls that are showing the virtual camera right now."""
 
     def __init__(self, interval=0.4):
         super().__init__(daemon=True)
-        self.interval, self.video_on = interval, False
+        self.interval, self.video_on = interval, []
 
     def check(self):
-        return vcam_readers() > 0 and any(is_watching_vcam(pid) for pid in discord_pids())
+        if not vcam_readers():
+            return []
+        return [call for call in CALLS if any(is_watching_vcam(pid) for pid in pids_of([call]))]
 
     def run(self):
         while True:
             try:
                 self.video_on = self.check()
             except OSError:
-                self.video_on = False  # can't tell, so never leave a call by mistake
+                self.video_on = []  # can't tell, so never leave a call by mistake
             time.sleep(self.interval)
+
+
+# ------------------------------------------------------ leaving a Zoom meeting
+
+# The windows that a meeting is in, in new and older versions of Zoom. While it's minimised or you share your screen,
+# they're hidden, and a small window or a bar takes their place. The last one asks before you leave
+MEETING = ("ConfMultiTabContentWndClass", "ZPContentViewWndClass")
+SMALL, QUESTION = ("ZPFloatVideoWndClass", "ZPToolBarParentWndClass"), ("zLeaveWndClass",)
+_EACH = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+u32.EnumWindows.argtypes = [_EACH, wt.LPARAM]
+u32.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+u32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
+u32.IsWindowVisible.argtypes = [wt.HWND]
+
+
+def windows_of(pids, kinds, hidden=False):
+    """The windows of these processes that are of these kinds: the ones that are showing, or the hidden ones."""
+    found = []
+
+    @_EACH
+    def look(window, _):
+        kind, pid = ctypes.create_unicode_buffer(100), wt.DWORD()
+        u32.GetClassNameW(window, kind, 100)
+        if kind.value in kinds and bool(u32.IsWindowVisible(window)) != hidden:
+            u32.GetWindowThreadProcessId(window, ctypes.byref(pid))
+            if pid.value in pids:
+                found.append(window)
+        return True
+    u32.EnumWindows(look, 0)
+    return found
+
+
+def leave_zoom():
+    """Close the meeting's window, like its red X does. So it doesn't matter which program is in front, and no keys can
+    go to a wrong one. If Zoom asks something first, that's for you to answer: a host can end it for everyone."""
+    zoom = pids_of(["Zoom"])
+    if windows_of(zoom, QUESTION):
+        return
+    windows = windows_of(zoom, MEETING)
+    if not windows and windows_of(zoom, SMALL):  # or there's no meeting, and the hidden ones are for the next one
+        windows = windows_of(zoom, MEETING, hidden=True)
+    for window in windows:
+        u32.PostMessageW(window, 0x0010, 0, 0)  # WM_CLOSE. Zoom asks only once, even if there are two
 
 
 # ------------------------------------------------- running in the background
@@ -572,7 +623,7 @@ def _command_line(pid):
 
 
 def _other_copies(helpers, name="mseeyou"):
-    """The process IDs of other MSeeYou.exe's, and of what started each: only the ones that wait for Discord, or
+    """The process IDs of other MSeeYou.exe's, and of what started each: only the ones that wait for a call, or
     only the apps themselves."""
     return {pid: parent for _, pid, parent in _processes(name) if pid not in (os.getpid(), os.getppid())
             and ("--watch" in _command_line(pid)) == helpers}
@@ -594,7 +645,7 @@ def _end(copies, patience=5.0):
 
 
 def end_helpers():
-    """Stop the small programs of other versions that wait for Discord, because each starts its own version."""
+    """Stop the small programs of other versions that wait for a call, because each starts its own version."""
     _end(_other_copies(helpers=True))
 
 
@@ -617,7 +668,7 @@ def take_over(instance, name="MSeeYou", patience=10.0):
 
 
 def stay_off():
-    """Tell background.py, if it's running, not to start MSeeYou until Discord is restarted."""
+    """Tell background.py, if it's running, not to start MSeeYou until Discord or Zoom is opened again."""
     handle = k32.OpenEventW(0x0002, False, "Local\\" + OFF)
     if handle:
         k32.SetEvent(handle)
@@ -719,7 +770,7 @@ def put_in_start_menu(on):
         _call(link, 20, program, types=text)  # SetPath
         _call(link, 11, subprocess.list2cmdline(options), types=text)  # SetArguments
         _call(link, 9, folder, types=text)  # SetWorkingDirectory
-        _call(link, 7, "Leave a Discord call like in the films", types=text)  # SetDescription
+        _call(link, 7, "Leave a video call like in the films", types=text)  # SetDescription
         _call(link, 17, program if PACKED else os.path.join(folder, "icon.ico"), 0,
               types=(wt.LPCWSTR, ctypes.c_int))  # SetIconLocation
         hr = _call(file, 6, SHORTCUT, True, types=(wt.LPCWSTR, wt.BOOL))  # Save

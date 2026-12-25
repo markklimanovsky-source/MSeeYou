@@ -1,6 +1,6 @@
 # MSeeYou
 
-Superpowers for your Discord video calls. Discord itself isn't modified.
+Superpowers for your video calls in Discord and Zoom. Neither of them is modified.
 
 Make a character's gesture, disappear the way they would, and leave the call:
 
@@ -27,16 +27,16 @@ Make a character's gesture, disappear the way they would, and leave the call:
 
 One character is active at a time. Choose it in MSeeYou's window.
 
-    webcam -> MSeeYou -> OBS Virtual Camera -> Discord
+    webcam -> MSeeYou -> OBS Virtual Camera -> Discord or Zoom
 
-Made for Windows 10 and 11. A fan project, not connected to or endorsed by Marvel, Discord or OBS.
+Made for Windows 10 and 11. A fan project, not connected to or endorsed by Marvel, Discord, Zoom or OBS.
 
 ## What you need
 
 | | Needed? | Where | What it's for |
 |---|---|---|---|
-| Windows 10 or 11, a webcam and the Discord desktop app | Yes | | |
-| OBS Studio | **Yes** | [obsproject.com](https://obsproject.com) | Its virtual camera carries the picture to Discord. You never have to open OBS |
+| Windows 10 or 11, a webcam, and the desktop app of Discord or Zoom | Yes | | |
+| OBS Studio | **Yes** | [obsproject.com](https://obsproject.com) | Its virtual camera carries the picture into the call. You never have to open OBS |
 | MSeeYou.exe | **Yes** | **Releases** on this page | The effect. You don't need Python |
 | VB-CABLE | Optional | [vb-audio.com/Cable](https://vb-audio.com/Cable/) | Lets the others hear the sounds |
 
@@ -51,9 +51,9 @@ sounds. It's the fiddliest part, so it's the [last step](#4-optional-let-the-oth
 2. Download `MSeeYou.exe` and put it in a folder where it can stay.
 3. Open it. It takes a few seconds. Windows may say the publisher is unknown, because it isn't signed.
 
-### 2. Change these in Discord
+### 2. Change these in Discord, in Zoom, or in both
 
-Open User Settings (the gear beside your name).
+**Discord:** open User Settings (the gear beside your name).
 
 | Where | Setting | Set it to |
 |---|---|---|
@@ -62,23 +62,35 @@ Open User Settings (the gear beside your name).
 
 Without the keybind, you disappear but stay in the call.
 
-Discord sometimes moves or renames settings, so the names may differ a little.
+**Zoom:** open Settings (the gear at the bottom left). This needs the Zoom app, not Zoom in a browser.
+
+| Where | Setting | Set it to |
+|---|---|---|
+| Video & effects | Camera | **OBS Virtual Camera** |
+| Video & effects | Backgrounds | **None**. The others, also Blur, cut pieces out of the effects |
+| Meetings & webinars, at the bottom | Ask me to confirm when leaving | **Off** |
+
+If you leave that question on, you still have to click Leave yourself after you've disappeared. A host is always asked,
+because a host can also end the meeting for everyone. MSeeYou never answers that for you.
+
+Both programs sometimes move or rename settings, so the names may differ a little.
 
 ### 3. Set up MSeeYou
 
 1. Press **Save background** and step out of the picture until it says the background is saved. Leave
    your chair where it normally is. Do it again if the camera moves or the light changes a lot.
 2. Choose a character, press **Practice**, and try the gesture a few times. Press it again to stop.
-3. Open **Settings** and turn on **Start with Discord**. Turn on **In the Start menu** too, to find
+3. Open **Settings** and turn on **Start by itself**. Turn on **In the Start menu** too, to find
    MSeeYou like any other app.
-4. Join an empty voice channel, turn your video on and make the gesture. You should disappear and leave.
+4. Join an empty voice channel in Discord, or Zoom's [test meeting](https://zoom.us/test). Turn your video on and make
+   the gesture. You should disappear and leave.
 
 ### 4. Optional: let the others hear the sounds
 
 Skip this if you don't mind being the only one who hears the sounds.
 
 Without VB-CABLE, only you hear the sounds. With it, Windows passes your microphone into
-the cable, MSeeYou adds its sounds, and Discord listens to the other end. Your voice doesn't go
+the cable, MSeeYou adds its sounds, and the call listens to the other end. Your voice doesn't go
 through MSeeYou, so the call still hears you when MSeeYou is closed.
 
 1. Download [VB-CABLE](https://vb-audio.com/Cable/), extract it, run `VBCABLE_Setup_x64.exe` as
@@ -87,64 +99,67 @@ through MSeeYou, so the call still hears you when MSeeYou is closed.
    microphone. Neither may be the cable.
 3. Press Win+R and run `mmsys.cpl`. Under Recording, open your microphone's Properties. On the Listen
    tab, tick "Listen to this device" and choose "CABLE Input" for playback.
-4. In Discord's Voice & Video settings, choose "CABLE Output" as the input device.
-5. Start Discord's mic test and speak. You should hear yourself, even with MSeeYou off.
+4. Choose "CABLE Output" as the input device in Discord's Voice & Video settings, or as the microphone in Zoom's
+   Audio settings.
+5. Start the mic test there and speak. You should hear yourself, even with MSeeYou off.
 6. With the mic test still on, stay quiet and press **Test** next to **Sound in the call** in
    MSeeYou's Settings. That plays the sounds only
    into the call, so if you hear them, so will the others. If you don't, turn off Noise Suppression in
    Discord. If that isn't enough, try Echo Cancellation too, but without headphones the others may
-   then hear themselves.
+   then hear themselves. In Zoom, set Background noise suppression to Low, and if that isn't enough, choose
+   Original sound for musicians.
 
-To undo it, choose your own microphone in Discord again and untick "Listen to this device". The same
+To undo it, choose your own microphone there again and untick "Listen to this device". The same
 setup program removes the cable.
 
 ## Use it
 
-With **Start with Discord** on, there's nothing to open. MSeeYou starts and stops with Discord and
+With **Start by itself** on, there's nothing to open. MSeeYou starts and stops with Discord and Zoom and
 never shows a window by itself. Turn your video on, make the gesture, and you're gone.
 
 While it runs, MSeeYou has an icon by the clock, usually behind the **^** arrow. Click it to see the
 window, or right-click it to turn gestures off or quit. **Ctrl+Shift+Alt+M** and the Start menu show the
-window too. **Hide** or Esc hides it again. **Quit** and the red X close MSeeYou, and with **Start with
-Discord** on it opens again the next time you start Discord.
+window too. **Hide** or Esc hides it again. **Quit** and the red X close MSeeYou, and with **Start by
+itself** on it opens again the next time you open Discord or Zoom.
 
-Your webcam and microphone stay off until Discord shows your video, and gestures only count during
-that time. To have a call without them, pick your normal webcam in Discord.
+Your webcam and microphone stay off until Discord or Zoom shows your video, and gestures only count during
+that time. You only leave the call that shows your video, so you can stay in a Discord call without video while you
+leave a Zoom meeting. To have a call without gestures, pick your normal webcam there.
 
 | In the window | What it does |
 |---|---|
 | Change character | Shows the characters, twelve at a time. Scroll down for the others. Your choice is remembered |
-| Practice | Uses the webcam without Discord, so you can play with it. If Discord video is on, the gesture still leaves the call |
+| Practice | Uses the webcam without a call, so you can play with it. If your video is on in a call, the gesture still leaves it |
 | Try the effect | Plays it without the gesture. Never leaves the call, but the call can see and hear it |
 | Record yourself coming in | Only for Doctor Strange: films you for his other spell. The window says what to do |
 | Choose the portal's picture | Only for Doctor Strange: pick any picture on your PC, and the portal always leads there. **Remove it** brings the ten places back |
 | Stop, or Space | Stops the effect and brings you back. If you were leaving, you stay in the call |
-| Hide, or Esc | MSeeYou keeps running without its window until Discord closes |
-| Quit, or the red X | Closes MSeeYou. With Start with Discord on, it opens again the next time you start Discord |
+| Hide, or Esc | MSeeYou keeps running without its window until Discord and Zoom are closed |
+| Quit, or the red X | Closes MSeeYou. With Start by itself on, it opens again the next time you open Discord or Zoom |
 
 | In Settings | What it does |
 |---|---|
-| Enabled | When it's off, gestures do nothing and Discord just gets your webcam. It stays off until you turn it on again |
+| Enabled | When it's off, gestures do nothing and the others just see your webcam. It stays off until you turn it on again |
 | Empty background | Saves it again |
-| Start with Discord | Opens by itself, without a window, whenever Discord is open |
+| Start by itself | Runs without a window whenever Discord or Zoom is open |
 | Key to show MSeeYou | Click it and press the keys you want: an F-key, or a letter or number with at least two of Ctrl, Shift and Alt. Backspace removes it, and Esc cancels |
 | In the Start menu | Adds MSeeYou there, or takes it out |
-| Sound in the call | Plays the sounds only into the call, to test VB-CABLE with Discord's mic test |
+| Sound in the call | Plays the sounds only into the call, to test VB-CABLE with the mic test in Discord or Zoom |
 
 Don't run OBS's own virtual camera at the same time. Only one program can use it.
 
 If leaving fails, you hear a Windows warning sound: you're still in the call and your microphone is
-back on. Check the keybind in Discord. It also happens when a program that runs as administrator is in
-front, because Windows doesn't let MSeeYou press keys there.
+back on. In Discord, check the keybind. It also happens when a program that runs as administrator is in
+front, because Windows doesn't let MSeeYou press keys there. In Zoom, see whether it asks you something.
 
 ## Updating
 
 Download the new `MSeeYou.exe`, put it where it can stay, and open it. From version 0.6.0 on, it closes the
-version that's open and takes its place, also with Discord and in the Start menu. Your settings and the saved
-background stay. Then you can delete the old file. The window shows which version you have, at the bottom
+version that's open and takes its place, also in the Start menu and when it starts by itself. Your settings and the
+saved background stay. Then you can delete the old file. The window shows which version you have, at the bottom
 right.
 
-Versions up to 0.5.0 can't do that. To change to one of those, turn off **Start with Discord** in Settings,
+Versions up to 0.5.0 can't do that. To change to one of those, turn off **Start by itself** in Settings,
 press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** back on.
 
 ## If something doesn't work
@@ -152,16 +167,18 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
 | Problem | Try this |
 |---|---|
 | It says it needs OBS Studio's virtual camera | Install OBS Studio, then open MSeeYou again |
-| Discord doesn't list OBS Virtual Camera | Quit Discord completely and open it again. If OBS has no **Start Virtual Camera** button either, install OBS again with the installer from [obsproject.com](https://obsproject.com) |
+| Discord or Zoom doesn't list OBS Virtual Camera | Quit it completely and open it again. If OBS has no **Start Virtual Camera** button either, install OBS again with the installer from [obsproject.com](https://obsproject.com) |
 | Discord only shows a loading circle instead of you | Check that MSeeYou is open. If it is, turn off **Hardware Acceleration** in Discord's Advanced settings and let Discord restart. If you never see that circle, leave it on |
 | It can't start the virtual camera | Stop the virtual camera in OBS, and close any other copy of MSeeYou |
-| No picture from the webcam | Close other programs that use the webcam, and choose OBS Virtual Camera in Discord |
+| No picture from the webcam | Close other programs that use the webcam, and choose OBS Virtual Camera in Discord and Zoom |
 | It uses the wrong webcam | Put part of the right one's name after `camera` in [the settings](#settings) |
-| You disappear but stay in the call | Check the Disconnect from Voice Channel keybind in Discord |
+| You disappear but stay in the call | In Discord, check the Disconnect from Voice Channel keybind. In Zoom, turn off **Ask me to confirm when leaving** |
+| Parts of the effect are missing in Zoom | Choose **None** under Backgrounds in Zoom's Video & effects settings |
+| Zoom shows a reaction when you hold up your hand | Turn off **Use hand gestures to activate reactions** in Zoom's settings |
 | A smudge stays behind | Save the background again in Settings |
 | The gesture is missed | See the next section, and check that the right character is chosen |
-| The keys don't show the window | MSeeYou only runs while Discord is open. If it does run, choose other keys in Settings |
-| The others can't hear the sounds | You need VB-CABLE, which is [step 4](#4-optional-let-the-others-hear-the-sounds). If you have it, use **Test** in Settings during Discord's mic test |
+| The keys don't show the window | MSeeYou only runs while Discord or Zoom is open. If it does run, choose other keys in Settings |
+| The others can't hear the sounds | You need VB-CABLE, which is [step 4](#4-optional-let-the-others-hear-the-sounds). If you have it, use **Test** in Settings during the mic test in Discord or Zoom |
 
 ## Getting your gesture to register
 
@@ -353,7 +370,7 @@ MSeeYou is closed.
 
 - `main.py`: starts the app or the background part
 - `app.py`: the app
-- `background.py`: waits for Discord, then runs the app without a window
+- `background.py`: waits for Discord or Zoom, then runs the app without a window
 - `characters.py`: the characters. Add new ones here
 - `snap.py`, `hands.py`: recognise a snap by sight and sound, and all other gestures
 - `effect.py`: the background, and the ways to disappear
@@ -364,9 +381,9 @@ MSeeYou is closed.
   [elevenlabs.io](https://elevenlabs.io)
 - `pictures`: photos of the places behind Doctor Strange's ring, with [credits](pictures/CREDITS.md)
 - `window.py`: the window
-- `winbits.py`: camera list, hotkeys, Start menu, and noticing when Discord is showing your video
+- `winbits.py`: camera list, hotkeys, Start menu, noticing who's showing your video, and leaving
 - `version.py`: this version's number
-- `tests.py`: checks that need no webcam or Discord
+- `tests.py`: checks that need no webcam and no call
 
 ## Running from the code
 
@@ -379,13 +396,13 @@ To publish a version, put its number in `version.py`, give its changes a heading
 
 To start over with a clean setup, delete the `.venv` folder and open `MSeeYou.bat` again.
 
-To remove MSeeYou, turn off **Start with Discord** and **In the Start menu**, choose **Quit**, and
+To remove MSeeYou, turn off **Start by itself** and **In the Start menu**, choose **Quit**, and
 delete `MSeeYou.exe` and `C:\Users\<you>\.mseeyou`.
 
-**Start with Discord** adds MSeeYou to Windows' sign-in programs. It's listed in Task
+**Start by itself** adds MSeeYou to Windows' sign-in programs. It's listed in Task
 Manager under Startup apps, where it may be called Python.
 
 MSeeYou also creates `%APPDATA%\obs-virtualcam.txt` if it's missing. It's OBS's own note of its
-virtual camera's size. Without it, Discord can't open the camera unless MSeeYou is already running.
+virtual camera's size. Without it, no call can open the camera unless MSeeYou is already running.
 
 The files in `models` are Google's MediaPipe models for hands, people and faces.

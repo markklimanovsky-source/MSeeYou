@@ -1,5 +1,5 @@
-# The keys MSeeYou presses to leave the call. They must match the keybind in Discord:
-# User Settings > Keybinds > Disconnect from Voice Channel
+# The keys MSeeYou presses to leave a call in Discord. They must match the keybind there:
+# User Settings > Keybinds > Disconnect from Voice Channel. In Zoom it needs no keys
 leave_hotkey = "ctrl+shift+alt+l"
 
 # Part of your webcam's name, such as "Logitech". Leave it empty to use the first one
