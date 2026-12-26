@@ -49,8 +49,8 @@ Raised = namedtuple("Raised", "when since at size seen")
 # A picture: when it was, the fists in it, a small copy of it, and what has moved in that if a fist was held up
 Shown = namedtuple("Shown", "when fists small moved")
 # A look at the hand that may hold a card: its palm and its two fingertips in the picture, how long its palm is, how
-# many pixels a metre has there, how straight both fingers are, and whether they're held up together
-Grip = namedtuple("Grip", "when at tips size near straight together flat")
+# many pixels a metre has there, how straight both fingers are, whether they're held up together, and how they lie
+Grip = namedtuple("Grip", "when at tips size near straight together flat lies")
 BESIDE = np.stack(np.meshgrid(np.linspace(0.55, 1.35, 9), np.linspace(-0.45, 0.45, 9)), axis=-1).reshape(-1, 2)
 WITHIN = np.stack(np.meshgrid(np.linspace(-0.3, 0.3, 7), np.linspace(-0.3, 0.3, 7)), axis=-1).reshape(-1, 2)
 
@@ -1872,6 +1872,17 @@ def nearness(points, flat):
     return float(np.sqrt((flat * flat).sum() / ((points * points).sum() + 1e-12)))
 
 
+def fingers_lie(points):
+    """The directions in space across your palm, from your two fingertips down to your knuckles, and through your palm.
+    To the right, down and away from the camera are positive."""
+    down = points[[5, 9]].mean(axis=0) - points[[8, 12]].mean(axis=0)
+    down = down / (np.linalg.norm(down) + 1e-9)
+    across = points[17] - points[5]
+    across = across - (across @ down) * down
+    across = across / (np.linalg.norm(across) + 1e-9)
+    return np.stack([across, down, np.cross(across, down)], axis=1)
+
+
 class ThrowDetector:
     """Two fingers are held up close together, and after a moment there's a card between them. Then the hand throws it
     at the camera. It's closer afterwards, or it only flicks the card, so its fingertips move and the palm doesn't.
@@ -1940,7 +1951,8 @@ class ThrowDetector:
         size = palm_length(flat)
         together = sling_ring(points) == 2 and np.linalg.norm(flat[8] - flat[12]) < self.TOGETHER * size
         return Grip(t, flat[list(PALM)].mean(axis=0), flat[[8, 12]].mean(axis=0), size, nearness(points, flat),
-                    min(straightness(points, finger) for finger in FINGERS[:2]), bool(together), flat)
+                    min(straightness(points, finger) for finger in FINGERS[:2]), bool(together), flat,
+                    fingers_lie(points))
 
     def _wait(self, t, seen, frame):
         """Until there's a card."""

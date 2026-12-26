@@ -18,7 +18,7 @@ import numpy as np
 import sound
 from effect import (Bifrost, Card, CardThrow, Dust, Flames, Glass, Glyph, HeldCard, Illusion, OpticBlast, Phasing,
                     Portal, Rewind, Rocks, Shockwave, Shrink, Slashes, Slices, Smash, Stretch, Throw, Web, smoothstep)
-from hands import (BurstDetector, CatchDetector, CrossDetector, FlipDetector, ForeheadDetector, HeartDetector,
+from hands import (WIDTH, BurstDetector, CatchDetector, CrossDetector, FlipDetector, ForeheadDetector, HeartDetector,
                    PalmsDetector, PinchDetector, PullDetector, PunchDetector, RingDetector, SaluteDetector,
                    SignDetector, SlamDetector, SwipeDetector, TearDetector, TempleDetector, ThrowDetector,
                    TwistDetector, palm_length, sling_ring, three_fingers, web_sign)
@@ -766,10 +766,12 @@ class Gambit:
         self.pause, self.hits, self.rest = 0.0, CardThrow.HITS, 0.0
         self.seconds = self.hits + CardThrow.FADES
         self.detector, self.card = ThrowDetector(), HeldCard(Card())
+        self.spell = None  # which side you've thrown it from, also if your hand is too quick to be seen then
 
     def reset(self):
         self.detector.reset()
         self.card.reset()
+        self.spell = None
 
     def look(self, when, hands, heard, listening, frame):
         since = self.detector.card
@@ -777,6 +779,8 @@ class Gambit:
         looks = self.detector.looks
         self.card.follow(when, since if thrown else self.detector.card,
                          looks[-1] if looks and looks[-1].when == when else None)
+        if thrown and self.card.at is not None:
+            self.spell = 1 if self.card.at[0] > WIDTH / 2 else -1
         return thrown
 
     def draw(self, frame, when):
@@ -791,12 +795,14 @@ class Gambit:
         self.seconds = self.hits + CardThrow.FADES
         over = min(len(burst) / sound.RATE, self.seconds + 1.0)
         self.rest = max(0.0, over - self.seconds)
-        burst = sound.cut(burst, over, 0.5) * min(0.8 / np.abs(burst).max(), 0.25 / sound.levels(burst).max())
+        # An explosion, but not a loud one
+        burst = sound.cut(burst, over, 0.5) * min(0.65 / np.abs(burst).max(), 0.23 / sound.levels(burst).max())
         return {1: burst[:, ::-1], -1: burst}
 
     def effect(self, room, person, side, face):
-        thrown = CardThrow(room, person, side, self.hits, self.card, self.rest)
+        thrown = CardThrow(room, person, self.spell or side, self.hits, self.card, self.rest)
         self.card.reset()  # it isn't in your hand any more
+        self.spell = None
         return thrown
 
 

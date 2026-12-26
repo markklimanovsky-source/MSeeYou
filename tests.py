@@ -30,8 +30,8 @@ from entrance import Entrance, Film
 from hands import (FINGERS, BurstDetector, CatchDetector, CrossDetector, FlipDetector, ForeheadDetector, Grip,
                    HeartDetector, HeldHand, PalmsDetector, PinchDetector, PullDetector, PunchDetector,
                    RingDetector, SaluteDetector, SignDetector, SlamDetector, SwipeDetector, TearDetector,
-                   TempleDetector, ThrowDetector, TurningHand, TwistDetector, in_front, nearness, palm_length,
-                   pointing, reach, sling_ring, straightness, three_fingers, web_sign, with_hands)
+                   TempleDetector, ThrowDetector, TurningHand, TwistDetector, fingers_lie, in_front, nearness,
+                   palm_length, pointing, reach, sling_ring, straightness, three_fingers, web_sign, with_hands)
 from smoke import Puff
 from snap import ClickDetector, SnapConfirmer, SnapDetector, measure
 from suits import CrystalSuit, WovenSuit
@@ -3642,7 +3642,8 @@ class Cards(unittest.TestCase):
     def grip(t, hand):
         points, _, _, flat = hand
         return Grip(t, flat[[0, 5, 9, 13, 17]].mean(axis=0), flat[[8, 12]].mean(axis=0), palm_length(flat),
-                    nearness(points, flat), min(straightness(points, finger) for finger in FINGERS[:2]), True, flat)
+                    nearness(points, flat), min(straightness(points, finger) for finger in FINGERS[:2]), True, flat,
+                    fingers_lie(points))
 
     def test_it_is_between_your_fingertips(self):
         room, frame, _ = scene()
@@ -3669,7 +3670,7 @@ class Cards(unittest.TestCase):
             for a, b in zip(hand[3][finger - 3:finger], hand[3][finger - 2:finger + 1]):
                 cv2.line(frame, *(tuple(int(n) for n in at) for at in (a, b)), (60, 90, 150), 32, cv2.LINE_AA)
         card, _ = self.held(*[hand] * 3, frame=frame)
-        shown = card.card.corners(card.at, card.tall, card.turn, squash=card.squash)
+        shown = card.card.corners(card.at, card.tall, card.lies)
         covers = lambda at: cv2.pointPolygonTest(shown, (float(at[0]), float(at[1])), True)
         card.there, card.charge, card.front = 1.0, 0.0, hand[3]  # without light, or your fingers would change too
         picture = card.draw(frame)
@@ -3678,6 +3679,45 @@ class Cards(unittest.TestCase):
             self.assertGreater(covers(at), 3)
             x, y = np.round(at).astype(int)
             self.assertEqual(np.abs(picture[y, x].astype(int) - frame[y, x]).max() < 30, there, finger)
+
+    @staticmethod
+    def sides(card):
+        """How long its left, right, top and bottom edges seem, each compared to a card that faces the camera."""
+        spots = card.card.corners(card.at, card.tall, card.lies)
+        long = [np.linalg.norm(spots[a] - spots[b]) / card.tall for a, b in ((0, 3), (1, 2), (0, 1), (3, 2))]
+        return np.divide(long, (1, 1, Card.WIDE / Card.TALL, Card.WIDE / Card.TALL))
+
+    def test_it_turns_with_your_hand(self):
+        turning = lambda first, frames=12, **ends: [
+            pinched(0.6, 0.6, 1500, **{what: (first if what == "turned" else 0) + angle * ease(i, 0, 10)
+                                       for what, angle in ends.items()}) for i in range(frames)]
+        for first in (0, 180):  # your palm or the back of your hand
+            hold = [pinched(0.6, 0.6, 1500, turned=first)] * 10
+            for angle in (-32, 32):  # one side comes nearer
+                card, _ = self.held(*hold, *turning(first, 20, turned=angle))
+                left, right, top, bottom = self.sides(card)
+                self.assertAlmostEqual((top + bottom) / 2, np.cos(np.radians(32)), delta=0.03)
+                self.assertGreater((right - left) * angle, 0.02 * abs(angle), (first, angle))
+            card, _ = self.held(*hold, *turning(first, 20, turned=0, forward=45))
+            left, right, top, bottom = self.sides(card)  # your fingers point towards the camera
+            self.assertAlmostEqual((left + right) / 2, np.cos(np.radians(45)), delta=0.05)
+            self.assertGreater(top, bottom + 0.05)
+            for angle in (-50, 50):
+                card, _ = self.held(*hold, *turning(first, 20, turned=0, tilt=angle))
+                self.assertAlmostEqual(np.degrees(card.turn), angle, delta=1)
+                np.testing.assert_allclose(self.sides(card), 1, atol=0.03)
+
+    def test_you_always_see_it(self):
+        """Your hand can turn all the way around, or point at the camera."""
+        for motion in (lambda i: dict(turned=9 * i), lambda i: dict(turned=-15 * i), lambda i: dict(forward=4 * i),
+                       lambda i: dict(turned=60 * (i % 2)), lambda i: dict(turned=90 if i < 12 else 0)):
+            card, hands = HeldCard(Card()), [pinched(0.6, 0.6, 1500, **motion(i)) for i in range(24)]
+            for i, hand in enumerate(hands):
+                card.follow(i / FPS, 0.0, self.grip(i / FPS, hand))
+                np.testing.assert_allclose(card.lies.T @ card.lies, np.eye(3), atol=1e-6)
+                self.assertGreater(card.lies[2, 2], 0.18)  # its face, never its back or its edge
+        card, _ = self.held(*[pinched(turned=90 if i < 9 else 0) for i in range(150)])
+        self.assertGreater(np.cos(card.away), np.cos(np.radians(38)))  # after a while you see it better again
 
     def test_it_gets_charged_and_goes_away_again(self):
         _, frame, _ = scene()
@@ -3738,6 +3778,41 @@ class Cards(unittest.TestCase):
             self.assertLess(much[0], 0.02)
             self.assertGreater(much[-1], 0.9)  # it covers everything when it hits
             self.assertGreater(at(0.03).mean(axis=(0, 1))[[0, 2]].min(), 220)  # and everything is pink then
+
+    def test_it_flies_like_a_real_card(self):
+        room, _, mask = scene()
+        for x, side, how in ((0.25, -1, {}), (0.75, 1, {}), (0.3, -1, dict(tilt=25, turned=20)),
+                             (0.7, 1, dict(tilt=-60, forward=50)), (0.5, 1, dict(tilt=170))):
+            card, _ = self.held(*[pinched(x, 0.5, 1500)] * 20, *[pinched(x, 0.5, 1500, **how)] * 20)
+            effect = CardThrow(room, mask, side, held=card, seed=1)
+            np.testing.assert_allclose(effect._lies(0.0), card.lies, atol=1e-6)  # it starts like in your hand
+            np.testing.assert_allclose(effect._where(0.0)[0], card.at)
+            self.assertAlmostEqual(effect._where(0.0)[1], card.tall)
+            step, times = 0.01, np.arange(effect.FLICK, effect.STANDS * effect.hits - 0.011, 0.01)
+            face = np.array([effect._lies(t)[:, 2] for t in times])  # away from the camera, and up
+            np.testing.assert_allclose(face[:, 2], np.sin(effect.OPEN), atol=1e-6)  # almost edge-on
+            self.assertTrue(np.all(face[:, 1] < 0))
+            leans = np.degrees(np.arctan2(face[:, 0], -face[:, 1]))  # to the right in the picture
+            self.assertTrue(np.all(np.diff(leans) * side < 0))  # it rolls over to one side, and ever slower
+            self.assertTrue(np.all(np.diff(np.abs(np.diff(leans))) < 0))
+            spins = []
+            for t in times:  # how far it turns around the line through its face
+                turn = cv2.Rodrigues(effect._lies(t + step) @ effect._lies(t).T)[0].ravel()
+                spins.append(turn @ effect._lies(t)[:, 2] / step)
+            np.testing.assert_allclose(spins, side * 2 * np.pi * effect.SPINS / effect.hits, rtol=0.06)
+            self.assertGreater(effect._lies(effect.hits)[2, 2], 0.999)  # it hits the camera with its face
+            sizes = np.array([effect._where(t)[1] for t in np.linspace(0, effect.hits, 30)])
+            np.testing.assert_allclose(np.diff(1 / sizes), np.diff(1 / sizes)[0], rtol=1e-3)  # at a constant speed
+            self.assertAlmostEqual(sizes[-1], effect.LARGE * len(room) / 720, delta=1)
+
+    def test_a_card_from_far_away_can_be_seen_too(self):
+        room, _, mask = scene()
+        for size in (200, 500, 1100):
+            card, _ = self.held(*[pinched(0.7, 0.5, size)] * 20)
+            effect = CardThrow(room, mask, 1, held=card, seed=1)
+            sizes = np.array([effect._where(t)[1] for t in np.linspace(0, effect.hits, 31)])
+            self.assertGreater(sizes[15], 235 * len(room) / 720)
+            self.assertTrue(np.all(np.diff(sizes) > 0))
 
     def test_you_are_gone_when_it_bursts(self):
         room, frame, mask = scene()
@@ -5574,6 +5649,27 @@ class Leaving(unittest.TestCase):
                 file.writeframes(np.round(20000 * tone).astype("<i2").tobytes())
             gambit.sounds(Path(folder))
             self.assertAlmostEqual(gambit.hits, 1.1, delta=0.08)
+
+    def test_the_card_comes_from_the_side_where_you_throw_it(self):
+        """Also if nobody sees your hand then."""
+        from characters import CHARACTERS
+        import app
+        config = app.load_config(*[Path(__file__).parent / "config.toml"] * 2)
+        gambit, (room, _, mask) = CHARACTERS["gambit"](config), scene()
+        for start, side in ((0.30, -1), (0.70, 1)):
+            for seen in (True, False):
+                motion, thrown = throwing(0.2, start=(start, 0.45), to=(start - 0.08 * side, 0.55), near=2.3), None
+                for i in range(45):
+                    hands = motion(i / FPS)
+                    frame = cv2.resize(arms(hands), (1280, 720))
+                    thrown = gambit.look(i / FPS, hands if seen or i / FPS < 0.93 else {}, None, False, frame)
+                    if thrown:
+                        break
+                self.assertEqual(thrown == "gone", not seen)
+                self.assertEqual(gambit.spell, side)  # and that's the sound that's played
+                self.assertEqual(gambit.effect(room, mask, -side, None).side, side)
+                self.assertIsNone(gambit.spell)
+                self.assertEqual(gambit.effect(room, mask, side, None).side, side)
 
     def move_to(self, there):
         """How far you've come in: 0 is outside of the picture, and 1 is in your chair."""

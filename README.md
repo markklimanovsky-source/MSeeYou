@@ -24,7 +24,7 @@ Make a character's gesture, disappear the way they would, and leave the call:
 | **Doctor Strange**, his other spell | Hold up an open hand, then twist it, as if you turn a doorknob | A green glyph spins with your hand and grows over the whole picture. The Time Stone turns back time to before you came in, slower and slower, like a clock that's about to stop. You film that once with **Record yourself coming in** |
 | **Deadpool** | Make a heart with both hands | Two quick cuts go right through the picture, but nothing happens. A second later it falls apart like a cut-up photo, and nobody's behind it |
 | **Wolverine** | Hold up a fist, then swipe it in front of the camera | You hear his claws, and three slashes tear through the picture, the way your fist went. Its strips fly apart at once, and only the empty room is left |
-| **Gambit** | Hold up two fingers close together, as if there's a card between them, then throw it at the camera | A playing card appears at your fingertips and gets charged with pink light. You throw it, it spins into the camera and bursts, and when the light fades, nobody's there |
+| **Gambit** | Hold up two fingers close together, as if there's a card between them, then throw it at the camera | A playing card appears at your fingertips and gets charged with pink light. You throw it, it spins through the air into the camera and explodes, and when the light fades, nobody's there |
 
 One character is active at a time. Choose it in MSeeYou's window.
 
@@ -311,7 +311,8 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
 **Gambit**
 
 - Hold up your index and middle finger with their tips together, and fold the others. Show the camera your palm or the
-  back of your hand. After a moment there's a card at your fingertips, and it glows more and more.
+  back of your hand. After a moment there's a card at your fingertips. It turns with your hand and glows more and
+  more.
 - Then throw it at the camera, quickly, like a real card. Your hand should come closer to the camera, or at least your
   two fingers should point at it in the end.
 - You can wait with it for as long as you like. If you lower your hand, open it or make a fist, the card goes away and
