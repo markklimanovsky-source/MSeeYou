@@ -4339,17 +4339,29 @@ RIGHT, AWAY = (1, 0, 0), (0, 0, 1)
 
 
 class Card:
-    """An ace of spades that's charged with pink light. It's drawn once, and then only turned."""
+    """An ace of spades that's charged with pink light. Both sides are drawn once, and then only turned."""
 
-    TALL, WIDE = 704, 504  # pixels that it's drawn with
+    TALL, WIDE, BEND = 704, 504, 36  # pixels that it's drawn with, and how round its corners are
     PAPER, INK, PINK = (232, 243, 248), (34, 24, 30), (214, 62, 255)
+    FIELD, LINES = (82, 30, 60), (178, 132, 196)  # the colours of its back
+    THICK, THIN = 0.012, (2.0, 5.0)  # how thick it is, compared to its height, and in pixels at least and at most.
+    # Nobody could see a real one from its edge
     LENS = 1000.0  # how strong the perspective is: pixels that a thing seems large if it's as far as it's large
 
     def __init__(self):
-        face = np.zeros((self.TALL, self.WIDE, 3), np.uint8)
-        face[:] = self.PAPER
+        covers = self._sheet()
+        self.sides = [self._levels(*side, covers) for side in (self._face(), self._back())]
+        half = np.float64([self.WIDE / self.TALL, 1]) / 2
+        corners, bend = np.float64([(-1, -1), (1, -1), (1, 1), (-1, 1)]), self.BEND / self.TALL
+        ways = np.pi + np.pi / 2 * (np.arange(4)[:, None] + np.linspace(0, 1, 5))
+        round_ = (corners * (half - bend))[:, None] + bend * np.stack([np.cos(ways), np.sin(ways)], axis=2)
+        self.outline = np.concatenate([corners * half, round_.reshape(-1, 2)])  # its corners, and its round edge
+
+    def _face(self):
+        """An ace of spades, and where it shines when it's charged."""
+        face = np.full((self.TALL, self.WIDE, 3), self.PAPER, np.uint8)
         middle = np.float32([self.WIDE, self.TALL]) / 2
-        light = np.zeros((self.TALL, self.WIDE), np.uint8)  # where it shines when it's charged
+        light = np.zeros((self.TALL, self.WIDE), np.uint8)
         for picture, tone, thick in ((face, self.INK, None), (light, 255, 5)):
             self._spade(picture, middle, 128, 1, tone, thick)
             for way in (1, -1):
@@ -4357,18 +4369,43 @@ class Card:
                 self._letter(picture, corner, 34, way, tone, thick)
                 self._spade(picture, corner + way * np.float32([0, 84]), 27, way, tone, thick)
         cv2.rectangle(face, (13, 13), (self.WIDE - 14, self.TALL - 14), (196, 208, 214), 2, cv2.LINE_AA)
-        covers = self._sheet()
+        return face, light
+
+    def _back(self):
+        """A lattice with a flower in the middle. It looks the same if it's turned around or mirrored."""
+        back, middle = np.full((self.TALL, self.WIDE, 3), self.PAPER, np.uint8), np.float32([self.WIDE, self.TALL]) / 2
+        inside, lattice = np.zeros((2, self.TALL, self.WIDE), np.uint8)
+        ends = [((n, n), (self.WIDE - 1 - n, self.TALL - 1 - n)) for n in (34, 48)]
+        cv2.rectangle(inside, *ends[1], 255, -1)
+        cv2.rectangle(back, *ends[0], self.FIELD, -1)
+        for n in range(-14, 15):
+            for way in (1, -1):
+                line = middle + np.float32([(n * 58, 0)]) + np.float32([(-0.7 * way, -1), (0.7 * way, 1)]) * self.TALL
+                cv2.polylines(lattice, [eighths(line)], False, 255, 4, cv2.LINE_AA, 3)
+        lattice = cv2.min(lattice, inside)
+        for picture, tone, thick in ((lattice, 0, -1), (lattice, 255, 5)):
+            cv2.circle(picture, tuple(int(n) for n in eighths(middle)), 112 * 8, tone, thick, cv2.LINE_AA, 3)
+        for i in range(8):
+            leaf = np.linspace(0, 2 * np.pi, 40, endpoint=False)
+            leaf = np.stack([56 + 40 * np.cos(leaf), 17 * np.sin(leaf)], axis=1) @ about(AWAY, i * np.pi / 4)[:2, :2].T
+            cv2.polylines(lattice, [eighths(middle + leaf)], True, 255, 5, cv2.LINE_AA, 3)
+        cv2.rectangle(lattice, *ends[1], 255, 4, cv2.LINE_AA)
+        return mix(back, np.full_like(back, self.LINES), lattice), lattice
+
+    def _levels(self, side, light, covers):
+        """One of its sides in more and more sizes, or it would flicker when it's far away."""
         edge = 255 * np.exp(-(cv2.distanceTransform(covers, cv2.DIST_L2, 5) / 26) ** 1.2)
         light = np.clip(cv2.GaussianBlur(light, (0, 0), 7) * 1.7 + light + edge + 78, 0, 255).astype(np.uint8)
-        whole = cv2.merge([*cv2.split(cv2.multiply(face, cv2.merge([covers] * 3), scale=1 / 255)), covers])
-        self.levels = [(whole, cv2.min(light, covers))]
-        while len(self.levels[-1][0]) > 100:  # small ones too, or it would flicker when it's far away
-            self.levels.append(tuple(cv2.resize(part, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
-                                     for part in self.levels[-1]))
+        whole = cv2.merge([*cv2.split(cv2.multiply(side, cv2.merge([covers] * 3), scale=1 / 255)), covers])
+        levels = [(whole, cv2.min(light, covers))]
+        while len(levels[-1][0]) > 100:
+            levels.append(tuple(cv2.resize(part, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+                                for part in levels[-1]))
+        return levels
 
-    def _sheet(self, bend=36):
+    def _sheet(self):
         """What it covers, with round corners."""
-        covers = np.zeros((self.TALL, self.WIDE), np.uint8)
+        covers, bend = np.zeros((self.TALL, self.WIDE), np.uint8), self.BEND
         (left, top), (right, bottom) = (1, 1), (self.WIDE - 2, self.TALL - 2)
         for x in (left + bend, right - bend):
             for y in (top + bend, bottom - bend):
@@ -4399,41 +4436,40 @@ class Card:
                           thick or round(0.26 * size), cv2.LINE_AA, 3)
 
     def corners(self, at, tall, lies):
-        """Where its corners are in the picture. It's this many pixels tall, and `lies` has the directions of its
-        width, of its height and through it, as columns."""
-        half = np.float64([(-1, -1), (1, -1), (1, 1), (-1, 1)]) * (tall * self.WIDE / self.TALL / 2, tall / 2)
-        spots = half @ lies[:, :2].T
-        return np.float32(at + spots[:, :2] / np.maximum(0.2, 1 + spots[:, 2:] / self.LENS))
+        """Where its corners are in the picture, the points of its round edge, and how far away they are: first on its
+        face, then on its back. It's this many pixels tall, and `lies` has the directions of its width, of its height
+        and through it, as columns."""
+        thick = float(np.clip(self.THICK * tall, *self.THIN)) / 2
+        spots = np.concatenate([np.insert(self.outline * tall, 2, deep, axis=1) for deep in (-thick, thick)]) @ lies.T
+        spots[:, :2] = at + spots[:, :2] / np.maximum(0.2, 1 + spots[:, 2:] / self.LENS)
+        return spots
 
     @staticmethod
-    def blurs(far):
-        """At how many moments it's drawn if it moves this many pixels while the camera looks."""
+    def blurs(before, now):
+        """At how many moments it's drawn if it moves this far while the camera looks."""
+        far = np.abs(now - before)[:, :2].max()
         return next((many for many, most in ((1, 6), (2, 24), (4, 72), (8, 160)) if far < most), 16)
 
     def draw(self, picture, shapes, charge, front=None, shows=1.0):
         """`shapes` has its corners for 1, 2, 4, 8 or 16 moments that blur together. `charge` is how much it glows,
         from 0 to 1 and more. `front` is what's in front of it: a mask from 0 to 255, and its corner in the picture."""
-        spots, size = np.concatenate(shapes), picture.shape[1::-1]
+        spots, size = np.concatenate(shapes)[:, :2], picture.shape[1::-1]
         low = np.clip(np.floor(spots.min(axis=0)) - 2, 0, size).astype(int)
         end = np.clip(np.ceil(spots.max(axis=0)) + 3, 0, size).astype(int)
         if np.any(end - low < 2):
             return
         size, coarse = tuple(int(n) for n in end - low), min(4, len(shapes))  # a blurred one can be less fine
         few = tuple(-(-n // coarse) for n in size)
-        long = max(np.linalg.norm(shapes[-1][i] - shapes[-1][i - 1]) for i in range(4))
-        level = int(np.clip(np.log2(self.TALL * coarse / max(long, 1)), 0, len(self.levels) - 1))
-        whole, light = self.levels[level]
-        source = np.float32([(0, 0), (1, 0), (1, 1), (0, 1)]) * np.float32(whole.shape[1::-1])
-        tiles = []
-        for shape in shapes:
-            move = cv2.getPerspectiveTransform(source, np.float32((shape - low) / coarse))
-            tiles.append([cv2.warpPerspective(part, move, few) for part in (whole, light)])
+        tiles = [self._tile((shape - (*low, 0)) / coarse, few) for shape in shapes]
         while len(tiles) > 1:
             tiles = [[cv2.addWeighted(one, 0.5, other, 0.5, 0) for one, other in zip(*two)]
                      for two in zip(tiles[::2], tiles[1::2])]
         tile, light = tiles[0] if len(shapes) < 16 else (cv2.GaussianBlur(part, (0, 0), 2) for part in tiles[0])
         *colours, covers = cv2.split(tile)
-        colours = cv2.merge(colours)
+        # If it's turned away it gets less light, and a bit more from above
+        through = np.cross(shapes[-1][1] - shapes[-1][0], shapes[-1][3] - shapes[-1][0])
+        through *= np.sign(through[2]) / (np.linalg.norm(through) + 1e-9)
+        colours = cv2.convertScaleAbs(cv2.merge(colours), alpha=min(1.0, 0.84 + 0.16 * through[2] + 0.10 * through[1]))
         if charge > 0.01:
             shine = cv2.merge([cv2.convertScaleAbs(light, alpha=min(1.6, charge) * tone / 255) for tone in self.PINK])
             white = cv2.convertScaleAbs(cv2.max(light, 94), alpha=0.75 * charge, beta=-70 * charge)
@@ -4450,6 +4486,26 @@ class Card:
         part = picture[low[1]:end[1], low[0]:end[0]]
         cv2.add(cv2.multiply(part, cv2.merge([cv2.bitwise_not(covers)] * 3), scale=1 / 255), colours, dst=part)
 
+    def _tile(self, shape, size):
+        """What's seen of it at one moment, in a picture of its own, and where that shines."""
+        covers, spots = np.zeros(size[::-1], np.uint8), np.float32(shape[:, :2])
+        cv2.fillConvexPoly(covers, cv2.convexHull(eighths(spots)), 255, cv2.LINE_AA, 3)
+        across, down = spots[1:3] - spots[[0, 3]], spots[2:4] - spots[[1, 0]]
+        wide, tall = (max(np.linalg.norm(side, axis=1).max(), 1e-3) for side in (across, down))
+        area = (across.mean(axis=0) * down.mean(axis=0)[::-1] * (1, -1)).sum()  # negative if its back is seen
+        if abs(area) < 1.5 * max(wide, tall):  # only its edge
+            return [cv2.merge([cv2.convertScaleAbs(covers, alpha=tone / 255) for tone in (*self.PAPER, 255)]), covers]
+        sizes = sorted((wide / self.WIDE, tall / self.TALL))
+        level = min(np.log2(sizes[1] / sizes[0]) * 0.6, 1.5) - np.log2(sizes[1])  # coarser if it's seen from the side
+        levels, spots = self.sides[int(area < 0)], spots[:4] if area > 0 else spots[len(self.outline):][:4]
+        whole, light = levels[int(np.clip(level, 0, len(levels) - 1))]
+        source = np.float32([(0, 0), (1, 0), (1, 1), (0, 1)]) * np.float32(whole.shape[1::-1])
+        move = cv2.getPerspectiveTransform(source, spots)
+        whole, light = (cv2.warpPerspective(part, move, size) for part in (whole, light))
+        edge = cv2.subtract(covers, cv2.extractChannel(whole, 3))
+        whole = cv2.add(whole, cv2.merge([cv2.convertScaleAbs(edge, alpha=tone / 255) for tone in (*self.PAPER, 255)]))
+        return [whole, cv2.add(light, edge)]
+
     @staticmethod
     def _in_front(front, low, size):
         hides, (mask, corner) = np.zeros(size, np.uint8), front
@@ -4462,6 +4518,7 @@ class Card:
 
     def shine(self, picture, corners, charge):
         """The light around it, which also falls on what's near it."""
+        corners = corners[:4, :2]
         middle, long = corners.mean(axis=0), max(np.linalg.norm(corners[i] - corners[i - 1]) for i in range(4))
         low = np.maximum(0, (middle - 1.5 * long).astype(int) // 4 * 4)
         end = np.minimum(picture.shape[1::-1], (middle + 1.5 * long).astype(int) // 4 * 4 + 4)
@@ -4470,7 +4527,9 @@ class Card:
         part = picture[low[1]:end[1], low[0]:end[0]]
         size = part.shape[1::-1]
         small = np.zeros((size[1] // 4, size[0] // 4), np.uint8)
-        cv2.fillConvexPoly(small, eighths((corners - low) / 4 - 0.375), 255, cv2.LINE_AA, 3)
+        spots = eighths((corners - low) / 4 - 0.375)
+        cv2.fillConvexPoly(small, spots, 255, cv2.LINE_AA, 3)
+        cv2.polylines(small, [spots], True, 255, max(1, round(0.025 * long)), cv2.LINE_AA, 3)  # from its edge too
         near, far = (soften(small, float(np.clip(share * long / 4, 0.8, 24))) for share in (0.055, 0.22))
         glow = cv2.addWeighted(near, 0.62 * charge, far, 0.80 * charge, 0)
         # In front of a white wall, light alone couldn't be seen
@@ -4481,28 +4540,28 @@ class Card:
 
 
 class HeldCard:
-    """The card between your fingertips, in the picture that others see before you leave. It gets charged there.
-    In a throw your hand is often too quick to be recognised. Then the card flies on, until the throw is certain."""
+    """The card between your fingertips, in the picture that others see before you leave. It gets charged there. When it
+    appears it faces the camera, and from then on it turns exactly like your hand, also until its edge or its back is
+    seen. In a throw your hand is often too quick to be recognised. Then the card flies on until the throw is certain."""
 
     SIZE = 1280, 720  # pixels, of the whole picture
     TALL, BELOW = 0.098, 0.24  # metres that it's tall, and how much of it is below your fingertips
-    LEANS, TURNS = 0.91, np.radians(60)  # the sine of how far it leans at most, and how far it turns away from the
-    # camera at most. If your hand turns further, it slips between your fingers, or nobody would see it any more
-    EASY, SLIPS = np.radians(35), 1.5  # it stays turned this far, and if it's further, it takes these seconds to slip
+    SETTLES = 0.25  # seconds after it has appeared until it's fixed to your hand
+    EASES, SPINS = (0.35, 0.85), 14.0  # which share of the way it turns in each picture, if that's short or long, so
+    # that it's steady, but not late. And how many radians in a second at most
     POPS, GLOWS, GOES = 0.15, 0.9, 0.14  # seconds until it's there, until it's charged, and until it's gone again
-    STRAIGHT = 0.7  # how straight your fingers are at least while they hold it. In a throw they're often mistaken
+    QUICK = 3.0  # palm lengths a second. If your hand is faster and your fingers seem folded, they're mistaken
     DRIFTS, FAST, EDGE = 0.08, 9.0, 0.07  # seconds until it's a third as fast without your hand, how many times its
     # own length it flies in a second then at most, and how close to the edge
-    LOST = 0.22  # seconds without your hand until it goes away
-    BENDS = 0.3  # how many palm lengths your fingertips move with your palm still, until it takes a second look
+    LOST = 0.22, 0.40  # seconds without your hand until it goes away: if that was moving, and if it only turned
 
     def __init__(self, card):
         self.card = card
         self.reset()
 
     def reset(self):
-        self.at = self.when = self.seen = self.front = self.shape = self.reach = self.doubt = None
-        self.there = self.charge = self.away = 0.0
+        self.at = self.when = self.seen = self.front = self.shape = self.hand = None
+        self.there = self.charge = 0.0
 
     def follow(self, when, since, hand=None):
         """`since` is when the card appeared, or None if there isn't one now. `hand` is what's seen of the hand now."""
@@ -4510,9 +4569,10 @@ class HeldCard:
         self.when, self.front = when, None
         if since is not None:
             self.charge = float(smoothstep((when - since - 0.1) / self.GLOWS))
-            if hand is not None and hand.straight > self.STRAIGHT and self._sure(hand):
-                self._hold(hand, dt)
-                self.seen, self.front = when, hand.flat
+            if hand is not None and (hand.holds or self._moves(hand) < self.QUICK):
+                self._hold(hand, dt, when - since)
+                self.seen, self.front = when, hand.flat if hand.together else hand.fits
+            self.hand = hand or self.hand
         if self.at is None:
             return
         if self.seen < when:
@@ -4520,32 +4580,33 @@ class HeldCard:
             self.speed = self.speed * np.exp(-dt / self.DRIFTS)
             if since is not None:
                 self.at = np.clip(self.at, np.multiply(self.EDGE, self.SIZE), np.multiply(1 - self.EDGE, self.SIZE))
-        stays = since is not None and when - self.seen < self.LOST
+        still = np.linalg.norm(self.speed) < self.tall
+        stays = since is not None and when - self.seen < self.LOST[int(still)]
         self.there = float(np.clip(self.there + dt * (1 / self.POPS if stays else -1 / self.GOES), 0, 1))
         if since is None and self.there == 0:
             self.reset()
 
-    def _sure(self, hand):
-        """A single wrong look at your fingers would make it jump."""
-        reach = (hand.tips - hand.at) / hand.size
-        known = [other for other in (self.reach, self.doubt) if other is not None]
-        self.doubt = reach
-        if known and min(np.linalg.norm(reach - other) for other in known) > self.BENDS:
-            return False
-        self.reach = reach
-        return True
+    def _moves(self, hand):
+        """How fast, in palm lengths a second."""
+        if self.hand is None or hand.when <= self.hand.when:
+            return 0.0
+        return np.linalg.norm(hand.at - self.hand.at) / hand.size / (hand.when - self.hand.when)
 
-    def _hold(self, hand, dt):
-        down, tall, before = self._down(hand), self.TALL * hand.near, self.at
-        beside, behind = self._beside(down)
-        faces = float(np.arctan2(hand.lies[:, 0] @ behind, hand.lies[:, 0] @ beside))
+    def _hold(self, hand, dt, since):
+        tips, lies = self._place(hand)
+        tall, before = self.TALL * hand.steady, self.at
+        if before is None or since < self.SETTLES:
+            self.fixed = lies.T @ self._facing(lies[:, 1])
+        lies = lies @ self.fixed
         if before is None:
-            self.down, self.tall, self.speed, self.faces = down, tall, np.zeros(2), faces
+            self.lies, self.tall, self.speed = lies, tall, np.zeros(2)
         else:
-            self.down = self._clear(self.down + 0.5 * (down - self.down))
+            way = cv2.Rodrigues(lies @ self.lies.T)[0].ravel()
+            far = np.linalg.norm(way) + 1e-9
+            share = 1 - (1 - np.clip(far / 0.5, *self.EASES)) ** (30 * dt)
+            self.lies = about(way / far, min(share * far, self.SPINS * dt)) @ self.lies
             self.tall += 0.35 * (tall - self.tall)
-        self._turn(faces, dt)
-        self.at = hand.tips - (0.5 - self.BELOW) * self.tall * self.down[:2]
+        self.at = tips - (0.5 - self.BELOW) * self.tall * self.lies[:2, 1]
         if before is not None:
             far = np.linalg.norm(self.at - before)
             self.at = before + float(np.clip(far / (0.06 * hand.size), 0.35, 1)) * (self.at - before)
@@ -4553,42 +4614,28 @@ class HeldCard:
                 self.speed = 0.5 * self.speed + 0.5 * (self.at - before) / dt
                 self.speed *= min(1.0, self.FAST * self.tall / (np.linalg.norm(self.speed) + 1e-6))
 
-    def _down(self, hand):
-        """The direction from your fingertips to your knuckles. In the picture it's exact, only its depth isn't."""
-        flat, deep = hand.flat[[5, 9]].mean(axis=0) - hand.tips, hand.lies[2, 1]
-        return self._clear(np.append(flat * np.sqrt(1 - deep * deep) / (np.linalg.norm(flat) + 1e-9), deep))
-
-    def _clear(self, down):
-        """The same direction, but never so close to the camera's that nobody could see the card any more."""
-        deep = float(np.clip(down[2] / (np.linalg.norm(down) + 1e-9), -self.LEANS, self.LEANS))
-        flat = down[:2] if np.hypot(*down[:2]) > 1e-6 else np.float64([0, 1])
-        return np.append(flat * np.sqrt(1 - deep * deep) / np.hypot(*flat), deep)
+    @staticmethod
+    def _place(hand):
+        """Where your fingertips are, and how your hand lies. If your fingers are seen well, they show exactly which way
+        the card points in the picture, unless it's towards the camera."""
+        if not hand.together:
+            return hand.fits[[8, 12]].mean(axis=0), hand.lies
+        (x, y), down = hand.flat[[5, 9]].mean(axis=0) - hand.tips, hand.lies[:2, 1]
+        off = np.arctan2(down[0] * y - down[1] * x, down @ (x, y))
+        return hand.tips, about(AWAY, off * float(smoothstep((np.linalg.norm(down) - 0.35) / 0.35))) @ hand.lies
 
     @staticmethod
-    def _beside(down):
-        """The directions of its width and through it, for a card that faces the camera as far as `down` lets it."""
-        beside = np.float64([down[1], -down[0], 0]) / np.hypot(*down[:2])
-        return beside, np.cross(beside, down)
-
-    def _turn(self, faces, dt):
-        """At first it faces the camera, however you hold your hand. From then on it turns when your hand does."""
-        off = (faces - self.faces + np.pi) % (2 * np.pi) - np.pi
-        away = float(np.clip(off, -self.TURNS, self.TURNS))
-        slips = np.sign(away) * max(0.0, abs(away) - self.EASY) * (1 - np.exp(-dt / self.SLIPS))
-        self.faces += off - away + slips
-        self.away += 0.4 * (away - self.away)
-
-    @property
-    def lies(self):
-        """The directions of its width, of its height and through it."""
-        beside, behind = self._beside(self.down)
-        width = np.cos(self.away) * beside + np.sin(self.away) * behind
-        return np.stack([width, self.down, np.cross(width, self.down)], axis=1)
+    def _facing(down):
+        """How a card lies that points along your fingers and faces the camera as far as that lets it."""
+        beside = np.float64([down[1], -down[0], 0]) if np.hypot(*down[:2]) > 1e-3 else np.float64([1, 0, 0])
+        beside /= np.linalg.norm(beside)
+        behind = np.cross(beside, down)
+        return np.stack([beside, np.cross(behind, beside), behind], axis=1)
 
     @property
     def turn(self):
-        """How far your fingers are turned clockwise in the picture."""
-        return float(np.arctan2(-self.down[0], self.down[1]))
+        """How far it's turned clockwise in the picture."""
+        return float(np.arctan2(-self.lies[0, 1], self.lies[1, 1]))
 
     def draw(self, frame):
         if self.at is None or self.there <= 0.01:
@@ -4598,11 +4645,11 @@ class HeldCard:
         tall = self.tall * (0.55 + 0.45 * shows)
         before, self.shape = self.shape, self.card.corners(self.at, tall, self.lies)
         before = self.shape if before is None else (before + self.shape) / 2
-        many = self.card.blurs(np.abs(self.shape - before).max())
+        many = self.card.blurs(before, self.shape)
         shapes = [before + (self.shape - before) * (i + 1) / many for i in range(many)]
         self.card.shine(picture, self.shape, self.charge * shows)
-        # The card is between both fingers, so one of them is in front of it
-        front = None if self.front is None else one_finger(frame, self.front, 8)
+        # The card is between both fingers, so one of them is in front of it: if its back is seen, the other one
+        front = None if self.front is None else one_finger(frame, self.front, 8 if self.lies[2, 2] > 0 else 12)
         self.card.draw(picture, shapes, self.charge, front, shows)
         return picture
 
@@ -4691,7 +4738,7 @@ class CardThrow(Vanishing):
         if self._where(self.clock)[1] < 1.5 * self.height:  # later it's hidden behind the card
             self._trail(picture)
         shape, before = self._corners(self.clock), self._corners(self.clock - self.SHUTTER)
-        many = self.card.blurs(np.abs(shape - before).max())
+        many = self.card.blurs(before, shape)
         shapes = [self._corners(self.clock - self.SHUTTER * (1 - (i + 1) / many)) for i in range(many)]
         charge = self.charge + (1.35 - self.charge) * float(smoothstep(self.clock / self.hits))
         self.card.shine(picture, shape, charge * shows)

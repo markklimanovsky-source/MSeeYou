@@ -30,9 +30,9 @@ from entrance import Entrance, Film
 from hands import (FINGERS, BloomDetector, BurstDetector, CatchDetector, CrossDetector, FlipDetector,
                    ForeheadDetector, Grip, HeartDetector, HeldHand, OpeningHand, PalmsDetector, PinchDetector,
                    PullDetector, PunchDetector, RingDetector, SaluteDetector, SignDetector, SlamDetector,
-                   SwipeDetector, TearDetector, TempleDetector, ThrowDetector, TurningHand, TwistDetector, fingers_lie,
-                   in_front, nearness, palm_length, pointing, reach, sling_ring, straightness, three_fingers, web_sign,
-                   with_hands)
+                   StiffHand, SwipeDetector, TearDetector, TempleDetector, ThrowDetector, TurningHand, TwistDetector,
+                   fingers_lie, in_front, nearness, palm_length, pointing, reach, sling_ring, straightness,
+                   three_fingers, web_sign, with_hands)
 from smoke import Puff
 from snap import ClickDetector, SnapConfirmer, SnapDetector, measure
 from suits import CrystalSuit, WovenSuit
@@ -1746,6 +1746,65 @@ def pinched(x=0.7, y=0.5, size=1100, forward=0, bent=(0, 0, 0.95, 0.95), apart=0
     return points, flat[0, 0] / 1280, flat[0, 1] / 720, flat
 
 
+def apart(one, other):
+    """How many degrees two hands or cards lie apart, if their directions are the columns."""
+    return np.degrees(np.linalg.norm(cv2.Rodrigues(one @ other.T)[0]))
+
+
+class StiffHands(unittest.TestCase):
+    """How a hand lies while it's turned. The tracker knows where its points are in the picture, but it's bad at depth."""
+    WAYS = {
+        "around your fingers": dict(turned=360), "the other way around": dict(turned=-360),
+        "to one side": dict(tilt=360), "to the other side": dict(tilt=-180), "at the camera": dict(forward=80),
+        "away from it": dict(forward=-70), "a bit of everything": dict(turned=200, forward=50, tilt=-70)}
+
+    def follow(self, way, seconds=1.5, first=0, mistaken=lambda i, points: (points, "Right"), flat=0.5):
+        """How many degrees it's off in each picture, while the hand turns this far."""
+        rng, stiff, off = np.random.default_rng(3), None, []
+        for i in range(int((seconds + 0.6) * FPS)):
+            share = ease(i / FPS, 0.3, seconds)
+            points, _, _, dots = pinched(**{"turned": first, **{
+                what: (first if what == "turned" else 0) + angle * share for what, angle in way.items()}})
+            true = fingers_lie(points)
+            seen = points * (1, 1, flat) + rng.normal(0, 0.003, (21, 3))  # it all seems too flat
+            seen, name = mistaken(i, seen)
+            dots = dots + rng.normal(0, 2, (21, 2))
+            if i < 8:
+                start = [*start, seen] if i else [seen]
+                continue
+            if stiff is None:
+                stiff, held = StiffHand("Right", start), true
+                fixed = stiff.lies.T @ held
+            stiff.look(i / FPS, name, seen, dots)
+            off.append(apart(stiff.lies @ fixed, true))
+        return np.array(off)
+
+    def test_through_every_angle(self):
+        for what, way in self.WAYS.items():
+            for first in (0, 180):  # your palm or the back of your hand
+                off = self.follow(way, first=first)
+                self.assertLess(np.median(off), 14, (what, first))
+                self.assertLess(off[-5:].mean(), 14, (what, first))
+
+    def test_fingers_that_point_at_the_camera_often_seem_folded(self):
+        folded = lambda i, points: (points if i < 8 or i % 5 < 2 else np.concatenate(
+            [points[:6], points[5:6] + 0.4 * (points[14:17] - points[13:14]), points[9:10],
+             points[9:10] + 0.4 * (points[14:17] - points[13:14]), points[13:]]), "Right")
+        off = self.follow(dict(forward=70), mistaken=folded)
+        self.assertLess(np.median(off), 20)
+
+    def test_a_hand_that_is_taken_for_the_other_one(self):
+        """From its edge or from behind, a left hand looks like a right one. Then its depth is the opposite."""
+        other = lambda i, points: (points * (1, 1, -1), "Left") if i % 3 == 2 else (points, "Right")
+        np.testing.assert_allclose(self.follow(dict(turned=180), mistaken=other), self.follow(dict(turned=180)), atol=6)
+
+    def test_nothing_else_counts_as_much(self):
+        """One wrong look at the whole hand doesn't turn it."""
+        rng = np.random.default_rng(4)
+        wrong = lambda i, points: (points if i != 30 else rng.normal(0, 0.04, (21, 3)), "Right")
+        self.assertLess(self.follow(dict(turned=0), mistaken=wrong).max(), 15)
+
+
 def throwing(seconds=0.3, start=(0.70, 0.45), to=(0.62, 0.55), near=1.8, forward=0, name="Right", size=1100,
              tilts=(0, 0), at=0.9, **how):
     """It's held up, and `at` that moment it's thrown. Then the hand is this many times as near."""
@@ -1811,6 +1870,12 @@ class CardThrows(unittest.TestCase):
         "before there's a card": throwing(at=0.15),
         "the other hand comes": lambda t: {
             "Right": pinched(), "Left": pinched(0.35, 1.2 - 0.7 * ease(t, 0.9, 0.2), 1600, name="Left")},
+        "turning it to one side": lambda t: {"Right": pinched(tilt=90 * ease(t, 0.9, 0.3))},
+        "turning it upside down": lambda t: {"Right": pinched(tilt=-170 * ease(t, 0.9, 0.4))},
+        "showing its other side": lambda t: {"Right": pinched(turned=180 * ease(t, 0.9, 0.4))},
+        "turning the back of your hand": lambda t: {"Right": pinched(turned=180 - 180 * ease(t, 0.9, 0.3))},
+        "turning it in every direction": lambda t: {"Right": pinched(
+            turned=130 * np.sin(3 * t), forward=40 * np.sin(4 * t), tilt=60 * np.sin(5 * t))},
         "your other hand has always been there": lambda t: {
             "Right": pinched(0.70, 0.45 + 0.9 * ease(t, 0.9, 0.2)), "Left": pinched(0.40, 0.5, 1700, name="Left")},
     }
@@ -1840,6 +1905,43 @@ class CardThrows(unittest.TestCase):
             if comes:
                 self.assertAlmostEqual(since[-1], ThrowDetector.HOLD, delta=0.05)
                 self.assertEqual(detector.looks[-1].when, 19 / FPS)
+
+    def cards(self, motion, fps, seconds):
+        """Since when there's a card, in each picture."""
+        detector, since = ThrowDetector(), []
+        for i in range(int(seconds * fps)):
+            hands = motion(i / fps)
+            self.assertIsNone(detector.update(i / fps, hands, arms(hands)))
+            since.append(detector.card)
+        return since
+
+    def test_it_stays_while_you_turn_your_hand(self):
+        for way in StiffHands.WAYS.values():
+            for fps in RATES:
+                for seconds in (0.8, 2.0):
+                    since = self.cards(lambda t: {"Right": pinched(
+                        **{what: angle * ease(t, 0.6, seconds) for what, angle in way.items()})}, fps, 1 + seconds)
+                    self.assertEqual({*since} - {None}, {since[-1]}, (way, fps, seconds))
+                    self.assertIsNotNone(since[-1])
+
+    def test_it_goes_away_if_you_let_go(self):
+        for bent in ((0.95,) * 4, (0,) * 4):  # a fist, or an open hand
+            for fps in RATES:
+                since = self.cards(lambda t: {"Right": pinched(bent=np.add((0, 0, 0.95, 0.95), np.multiply(np.subtract(
+                    bent, (0, 0, 0.95, 0.95)), ease(t, 0.9, 0.3))))}, fps, 2.2)
+                self.assertIsNotNone(since[int(0.9 * fps)])
+                self.assertIsNone(since[-1], (bent, fps))
+
+    def test_throwing_it_after_turning_your_hand(self):
+        for way in (dict(turned=180), dict(tilt=40), dict(turned=360)):
+            def motion(t):
+                turned = {what: angle * ease(t, 0.6, 0.8) for what, angle in way.items()}
+                u = ease(t, 1.9, 0.3)
+                return {"Right": pinched(0.70 - 0.08 * u, 0.45 + 0.1 * u, 1100 * 1.8 ** u, **turned)}
+            for fps in RATES[:2]:
+                found = self.times(motion, fps, 2.9)
+                self.assertEqual(len(found), 1, (way, fps))
+                self.assertAlmostEqual(found[0], 2.2, delta=0.2)
 
 
 def opening(seconds=1.5, at=1.0, curls=(0.95, 0.0), x=0.7, y=0.5, name="Right", **how):
@@ -3762,9 +3864,19 @@ class Cards(unittest.TestCase):
     @staticmethod
     def grip(t, hand):
         points, _, _, flat = hand
-        return Grip(t, flat[[0, 5, 9, 13, 17]].mean(axis=0), flat[[8, 12]].mean(axis=0), palm_length(flat),
-                    nearness(points, flat), min(straightness(points, finger) for finger in FINGERS[:2]), True, flat,
-                    fingers_lie(points))
+        near = nearness(points, flat)
+        return Grip(t, flat[[0, 5, 9, 13, 17]].mean(axis=0), flat[[8, 12]].mean(axis=0), palm_length(flat), near,
+                    min(straightness(points, finger) for finger in FINGERS[:2]), True, flat, fingers_lie(points),
+                    steady=near, fits=flat)
+
+    def followed(self, *hands):
+        """The card in a hand that's seen like this, each time for one picture, and how others saw it each time."""
+        detector, card, lies = ThrowDetector(), HeldCard(Card()), []
+        for i, hand in enumerate(hands):
+            self.assertIsNone(detector.update(i / FPS, {"Right": hand}, arms({"Right": hand})))
+            card.follow(i / FPS, detector.card, detector.looks[-1] if detector.looks else None)
+            lies.append(None if card.at is None else card.lies)
+        return card, lies
 
     def test_it_is_between_your_fingertips(self):
         room, frame, _ = scene()
@@ -3784,27 +3896,30 @@ class Cards(unittest.TestCase):
             self.assertGreater(changed.sum(), 0.6 * 0.7 * card.tall ** 2)
 
     def test_one_finger_is_in_front_of_it(self):
-        """The other one is behind it."""
-        frame = np.full((720, 1280, 3), 110, np.uint8)
-        hand = pinched(0.5, 0.7, 1500)
-        for finger in (8, 12):
-            for a, b in zip(hand[3][finger - 3:finger], hand[3][finger - 2:finger + 1]):
-                cv2.line(frame, *(tuple(int(n) for n in at) for at in (a, b)), (60, 90, 150), 32, cv2.LINE_AA)
-        card, _ = self.held(*[hand] * 3, frame=frame)
-        shown = card.card.corners(card.at, card.tall, card.lies)
-        covers = lambda at: cv2.pointPolygonTest(shown, (float(at[0]), float(at[1])), True)
-        card.there, card.charge, card.front = 1.0, 0.0, hand[3]  # without light, or your fingers would change too
-        picture = card.draw(frame)
-        for finger, there in ((8, True), (12, False)):
-            at = hand[3][finger] + 0.1 * (hand[3][finger - 1] - hand[3][finger])
-            self.assertGreater(covers(at), 3)
-            x, y = np.round(at).astype(int)
-            self.assertEqual(np.abs(picture[y, x].astype(int) - frame[y, x]).max() < 30, there, finger)
+        """The other one is behind it. If you see its back, it's the other way around."""
+        for turned, front in ((0, 8), (180, 12)):
+            frame = np.full((720, 1280, 3), 110, np.uint8)
+            hands = [pinched(0.5, 0.7, 1500, turned=turned * ease(i, 12, 20)) for i in range(40)]
+            flat = hands[-1][3]
+            for finger in (8, 12):
+                for a, b in zip(flat[finger - 3:finger], flat[finger - 2:finger + 1]):
+                    cv2.line(frame, *(tuple(int(n) for n in at) for at in (a, b)), (60, 90, 150), 32, cv2.LINE_AA)
+            card, _ = self.held(*hands, frame=frame)
+            shown = np.float32(card.card.corners(card.at, card.tall, card.lies)[:4, :2])
+            covers = lambda at: abs(cv2.pointPolygonTest(shown, (float(at[0]), float(at[1])), True))
+            card.there, card.charge, card.front = 1.0, 0.0, flat  # without light, or your fingers would change too
+            picture = card.draw(frame)
+            for finger in (8, 12):
+                at = flat[finger] + 0.1 * (flat[finger - 1] - flat[finger])
+                self.assertGreater(covers(at), 3)
+                x, y = np.round(at).astype(int)
+                same = np.abs(picture[y, x].astype(int) - frame[y, x]).max() < 30
+                self.assertEqual(same, finger == front, (turned, finger))
 
     @staticmethod
     def sides(card):
         """How long its left, right, top and bottom edges seem, each compared to a card that faces the camera."""
-        spots = card.card.corners(card.at, card.tall, card.lies)
+        spots = card.card.corners(card.at, card.tall, card.lies)[:4, :2]
         long = [np.linalg.norm(spots[a] - spots[b]) / card.tall for a, b in ((0, 3), (1, 2), (0, 1), (3, 2))]
         return np.divide(long, (1, 1, Card.WIDE / Card.TALL, Card.WIDE / Card.TALL))
 
@@ -3828,17 +3943,48 @@ class Cards(unittest.TestCase):
                 self.assertAlmostEqual(np.degrees(card.turn), angle, delta=1)
                 np.testing.assert_allclose(self.sides(card), 1, atol=0.03)
 
-    def test_you_always_see_it(self):
-        """Your hand can turn all the way around, or point at the camera."""
-        for motion in (lambda i: dict(turned=9 * i), lambda i: dict(turned=-15 * i), lambda i: dict(forward=4 * i),
-                       lambda i: dict(turned=60 * (i % 2)), lambda i: dict(turned=90 if i < 12 else 0)):
-            card, hands = HeldCard(Card()), [pinched(0.6, 0.6, 1500, **motion(i)) for i in range(24)]
-            for i, hand in enumerate(hands):
-                card.follow(i / FPS, 0.0, self.grip(i / FPS, hand))
+    def test_through_every_angle(self):
+        """It never stops, and never turns back by itself: it lies as if it was fixed to your hand."""
+        for what, way in StiffHands.WAYS.items():
+            for first in (0, 180):
+                hands = [pinched(0.6, 0.6, 1500, **{"turned": first, **{
+                    turn: (first if turn == "turned" else 0) + angle * ease(i, 24, 45) for turn, angle in way.items()}})
+                    for i in range(80)]
+                card, lies = self.followed(*hands)
                 np.testing.assert_allclose(card.lies.T @ card.lies, np.eye(3), atol=1e-6)
-                self.assertGreater(card.lies[2, 2], 0.18)  # its face, never its back or its edge
-        card, _ = self.held(*[pinched(turned=90 if i < 9 else 0) for i in range(150)])
-        self.assertGreater(np.cos(card.away), np.cos(np.radians(38)))  # after a while you see it better again
+                self.assertGreater(lies[22][2, 2], 0.95, what)  # at first you see its face
+                fixed = fingers_lie(hands[22][0]).T @ lies[22]
+                off = [apart(now, fingers_lie(hand[0]) @ fixed) for now, hand in list(zip(lies, hands))[24:]]
+                self.assertLess(np.median(off), 12, (what, first))
+                self.assertLess(off[-1], 8, (what, first))
+
+    def test_it_has_its_size_at_once(self):
+        for size in (600, 1500):
+            hand = pinched(0.6, 0.6, size)
+            card, lies = self.followed(*[hand] * 11)
+            self.assertIsNone(lies[8])
+            self.assertAlmostEqual(card.tall / (HeldCard.TALL * nearness(hand[0], hand[3])), 1, delta=0.05)
+
+    def test_you_see_its_back_and_its_edge(self):
+        frame, card = np.full((720, 1280, 3), 90, np.uint8), HeldCard(Card())
+        card.at, card.tall, card.there, card.speed = np.float64([640, 360]), 200, 1.0, np.zeros(2)
+        seen = {}
+        for degrees in range(0, 360, 5):
+            for way in ((0, 1, 0), (1, 0, 0), (0.6, 0.8, 0)):
+                card.lies, card.shape = cv2.Rodrigues(np.radians(degrees) * np.float64(way))[0], None
+                new = np.abs(card.draw(frame).astype(int) - frame).max(axis=2) > 25
+                seen[degrees, way] = new.sum()
+                self.assertGreater(new.sum(), 250, (degrees, way))  # never nothing, also if it's exactly edge-on
+                across = card.card.corners(card.at, card.tall, card.lies)[:4, :2]
+                area = cv2.contourArea(np.float32(across))
+                self.assertLess(abs(new.sum() - area), 0.06 * area + 1300, (degrees, way))
+        sides = []
+        for degrees in (0, 180):
+            card.lies, card.shape = cv2.Rodrigues(np.radians(degrees) * np.float64([0, 1, 0]))[0], None
+            sides.append(card.draw(frame)[300:420, 600:680].reshape(-1, 3))
+        self.assertGreater(np.percentile(sides[0], 90), 220)  # paper
+        blue, green, red = np.median(sides[1], axis=0)
+        self.assertTrue(blue > green + 25 and red > green + 10, (blue, green, red))  # purple
 
     def test_it_gets_charged_and_goes_away_again(self):
         _, frame, _ = scene()
@@ -3849,18 +3995,19 @@ class Cards(unittest.TestCase):
         light = [pink(self.held(*[hand] * n, frame=frame)[1]) for n in (8, 18, 32)]
         self.assertTrue(light[0] < light[1] < light[2], light)
         for gone in (None, False):  # it's put away, or nobody sees your hand any more
-            card, shown = self.held(*[hand] * 20, *[gone] * 16, frame=frame)
+            card, shown = self.held(*[hand] * 20, *[gone] * 18, frame=frame)
             self.assertEqual(card.there, 0)
             self.assertIs(shown, frame)
         card = HeldCard(Card())
         self.assertIs(card.draw(frame), frame)
 
     def test_one_wrong_look_does_not_move_it(self):
-        right, wrong = pinched(0.7, 0.6), pinched(0.7, 0.6, forward=75)
-        steady, _ = self.held(*[right] * 12)
-        for looks, moves in (([wrong, right], False), ([wrong] * 4, True)):
-            card, _ = self.held(*[right] * 10, *looks)
-            self.assertEqual(np.linalg.norm(card.at - steady.at) > 0.2 * steady.tall, moves)
+        right, wrong = pinched(0.7, 0.6), pinched(0.7, 0.6, bent=(0.95,) * 4)
+        steady, _ = self.followed(*[right] * 30)
+        for looks in ([wrong], [wrong, right], [wrong, wrong, right, wrong, right]):
+            card, _ = self.followed(*[right] * 30, *looks)
+            self.assertLess(np.linalg.norm(card.at - steady.at), 0.12 * steady.tall)
+            self.assertLess(apart(card.lies, steady.lies), 8)
 
     def test_it_never_leaves_the_picture_before_it_is_thrown(self):
         for x, y in ((0.7, 1.3), (1.2, 0.5), (0.5, -0.6)):
@@ -3903,7 +4050,8 @@ class Cards(unittest.TestCase):
     def test_it_flies_like_a_real_card(self):
         room, _, mask = scene()
         for x, side, how in ((0.25, -1, {}), (0.75, 1, {}), (0.3, -1, dict(tilt=25, turned=20)),
-                             (0.7, 1, dict(tilt=-60, forward=50)), (0.5, 1, dict(tilt=170))):
+                             (0.7, 1, dict(tilt=-60, forward=50)), (0.5, 1, dict(tilt=170)),
+                             (0.6, 1, dict(turned=175)), (0.4, -1, dict(turned=90)), (0.6, 1, dict(forward=88))):
             card, _ = self.held(*[pinched(x, 0.5, 1500)] * 20, *[pinched(x, 0.5, 1500, **how)] * 20)
             effect = CardThrow(room, mask, side, held=card, seed=1)
             np.testing.assert_allclose(effect._lies(0.0), card.lies, atol=1e-6)  # it starts like in your hand

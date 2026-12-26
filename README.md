@@ -312,8 +312,9 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
 **Gambit**
 
 - Hold up your index and middle finger with their tips together, and fold the others. Show the camera your palm or the
-  back of your hand. After a moment there's a card at your fingertips. It turns with your hand and glows more and
-  more.
+  back of your hand. After a moment there's a card at your fingertips, and it glows more and more.
+- The card turns with your hand in every direction, so you can show its back too, or turn it upside down. That never
+  counts as a throw.
 - Then throw it at the camera, quickly, like a real card. Your hand should come closer to the camera, or at least your
   two fingers should point at it in the end.
 - You can wait with it for as long as you like. If you lower your hand, open it or make a fist, the card goes away and

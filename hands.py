@@ -50,8 +50,11 @@ Raised = namedtuple("Raised", "when since at size seen")
 # A picture: when it was, the fists in it, a small copy of it, and what has moved in that if a fist was held up
 Shown = namedtuple("Shown", "when fists small moved")
 # A look at the hand that may hold a card: its palm and its two fingertips in the picture, how long its palm is, how
-# many pixels a metre has there, how straight both fingers are, whether they're held up together, and how they lie
-Grip = namedtuple("Grip", "when at tips size near straight together flat lies")
+# many pixels a metre has there, how straight both fingers are, whether they're held up together, and how they lie.
+# Once there's a card, also what's true if the hand has only turned: how far the fingertips reach towards the camera,
+# how many pixels a metre has, where its points are, and whether it still holds the card. And what the tracker saw
+Grip = namedtuple("Grip", "when at tips size near straight together flat lies ahead steady fits holds name points",
+                  defaults=(0.0, 0.0, None, True, "", None))
 BESIDE = np.stack(np.meshgrid(np.linspace(0.55, 1.35, 9), np.linspace(-0.45, 0.45, 9)), axis=-1).reshape(-1, 2)
 WITHIN = np.stack(np.meshgrid(np.linspace(-0.3, 0.3, 7), np.linspace(-0.3, 0.3, 7)), axis=-1).reshape(-1, 2)
 
@@ -1884,6 +1887,159 @@ def fingers_lie(points):
     return np.stack([across, down, np.cross(across, down)], axis=1)
 
 
+def rotation(one, other, counts=None):
+    """How points that are around their middle have to be turned to lie like the other ones."""
+    left, _, right = np.linalg.svd((one if counts is None else one * counts[:, None]).T @ other)
+    return right.T @ np.diag([1, 1, np.sign(np.linalg.det(left @ right)) or 1]) @ left.T
+
+
+def turned(ways):
+    """The rotations about these directions, each as far as it's long, in radians."""
+    ways = np.reshape(ways, (-1, 3))
+    far, cross = np.linalg.norm(ways, axis=1)[:, None, None] + 1e-12, np.zeros((len(ways), 3, 3))
+    cross[:, [2, 0, 1], [1, 2, 0]] = ways
+    cross = (cross - cross.transpose(0, 2, 1)) / far
+    return np.eye(3) + np.sin(far) * cross + (1 - np.cos(far)) * cross @ cross
+
+
+def angles(turns):
+    """The opposite: about which direction and how far these rotations turn."""
+    far = np.arccos(np.clip((np.trace(turns, axis1=1, axis2=2) - 1) / 2, -0.9999, 1))
+    ways = turns[:, [2, 0, 1], [1, 2, 0]] - turns[:, [1, 2, 0], [2, 0, 1]]
+    return ways * np.where(far > 1e-4, far / (2 * np.sin(far) + 1e-12), 0.5)[:, None]
+
+
+class StiffHand:
+    """How a hand lies in space while its fingers stay as they are. The tracker knows where each point is in the
+    picture, but it's bad at depth, and when the fingers point at the camera it often thinks that they're folded. So
+    the hand's shape is remembered once. After that it's only turned, until it fits the picture. Points that seem to
+    have left their place on the hand hardly count."""
+
+    STEPS = 3  # that it takes to turn it into place
+    WIDE, DEEP = 0.10, 0.35  # palm lengths that a point is normally off in the picture, and in depth
+    STAYS, LEAVES = 0.25, 0.55  # palm lengths that a point can be from its place on the hand, and from where on it
+    # hardly counts any more
+    EXPECTED, JUMPS = 0.18, 100.0  # radians that it's normally off from where it was turning, and how much better it
+    # has to fit if it's suddenly somewhere else
+    FOLLOWS, SPINS, QUICK = 0.6, 0.25, 20.0  # how much of the way it turns at once, after how many seconds it would
+    # only be a third as fast by itself, and how many radians it turns in a second at most
+    LENS = 1000.0  # how strong the perspective is: pixels that a thing seems large if it's as far as it's large
+    LESS = 0.5  # how much the tips of the thumb and of the folded fingers count, because they move most
+
+    def __init__(self, name, looks):
+        """`looks` are the points of the same hand in some pictures in which it was seen well."""
+        last = looks[-1] - looks[-1].mean(axis=0)
+        shape = np.mean([(one - one.mean(axis=0)) @ rotation(one - one.mean(axis=0), last).T for one in looks], axis=0)
+        self.name, self.shape = name, shape - shape.mean(axis=0)
+        self.size = float(np.linalg.norm(self.shape[9] - self.shape[0]))
+        self.weights = np.ones(21)
+        self.weights[[3, 4, 15, 16, 19, 20]] = self.LESS
+        self.first, self.turn, self.spin, self.when = fingers_lie(self.shape), np.eye(3), np.zeros(3), None
+        # How much the last look counted, from 0 to 1, whether both fingers that are up were in their place then, where
+        # all points are in the picture if it has only turned, and how many pixels a metre has there
+        self.sure, self.same, self.flat, self.near = 1.0, True, None, None
+
+    @property
+    def lies(self):
+        """The directions in space across your palm, from your fingertips to your knuckles, and through your palm."""
+        return self.turn @ self.first
+
+    @property
+    def ahead(self):
+        """How far your fingertips are closer to the camera than your palm, in palm lengths."""
+        deep = self.shape @ self.turn[2]
+        return float(deep[list(PALM)].mean() - deep[[8, 12]].mean()) / self.size
+
+    def look(self, t, name, points, flat):
+        """Turns it to where the hand is seen now."""
+        dt = 0.0 if self.when is None else min(0.2, t - self.when)
+        self.when, self.spin = t, self.spin * np.exp(-dt / self.SPINS)
+        expected = turned(self.spin * dt)[0] @ self.turn
+        if name != self.name:  # a left hand looks like a right one from the other side. Only its depth is the opposite
+            points = points * (1, 1, -1)
+        counts = self.weights * self._in_place(points)
+        fingers = counts[[7, 8, 11, 12]].reshape(2, 2).mean(axis=1)
+        self.same = fingers.min() > 0.5
+        self.sure = min(1.0, counts.sum() / 12) * (0.2 + 0.8 * fingers.max())  # if both seem folded, it's doubtful
+        share = counts / counts.sum()
+        seen = rotation(self.shape - share @ self.shape, points - share @ points, counts)
+        starts = np.array([expected, seen, self._opposite(expected), self._opposite(seen), expected])
+        ways, costs = self._fit(starts, counts, points[:, 2], flat)
+        steps = angles(ways @ expected.T)
+        far = np.linalg.norm(steps, axis=1) / (self.EXPECTED + 0.4 * np.linalg.norm(self.spin) * dt)
+        step = steps[(self.sure * costs + np.minimum(self.JUMPS, far ** 2)).argmin()]
+        if np.linalg.norm(step) < 1:
+            step = self.FOLLOWS * self.sure * step
+            self.spin = self.spin + 0.6 * step / max(dt, 0.01)
+            self.spin *= min(1, self.QUICK / (np.linalg.norm(self.spin) + 1e-9))
+        self.turn = turned(step)[0] @ expected
+        self._show(share, flat)
+
+    def _show(self, share, flat):
+        """Where the points are in the picture if the hand lies like this. `share` is how much each of them counts."""
+        spots, middle = self.shape @ self.turn.T, share @ flat
+        spots = spots - share @ spots
+        wide, long = (share @ (at ** 2).sum(axis=1) for at in (flat - middle, spots[:, :2]))
+        self.near = float(np.sqrt(wide / (long + 1e-12)))
+        at = self.near * spots[:, :2] / np.maximum(0.3, 1 + self.near * spots[:, 2:] / self.LENS)
+        self.flat = middle + at - share @ at
+
+    def _in_place(self, points):
+        """How much each point counts, from almost 0 to 1: whether it's where it belongs, seen from the palm."""
+        palm = list(PALM)
+        shape, points = self.shape - self.shape[palm].mean(axis=0), points - points[palm].mean(axis=0)
+        points = points * np.sqrt((shape[palm] ** 2).sum() / ((points[palm] ** 2).sum() + 1e-12))
+        away = np.linalg.norm(points - shape @ rotation(shape[palm], points[palm]).T, axis=1) / self.size
+        return np.clip((self.LEAVES - away) / (self.LEAVES - self.STAYS), 0.03, 1)
+
+    def _opposite(self, turn):
+        """Leaning away from the camera instead of towards it, or the other way around, looks almost the same."""
+        x, y, z = turn @ self.first[:, 2]
+        flat = np.hypot(x, y) + 1e-9
+        return turned(2 * np.arctan2(flat, abs(z)) * np.sign(z or 1) * np.array([y, -x, 0]) / flat)[0] @ turn
+
+    def _fit(self, turns, counts, deep, flat):
+        """Turns each of them until it fits best, except for the last one. Returns them, and how badly they fit."""
+        share, soft = counts / counts.sum(), np.array([9.0, 4.0])
+        deep, middle = deep - share @ deep, share @ flat
+        spots = self.shape @ turns.transpose(0, 2, 1)
+        at = spots[..., :2] - (share @ spots[..., :2])[:, None]
+        near = np.sqrt(share @ ((flat - middle) ** 2).sum(axis=1) / (((at ** 2).sum(axis=2) @ share) + 1e-12))
+        at = middle - near[:, None] * (share @ spots[..., :2])
+        for i in range(self.STEPS + 1):
+            x, y, z = np.moveaxis(self.shape @ turns.transpose(0, 2, 1), 2, 0)
+            lens, pixel = np.maximum(0.3, 1 + near[:, None] * z / self.LENS), 1 / (near * self.size * self.WIDE)
+            shown = np.stack([x, y], axis=2) * (near[:, None] / lens)[..., None]
+            off = (shown + at[:, None] - flat) * pixel[:, None, None]
+            wide = (off ** 2).sum(axis=2) / soft[0]
+            under = (z - (z @ share)[:, None] - deep) / (self.size * self.DEEP)
+            lower = under ** 2 / soft[1]
+            if i == self.STEPS:
+                return turns, soft[0] * np.log1p(wide) @ counts + soft[1] * np.log1p(lower) @ counts
+            # How every point moves if the hand turns a bit about each axis, comes closer, or moves sideways
+            zero, one = np.zeros_like(x), np.ones_like(x)
+            turn = np.stack([zero, z, -y, -z, zero, x, y, -x, zero], axis=2).reshape(*x.shape, 3, 3)
+            moves = np.empty((*x.shape, 2, 6))
+            closer = (near[:, None] / lens)[..., None, None]
+            moves[..., :3] = closer * (turn[..., :2, :] - shown[..., None] * turn[..., 2:, :] / self.LENS)
+            moves[..., 3] = shown / lens[..., None]
+            moves[..., 4:] = np.eye(2)
+            moves = (moves * pixel[:, None, None, None]).reshape(len(turns), -1, 6)
+            heavy = np.repeat(counts / (1 + wide), 2, axis=1)[..., None]
+            sums = moves.transpose(0, 2, 1) @ (moves * heavy)
+            pulls = (moves * heavy * off.reshape(len(turns), -1, 1)).sum(axis=1)
+            falls = (turn[:, :, 2] - (share @ turn[:, :, 2])[:, None]) / (self.size * self.DEEP)
+            heavy = (counts / (1 + lower))[..., None]
+            sums[:, :3, :3] += falls.transpose(0, 2, 1) @ (falls * heavy)
+            pulls[:, :3] += (falls * heavy * under[..., None]).sum(axis=1)
+            steady = np.eye(6) * np.trace(sums, axis1=1, axis2=2)[:, None, None] * 0.01
+            step = -np.linalg.solve(sums + steady, pulls[..., None])[..., 0]
+            step[-1] = 0
+            step[:, :3] *= np.minimum(1, 0.6 / (np.linalg.norm(step[:, :3], axis=1, keepdims=True) + 1e-9))
+            turns, at = turned(step[:, :3]) @ turns, at + step[:, 4:]
+            near = near * np.exp(np.clip(step[:, 3], -0.3, 0.3))
+
+
 class ThrowDetector:
     """Two fingers are held up close together, and after a moment there's a card between them. Then the hand throws it
     at the camera. It's closer afterwards, or it only flicks the card, so its fingertips move and the palm doesn't.
@@ -1906,9 +2062,16 @@ class ThrowDetector:
     # much if its fingers seem folded
     MOVES, GOES, DOWN = 0.4, 1.2, 1.4  # how far its palm has moved then. If it's further, its colour has to be there,
     # and more of it if it has gone down this far
-    FLICKS, STRAIGHT = 0.8, 0.80  # how much further than the palm the fingertips go in a flick, and how straight both
-    # fingers still are
+    FLICKS, QUICK, STRAIGHT = 0.8, 3.2, 0.80  # how much further than the palm the fingertips go in a flick, how much of
+    # that in a second, and how straight both fingers still are
     LOW = 0.93  # how far down the picture its palm can be, from 0 to 1. Further down it's being lowered
+    DIVES, SHORTER, NEARER = 0.7, 0.8, 1.12  # how much closer than the palm its fingertips come in a flick, in palm
+    # lengths, and how much shorter its fingers look then, or how much closer all of it comes. Or else it's only turned
+    TURNS, STEADY = 0.25, 0.15  # seconds until a hand that's only turned holds the card in a new place, and how far
+    # its palm moves in a tenth of a second at most meanwhile
+    LETS_GO, CLEAR = 0.5, (0.5, 0.85, 0.2)  # seconds without its shape until it doesn't hold the card any more. That
+    # shape is clear if the palm is seen as squarely as the second one, and if it's less than the first one, the time
+    # only counts as much as the third
     ANY, SOME, MUCH = 0.15, 0.45, 0.14  # how much gets its colour, in hands. The last one is if it isn't seen: then
     # it's that times the seconds that it can be seen
     UNSEEN = 0.16  # seconds without seeing it until only its colour counts
@@ -1923,13 +2086,13 @@ class ThrowDetector:
 
     def reset(self):
         self.looks, self.others, self.colour = [], [], []
-        self.since = self.card = self.held = self.calm = self.before = None
-        self.pictures = 0
+        self.since = self.card = self.held = self.calm = self.turns = self.before = self.turning = self.there = None
+        self.pictures = self.doubt = 0
 
     def update(self, t, hands, frame):
         """Returns the name of the hand that has thrown its card, or "gone" if it isn't seen, or None. `card` is since
         when there's one, `held` is the last look at the hand while it held it calmly, and `looks` are all of them."""
-        seen = {name: self._look(t, *hand) for name, hand in hands.items()}
+        seen = {name: self._look(t, name, *hand) for name, hand in hands.items()}
         self.looks = [one for one in self.looks if t - one.when < 0.8]
         if self.card is None:
             if any(one.together for one in seen.values()) or self.looks:
@@ -1940,20 +2103,21 @@ class ThrowDetector:
             self._remember(one, self._small(frame))
             return None
         self.colour.append((t, self._new_colour(self._small(frame))))
-        if t - self.card > self.READY and self._thrown(t):
-            name = next((name for name, other in seen.items() if other is one), "gone")
+        lately = t - self.held.when
+        if t - self.card > self.READY and lately < self.LATE + 0.05 and self._thrown(t):
+            name = next((name for name, other in seen.items() if one and other.flat is one.flat), "gone")
             self.reset()
             return name
-        if t - self.held.when > self.LATE:
+        if self.doubt + t - self.there > self.LETS_GO:
             self.reset()
         return None
 
-    def _look(self, t, points, x, y, flat):
+    def _look(self, t, name, points, x, y, flat):
         size = palm_length(flat)
         together = sling_ring(points) == 2 and np.linalg.norm(flat[8] - flat[12]) < self.TOGETHER * size
         return Grip(t, flat[list(PALM)].mean(axis=0), flat[[8, 12]].mean(axis=0), size, nearness(points, flat),
                     min(straightness(points, finger) for finger in FINGERS[:2]), bool(together), flat,
-                    fingers_lie(points))
+                    fingers_lie(points), name=name.rstrip("0123456789"), points=points)
 
     def _wait(self, t, seen, frame):
         """Until there's a card."""
@@ -1966,7 +2130,11 @@ class ThrowDetector:
         self.looks.append(one)
         if t - self.since >= self.HOLD and len(self.looks) >= self.SHARE * self.pictures \
                 and all(self._apart(one, other) < self.CALM / 2 for other in self.looks if t - other.when < 0.17):
-            self.card = t
+            self.card, names = t, [one.name for one in self.looks]
+            name = max(set(names), key=names.count)
+            self.turning = StiffHand(name, [one.points for one in self.looks if one.name == name][-8:])
+            self.there = t
+            one = self.looks[-1] = self._turns(one)
             self._remember(one, self._small(frame))
 
     @staticmethod
@@ -1981,19 +2149,36 @@ class ThrowDetector:
                 and self._apart(last, one) < 1.2 + 40 * (t - last.when)]
         one = min(mine, key=lambda one: self._apart(last, one), default=None)
         if one:
-            self.looks.append(one)
             if one.together:
                 self.others += [other for other in seen if other is not one]
+            one = self._turns(one)
+            self.looks.append(one)
         return one
+
+    def _turns(self, one):
+        """The same look, but with how the hand lies now, as far as that fits how it has turned until then."""
+        turning = self.turning
+        turning.look(one.when, one.name, one.points, one.flat)
+        holds = one.together or turning.same and sling_ring(one.points) != 0
+        edge, square, least = self.CLEAR
+        clear = np.clip((abs(turning.lies[2, 2]) - edge) / (square - edge), least, 1)
+        self.doubt = max(0, self.doubt + (-2 if holds else clear) * (one.when - self.there))
+        self.there = one.when
+        return one._replace(lies=turning.lies, ahead=turning.ahead, steady=turning.near, fits=turning.flat, holds=holds)
 
     def _holds(self, t, one):
         """Whether it only holds the card now. If it has moved quickly before that, it's not clear right away."""
         lately = [other for other in self.looks if t - other.when < 0.12]
-        if one is None or not one.together or len(lately) < 2 \
-                or any(max(self._apart(one, other), 0.8 * np.linalg.norm(one.tips - other.tips) / one.size)
-                       > self.CALM or one.near > self.COMES * other.near for other in lately):
-            self.calm = None
+        if one is None or not one.holds or len(lately) < 2:
+            self.calm = self.turns = None
             return False
+        turns = all(self._apart(one, other) < self.STEADY and abs(one.ahead - other.ahead) < 2 * self.STEADY
+                    and one.steady < 1.06 * other.steady for other in lately)
+        self.turns = (self.turns or t) if turns else None
+        if any(max(self._apart(one, other), 0.8 * np.linalg.norm(one.tips - other.tips) / one.size)
+               > self.CALM or one.near > self.COMES * other.near for other in lately):
+            self.calm = None
+            return self.turns is not None and t - self.turns > self.TURNS
         self.calm = self.calm or t
         moved = max(self._apart(self.held, one), 0.8 * np.linalg.norm(one.tips - self.held.tips) / self.held.size)
         return moved < self.CREEPS and one.near < self.CLOSER * self.held.near \
@@ -2015,7 +2200,12 @@ class ThrowDetector:
                     and (palm[1] < self.DOWN * held.size or closer > self.CLOSE or colour > self.SOME):
                 return True
             flicks = min(np.linalg.norm(one.tips - held.tips - one.at + held.at) for one in late) / held.size
-            return closer > 0.9 and moved < 1.5 and flicks > self.FLICKS \
+            dives, long = min(one.ahead for one in late) - held.ahead, np.linalg.norm(held.tips - held.at) / held.steady
+            shorter = max(np.linalg.norm(one.tips - one.at) / one.steady for one in late) < self.SHORTER * long
+            nearer = min(one.steady for one in late) / held.steady
+            return closer > 0.9 and moved < 1.5 \
+                and flicks > max(self.FLICKS, self.QUICK * (late[0].when - held.when)) \
+                and (dives > self.DIVES and shorter or nearer > self.NEARER) \
                 and min(one.straight for one in late) > self.STRAIGHT
         if t - now.when < self.UNSEEN and now.near < 1.3 * held.near:
             return False  # it's still there, and not closer
