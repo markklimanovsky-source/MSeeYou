@@ -3,7 +3,8 @@ close into a fist. A fist that bursts open. A thumb and index finger that pinch.
 an eye, or a fingertip that rests on the forehead. Fingers that make a sign. A hand that twists like one at a
 doorknob. And with both hands: something invisible that's pulled apart, two open palms, a fist that's punched
 into a palm, a shirt that's torn open, two fists that are slammed down, two crossed forearms, a heart, or a circle
-that's drawn beside a hand with two fingers up. And one fist that's swiped in front of the camera.
+that's drawn beside a hand with two fingers up. And one fist that's swiped in front of the camera, and one that opens
+slowly.
 
 There's no click to back these up, so they're strict: a wave moves the hand and keeps the same side
 to the camera, and hands that move while you talk are rarely open, still and square to it first.
@@ -2059,3 +2060,145 @@ class ThrowDetector:
         new = place & (np.abs(small - before).max(axis=2) > self.CHANGED)
         new &= np.linalg.norm(self._tones(small) - tone, axis=2) < wide
         return float(cv2.morphologyEx(new.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)).sum() / size)
+
+
+def unfolded(points):
+    """How far each finger is open, from 0 to 1: how straight it is, and whether it points away from the wrist."""
+    palm, ways = points[9] - points[0], np.stack([points[finger[-1]] - points[finger[0]] for finger in FINGERS])
+    along = ways @ palm / (np.linalg.norm(ways, axis=1) * np.linalg.norm(palm) + 1e-9)
+    return np.array([straightness(points, finger) for finger in FINGERS]) * (1 + along) / 2
+
+
+class OpeningHand:
+    """Follows a hand that may be a fist and then open. A flower grows out of it meanwhile, and `grown` is how far,
+    from 0 to 1. It starts when the fist opens, and not before, or everyone who only holds a fist would have one."""
+
+    FIST, POINTS = 0.24, 0.45  # it's a fist if its fingers are less open than this, and none of them this far
+    BEGINS, WIDE = 0.30, (0.60, 0.80)  # from here on it opens, and here it's open. The last one is for a hand that
+    # faces the camera. From its edge it never seems to be that far open: the depth of the tips is too rough
+    HOLD, STILL, SHARE = 0.35, 0.50, 0.75  # seconds that it's a fist first, how far it may drift meanwhile, and how
+    # many of the looks have to show one
+    LATE, LONG = 0.50, 7.0  # seconds from the fist until it's seen to open at most, and how long that may take
+    TIGHT, BURST, WAITS = 0.09, 0.15, 0.6  # while it's as closed as it was held, give or take this, it hasn't begun.
+    # If it's open these seconds later, that was quick, and may mean something else. So the flower waits this long
+    BLOOMS, WILTS = 0.9, 0.35  # seconds that the flower takes at least, and until it's gone again
+    STAYS, CALM, STEADY = 0.35, 0.40, 0.16  # seconds that it stays open at the end, how far it may move meanwhile,
+    # and how much its fingers may
+    ONE, COUNTS = (0.25, 0.55), 0.58  # you're counting if one finger is a fist's and another isn't for some seconds
+    SHUT, AGAIN = 0.18, 0.25  # it's a fist again if it's less open than this for some seconds
+    FAST = 4.0  # palm lengths a second. A hand that goes further has something else to do
+
+    def __init__(self, t):
+        self.past = deque()  # when, where, its size, how far its fingers are open, and how far the one that's furthest
+        self.ready = self.tight = self.began = self.slow = self.wide = self.shut = None  # since when
+        self.low = self.grown = self.uneven = 0.0
+        self.seen = t
+
+    def update(self, t, points, flat):
+        """Whether it's open now, and the flower has grown."""
+        dt, self.seen = min(0.1, t - self.seen), t
+        fingers = unfolded(points)
+        self.at, self.size, self.points, self.flat = flat[list(PALM)].mean(axis=0), palm_length(flat), points, flat
+        self.past.append((t, self.at, self.size, float(fingers.mean()), float(fingers.max())))
+        while t - self.past[0][0] > 0.6:
+            self.past.popleft()
+        self.open = float(np.median([look[3] for look in list(self.past)[-3:]]))
+        if self._held(t):
+            self.ready = t
+            self.low = float(np.median([look[3] for look in self._lately(t, self.HOLD)]))
+        if self.past[-1][3] < self.low + self.TIGHT:
+            self.tight = t
+        self.shut = None if self.open > self.SHUT else self.shut or t
+        self.uneven += dt if fingers.min() < self.ONE[0] and fingers.max() > self.ONE[1] else 0
+        if self.began is None:
+            if self.open > self.BEGINS and self.ready is not None and t - self.ready < self.LATE:
+                self.began, self.slow, self.wide, self.uneven = t, None, None, 0.0
+        elif self.shut and t - self.shut > self.AGAIN:
+            self.began, self.ready = None, t
+        if self.began is not None:
+            self._opens(t)
+        want = 0.0
+        if self.began is not None and self.slow is not None:
+            want = float(np.clip((self.open - 0.12) / (self._wide() - 0.12), 0.05, 1))
+        self.grown = float(np.clip(want, self.grown - dt / self.WILTS, self.grown + dt / self.BLOOMS))
+        return self.began is not None and self.grown > 0.99 and self._stays(t)
+
+    def _opens(self, t):
+        if self.wide is None and self.past[-1][3] > self._wide():
+            self.wide = t
+        if self.slow is None and t - self.tight > (self.BURST if self.wide is None else self.WAITS):
+            self.slow = t
+        before = self._lately(t, 0.3)[0]
+        if (t - self.began > self.LONG or self.uneven > self.COUNTS
+                or self._apart(before, self.past[-1]) > self.FAST * 0.3):
+            self.stop()
+
+    def stop(self):
+        """It was something else."""
+        self.began = self.ready = None
+
+    def _wide(self):
+        """How far its fingers have to be open."""
+        across = np.cross(self.points[5] - self.points[0], self.points[17] - self.points[0])
+        faces = abs(across[2]) / (np.linalg.norm(across) + 1e-9)
+        return self.WIDE[0] + (self.WIDE[1] - self.WIDE[0]) * float(np.clip((faces - 0.35) / 0.35, 0, 1))
+
+    def _lately(self, t, seconds):
+        return [look for look in self.past if t - look[0] < seconds + 1e-3]
+
+    @staticmethod
+    def _apart(one, other):
+        return np.linalg.norm(one[1] - other[1]) / max(one[2], other[2])
+
+    def _held(self, t):
+        """Whether it has been a fist and still until now."""
+        looks = self._lately(t, self.HOLD)
+        fists = [look[3] < self.FIST and look[4] < self.POINTS for look in looks]
+        return (t - self.past[0][0] >= self.HOLD and len(looks) > 2 and fists[-1] and np.mean(fists) >= self.SHARE
+                and all(self._apart(look, looks[-1]) < self.STILL for look in looks))
+
+    def _stays(self, t):
+        """Whether it has been open and still until now."""
+        looks = self._lately(t, self.STAYS)
+        opened = np.sort([look[3] for look in looks])[len(looks) // 6:]  # a few looks may be wrong
+        return (looks[-1][0] - looks[0][0] > 0.7 * self.STAYS and np.median(opened) > self._wide()
+                and np.ptp(opened) < self.STEADY and all(self._apart(look, looks[-1]) < self.CALM for look in looks))
+
+
+class BloomDetector:
+    """A fist is held up, opens slowly like a bud, and stays open. Often it seems to be either closed or open,
+    and nothing in between, so what counts is when it was last closed. Fingers that are opened one after the other are
+    counted ones, and if both hands open at once, someone puts on a headset or fixes their hair."""
+
+    LOST = 0.60  # seconds that a hand may not be seen
+    BOTH = 0.60  # seconds between two hands that open, at least
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.hands = []
+        self.opening = None  # the hand that a flower grows out of, if it's seen now
+
+    def update(self, t, hands):
+        """Returns the name of a hand that has opened, or None."""
+        self.hands = [hand for hand in self.hands if t - hand.seen <= self.LOST]
+        free, done = list(self.hands), None
+        for name, (points, _, _, flat) in hands.items():
+            at, size = flat[list(PALM)].mean(axis=0), palm_length(flat)
+            same = min(free, key=lambda hand: np.linalg.norm(hand.at - at), default=None)
+            if same is None or np.linalg.norm(same.at - at) > NEAR * max(size, same.size):
+                same = OpeningHand(t)
+                self.hands.append(same)
+            else:
+                free.remove(same)
+            if same.update(t, points, flat):
+                done = name
+        both = [hand for hand in self.hands if hand.began is not None]
+        if len(both) > 1 and np.ptp([hand.began for hand in both]) < self.BOTH:
+            done = None
+            for hand in both:
+                hand.stop()
+        self.opening = max((hand for hand in self.hands if hand.seen == t and hand.grown > 0),
+                           key=lambda hand: hand.grown, default=None)
+        return done

@@ -23,15 +23,16 @@ import place
 import sound
 import voice
 import winbits
-from effect import (Bifrost, Card, CardThrow, Dust, Flames, Glass, Glyph, HeldCard, Illusion, OpticBlast,
-                    Portal, Rewind, Rocks, Room, Shield, Shockwave, Shrink, Skin, Slashes, Slices, Smash, StoneBlast,
-                    Stretch, Throw, Vanishing, Web, irises)
+from effect import (Bifrost, Branches, Card, CardThrow, Dust, Flames, Flower, Glass, Glyph, HeldCard, HeldFlower,
+                    Illusion, Nest, OpticBlast, Portal, Rewind, Rocks, Room, Shield, Shockwave, Shrink, Skin,
+                    Slashes, Slices, Smash, StoneBlast, Stretch, Throw, Vanishing, Web, irises)
 from entrance import Entrance, Film
-from hands import (FINGERS, BurstDetector, CatchDetector, CrossDetector, FlipDetector, ForeheadDetector, Grip,
-                   HeartDetector, HeldHand, PalmsDetector, PinchDetector, PullDetector, PunchDetector,
-                   RingDetector, SaluteDetector, SignDetector, SlamDetector, SwipeDetector, TearDetector,
-                   TempleDetector, ThrowDetector, TurningHand, TwistDetector, fingers_lie, in_front, nearness,
-                   palm_length, pointing, reach, sling_ring, straightness, three_fingers, web_sign, with_hands)
+from hands import (FINGERS, BloomDetector, BurstDetector, CatchDetector, CrossDetector, FlipDetector,
+                   ForeheadDetector, Grip, HeartDetector, HeldHand, OpeningHand, PalmsDetector, PinchDetector,
+                   PullDetector, PunchDetector, RingDetector, SaluteDetector, SignDetector, SlamDetector,
+                   SwipeDetector, TearDetector, TempleDetector, ThrowDetector, TurningHand, TwistDetector, fingers_lie,
+                   in_front, nearness, palm_length, pointing, reach, sling_ring, straightness, three_fingers, web_sign,
+                   with_hands)
 from smoke import Puff
 from snap import ClickDetector, SnapConfirmer, SnapDetector, measure
 from suits import CrystalSuit, WovenSuit
@@ -1839,6 +1840,119 @@ class CardThrows(unittest.TestCase):
             if comes:
                 self.assertAlmostEqual(since[-1], ThrowDetector.HOLD, delta=0.05)
                 self.assertEqual(detector.looks[-1].when, 19 / FPS)
+
+
+def opening(seconds=1.5, at=1.0, curls=(0.95, 0.0), x=0.7, y=0.5, name="Right", **how):
+    """A fist is held up, and `at` that moment it starts to open."""
+    def motion(t):
+        return {name: fist(x, y, curls[0] + (curls[1] - curls[0]) * ease(t, at, seconds), **how)}
+    return motion
+
+
+class Blooms(unittest.TestCase):
+    """`motion` gives where your hands are at each moment."""
+
+    def times(self, motion, fps=FPS, seconds=4.5, seen=lambda t: True):
+        """When it counts, and how far the flower has grown at each moment."""
+        rng, detector, found, grown = np.random.default_rng(4), BloomDetector(), [], []
+        for i in range(int(seconds * fps)):
+            hands = {name: (points + rng.normal(0, 0.003, (21, 3)), *place)
+                     for name, (points, *place) in motion(i / fps).items()} if seen(i / fps) else {}
+            opened = detector.update(i / fps, hands)
+            grown.append(detector.opening.grown if detector.opening else 0.0)
+            if opened:
+                self.assertIn(opened, hands)
+                found.append(i / fps)
+                detector.reset()
+        return found, np.array(grown)
+
+    def test_a_slow_opening_counts_once(self):
+        for seconds in (0.8, 1.5, 3.0):
+            for turned, size in ((20, 1100), (180, 700), (35, 1800), (-35, 500)):
+                for fps in RATES:
+                    found, grown = self.times(opening(seconds, turned=turned, size=size), fps, 3.2 + seconds)
+                    self.assertEqual(len(found), 1, (seconds, turned, fps))
+                    self.assertGreater(found[0], 1 + 0.65 * seconds, (seconds, turned, fps))
+                    self.assertLess(found[0], 2.3 + 0.8 * seconds, (seconds, turned, fps))
+                    until = grown[:round(found[0] * fps) + 1]
+                    self.assertEqual(until[:fps].max(), 0)  # there's no flower on a fist
+                    self.assertGreater(np.diff(until).min(), -0.12)  # it grows as far as your hand is open
+                    self.assertGreater(until[-1], 0.99)
+
+    def test_the_flower_is_half_open_when_your_hand_is(self):
+        for fps in RATES:
+            _, grown = self.times(opening(4.0), fps, 6.0)
+            at = lambda t: grown[int(t * fps)]
+            self.assertEqual(at(2.4), 0)  # there's nothing to see as long as it's nearly a fist
+            self.assertTrue(0.05 < at(2.8) < 0.4 < at(3.1) < 0.7 < at(3.4) < 0.95, grown)
+
+    def test_opening_it_quickly_takes_longer(self):
+        """It's what the Human Torch does, and many other things. So the flower comes later."""
+        for fps in RATES:
+            found, grown = self.times(opening(0.15), fps)
+            self.assertEqual(len(found), 1, fps)
+            self.assertGreater(found[0], 1 + OpeningHand.WAITS + OpeningHand.BLOOMS - 2 / fps)
+            self.assertEqual(grown[:int(1.5 * fps)].max(), 0)
+            curl = lambda t: 0.95 - 0.95 * ease(t, 1, 0.15)
+            for motion in (lambda t: {"Right": fist(curl=curl(t) + 0.95 * ease(t, 1.45, 0.15))},
+                           lambda t: {"Right": fist(y=0.5 + 0.7 * ease(t, 1.4, 0.3), curl=curl(t))}):
+                found, grown = self.times(motion, fps)
+                self.assertEqual((found, grown.max()), ([], 0), fps)
+
+    @staticmethod
+    def fingers(*curls, **how):
+        """A hand whose four fingers are bent by this much each."""
+        points = open_hand(how.get("turned", 20))
+        for start, curl in zip((5, 9, 13, 17), curls):
+            points[start:start + 4] = open_hand(how.get("turned", 20), curl)[start:start + 4]
+        flat = np.float32(points[:, :2] * 1100)
+        flat = flat - flat[[0, 5, 9, 13, 17]].mean(axis=0) + np.float32((0.7 * 1280, 360))
+        return {"Right": (points, flat[0, 0] / 1280, flat[0, 1] / 720, flat)}
+
+    def test_other_movements_do_nothing(self):
+        one_by_one = lambda t, step: self.fingers(*(0.95 - 0.95 * ease(t, 1 + step * i, 0.2) for i in range(4)))
+        cases = {
+            "just a fist": lambda t: {"Right": fist()},
+            "a fist that's lifted": lambda t: {"Right": fist(y=0.9 - 0.4 * ease(t, 1, 0.5))},
+            "just an open hand": lambda t: {"Right": fist(curl=0)},
+            "making a fist": lambda t: {"Right": fist(curl=0.95 * ease(t, 1, 1))},
+            "a relaxed hand": lambda t: {"Right": fist(curl=0.45 + 0.1 * np.sin(t))},
+            "opening it halfway": opening(1.5, curls=(0.95, 0.5)),
+            "opening it for a moment": lambda t: {
+                "Right": fist(curl=0.95 - 0.95 * ease(t, 1, 1.0) + 0.95 * ease(t, 2.05, 0.4))},
+            "waving with your fingers": lambda t: {"Right": fist(curl=0.5 - 0.45 * np.cos(t * 2 * np.pi / 0.6))},
+            "counting on your fingers": lambda t: one_by_one(t, 0.45),
+            "counting slowly": lambda t: one_by_one(t, 0.7),
+            "pointing, and then opening your hand": lambda t: self.fingers(0, *[0.95 - 0.95 * ease(t, 1, 1)] * 3),
+            "both hands, like for a headset": lambda t: {
+                **opening(1.2)(t), **opening(1.2, 1.1, x=0.3, name="Left")(t)},
+            "opening it while you reach for something": lambda t: {
+                "Right": fist(0.9 - 0.7 * ease(t, 1.1, 0.5), 0.5, 0.95 - 0.95 * ease(t, 1, 1.0))},
+            "lowering it while it opens": lambda t: {
+                name: hand for name, hand in
+                {"Right": fist(y=0.5 + 0.8 * ease(t, 1.3, 0.6), curl=0.95 - 0.95 * ease(t, 1, 1.5))}.items()
+                if hand[2] < 1.05},
+        }
+        for what, motion in cases.items():
+            for fps in RATES:
+                self.assertEqual(self.times(motion, fps)[0], [], (what, fps))
+
+    def test_your_other_hand_may_be_there(self):
+        for other in (lambda t: fist(0.25, 0.7, 0), lambda t: fist(0.25, 0.7, 0.95),
+                      lambda t: fist(0.25 + 0.05 * np.sin(5 * t), 0.6, 0.4)):
+            for fps in RATES:
+                found, _ = self.times(lambda t: {"Left": other(t), **opening()(t)}, fps)
+                self.assertEqual(len(found), 1, fps)
+
+    def test_a_hand_that_is_lost_for_a_moment(self):
+        """Also if it has the other hand's name afterwards."""
+        for lost, seconds in ((1.2, 0.3), (1.8, 0.4), (2.4, 0.2)):
+            for fps in RATES[:2]:
+                def motion(t):
+                    return {"Right" if t < lost else "Left": opening()(t)["Right"]}
+                found, grown = self.times(motion, fps, seen=lambda t: not lost < t < lost + seconds)
+                self.assertEqual(len(found), 1, (lost, fps))
+                self.assertEqual(grown[int((lost + seconds / 2) * fps)], 0)  # nobody knows where it is
 
 
 def knob(angle, turned=180, curl=0.3, x=0.7, y=0.45, left=False, size=1100, bent=None):
@@ -3845,6 +3959,211 @@ class Cards(unittest.TestCase):
                 self.run_through(CardThrow(room, mask, (-1) ** i, held=card, seed=i), lambda t: frame, dt)
 
 
+class Blossoms(unittest.TestCase):
+    """The flower that grows out of your hand while it opens."""
+
+    @staticmethod
+    def opened(hand, grown=1.0):
+        points, _, _, flat = hand
+        return SimpleNamespace(points=points, flat=flat, at=flat[[0, 5, 9, 13, 17]].mean(axis=0),
+                               size=palm_length(flat), grown=grown)
+
+    def held(self, *hands, frame):
+        """The flower after your hand was like this, each time for one picture, and what others saw last."""
+        flower, before = HeldFlower(Flower(1)), frame.copy()
+        with np.errstate(invalid="raise", divide="raise", over="raise"):
+            for i, hand in enumerate(hands):
+                flower.follow(i / FPS, hand)
+                shown = flower.draw(frame)
+        np.testing.assert_array_equal(frame, before)
+        return flower, shown
+
+    def test_nothing_changes_without_it(self):
+        _, frame, _ = scene()
+        hand = pinched(bent=(0, 0, 0, 0))
+        for hands in ([None], [self.opened(hand, 0.0)] * 5, [self.opened(hand)] * 20 + [None] * 20):
+            flower, shown = self.held(*hands, frame=frame)
+            self.assertIs(shown, frame)
+            self.assertIsNone(flower.at)
+
+    def test_it_grows_out_of_your_hand(self):
+        frame, sizes = np.full((720, 1280, 3), 90, np.uint8), []
+        for x, y, size, turned in ((0.7, 0.6, 900, 20), (0.3, 0.7, 900, 180), (0.5, 0.75, 1400, -35)):
+            hand, much = pinched(x, y, size, bent=(0, 0, 0, 0), turned=turned), []
+            for grown in (0.1, 0.4, 0.7, 1.0):
+                flower, shown = self.held(*[self.opened(hand, grown)] * 15, frame=frame)
+                new = np.abs(shown.astype(int) - frame).max(axis=2) > 25
+                much.append(new.sum())
+            self.assertTrue(np.all(np.diff(much) > 0), much)
+            rows, columns = np.nonzero(new)
+            middle, long = hand[3][[0, 5, 9, 13, 17]].mean(axis=0), palm_length(hand[3])
+            self.assertLess(abs(columns.mean() - middle[0]), 0.9 * long)
+            self.assertLess(rows.min(), middle[1] - 0.8 * long)  # it goes up from there
+            self.assertLess(rows.max(), middle[1] + 0.4 * long)
+            sizes.append(new.sum() / long ** 2)
+        self.assertLess(max(sizes) / min(sizes), 1.6)  # it's as large as your hand is
+
+    def test_it_is_white_and_as_bright_as_your_room(self):
+        hand, light = pinched(0.5, 0.7, 1500, bent=(0, 0, 0, 0)), []
+        for tone in (20, 90, 200):
+            frame = np.full((720, 1280, 3), tone, np.uint8)
+            _, shown = self.held(*[self.opened(hand)] * 15, frame=frame)
+            new = shown[np.abs(shown.astype(int) - frame).max(axis=2) > 25].astype(int)
+            pale = new[new.min(axis=1) > 0.7 * new.max(axis=1)]
+            self.assertGreater(len(pale), 0.3 * len(new))
+            light.append(np.percentile(pale.mean(axis=1), 80))
+        self.assertTrue(np.all(np.diff(light) > 8), light)
+        self.assertGreater(light[0], 110)  # but it can always be seen
+
+    def test_what_is_in_front_of_it_hides_it(self):
+        frame, flower = np.full((720, 1280, 3), 90, np.uint8), Flower(1)
+        draw = lambda *hides: flower.draw(picture := frame.copy(), (640, 500), (0, 0, -1), 200, 1.0, 1.0,
+                                          hides=hides) or picture
+        whole = draw()
+        blossom = np.mean(np.nonzero((np.abs(whole.astype(int) - frame).min(axis=2) > 90))[::-1], axis=1)
+        x, y = (blossom - (640, 500)).round()
+        for depth, hidden in ((-900, True), (900, False)):
+            line = np.array([(x - 150, y, depth), (x + 150, y, depth)])
+            picture = draw((line, 40.0))
+            band = np.s_[round(500 + y) - 15:round(500 + y) + 15, round(640 + x) - 40:round(640 + x) + 40]
+            np.testing.assert_array_equal(picture[band], (frame if hidden else whole)[band])
+            above = np.s_[:round(500 + y) - 25]
+            np.testing.assert_array_equal(picture[above], whole[above])
+
+    def test_it_follows_your_hand_and_wilts_without_it(self):
+        frame = scene()[1]
+        near, far = (self.opened(pinched(x, 0.6, bent=(0, 0, 0, 0))) for x in (0.5, 0.6))
+        flower, _ = self.held(*[near] * 15, *[far] * 6, frame=frame)
+        self.assertLess(np.linalg.norm(flower.at - far.at), 6)
+        for gone, there in ((4, 1.0), (9, 0.75), (17, 0.0)):  # it waits for it at first
+            flower, _ = self.held(*[near] * 15, *[None] * gone, frame=frame)
+            self.assertAlmostEqual(flower.grown, there, delta=0.15)
+
+    def test_from_any_side_and_beyond_the_edge(self):
+        frame, rng, times = scene()[1], np.random.default_rng(8), []
+        for i in range(60):
+            x, y, size = rng.uniform(-0.2, 1.2), rng.uniform(-0.2, 1.3), rng.choice((150, 500, 1100, 2500, 5000))
+            hand = pinched(x, y, size, rng.uniform(-90, 90), rng.uniform(0, 1, 4), turned=rng.uniform(0, 360),
+                           tilt=rng.uniform(-180, 180))
+            flower, _ = self.held(self.opened(hand), self.opened(hand, rng.uniform(0, 1)), frame=frame)
+            start = time.perf_counter()
+            flower.draw(frame)
+            times.append(1000 * (time.perf_counter() - start))
+        print(f"\n  flower: {np.median(times):.1f} ms typical, {max(times):.1f} ms worst")
+
+
+class Nests(unittest.TestCase):
+    """The branches that weave a nest around you."""
+
+    @classmethod
+    def setUpClass(cls):
+        from characters import PICTURES
+        cls.wood = Branches(PICTURES / "nest")
+
+    def run_through(self, effect, frames, mask, dt=1 / FPS):
+        """Every picture by when it's shown, and how long each took. `frames` gives the webcam's picture at a time."""
+        shown, times = {}, []
+        with np.errstate(invalid="raise", divide="raise", over="raise"):
+            while not effect.finished:
+                self.assertLess(effect.clock, 9)
+                start = time.perf_counter()
+                picture = effect.step(frames(effect.clock), mask if effect.needs_person else None, dt)
+                times.append(1000 * (time.perf_counter() - start))
+                self.assertEqual((picture.shape, picture.dtype), (effect.room.shape, np.uint8))
+                if effect.clock >= effect.seconds:
+                    np.testing.assert_array_equal(picture, effect.room)
+                shown[effect.clock] = picture
+        return lambda when: shown[min(shown, key=lambda other: abs(other - when))], times
+
+    def test_it_closes_around_you_and_opens_again(self):
+        room, frame, mask = scene()
+        before, effect = frame.copy(), Nest(room, mask, 1, wood=self.wood, seed=1)
+        at, times = self.run_through(effect, lambda t: frame, mask)
+        print(f"\n  nest: {np.median(times):.1f} ms typical, {max(times):.1f} ms worst")
+        np.testing.assert_array_equal(frame, before)
+        covered = lambda when, behind: (np.abs(at(when).astype(int) - behind).max(axis=2) > 25).mean()
+        much = [covered(share * effect.closes, frame) for share in (0.02, 0.2, 0.4, 0.6, 0.8, 1.0)]
+        self.assertLess(much[0], 0.02)  # there's nothing at first
+        self.assertTrue(np.all(np.diff(much) > 0.01), much)
+        self.assertGreater(much[-1], 0.99)
+        opens = effect.closes + effect.OPENS
+        much = [covered(opens + share * (effect.GONE - effect.OPENS), room) for share in (0, 0.4, 0.7, 0.85, 1.05)]
+        self.assertTrue(np.all(np.diff(much) < -0.01), much)
+        self.assertLess(much[-1], 0.05)  # only a few seeds are left then
+        self.assertLess(covered(effect.seconds - 0.04, room), 0.003)
+
+    def test_you_are_gone_when_it_opens(self):
+        room, frame, mask = scene()
+        for closes in (1.3, 2.0):
+            make = lambda: Nest(room, mask, 1, closes, wood=self.wood, seed=2)
+            same, _ = self.run_through(make(), lambda t: frame, mask)
+            moved, _ = self.run_through(make(), lambda t: frame if t < closes - 1.5 / FPS else 255 - frame, mask)
+            for when in np.linspace(closes, closes + 1.7, 12):
+                np.testing.assert_array_equal(same(when), moved(when))  # not a pixel of you can be seen any more
+            inside = same(closes + 0.2)
+            self.assertTrue(20 < inside.mean() < 110, inside.mean())  # it's dark in there, but not black
+            self.assertGreater((inside.min(axis=2) > 150).mean(), 0.0003)  # and seeds glow
+
+    def test_the_first_branches_grow_behind_you(self):
+        room, frame, mask = scene()
+        effect = Nest(room, mask, 1, wood=SimpleNamespace(layers=self.wood.layers[:1]), seed=3)
+        effect.born[:] = 99  # no seeds
+        while effect._grown(effect.clock) < 0.45:  # later it gets dark
+            picture = effect.step(frame, mask, 1 / FPS)
+        changed = np.abs(picture.astype(int) - frame).max(axis=2) > 25
+        self.assertLess(changed[mask > 0.99].mean(), 0.002)
+        self.assertGreater(changed[mask < 0.01].mean(), 0.1)
+
+    def test_the_seeds_fly_out_of_your_flower(self):
+        room, frame, mask = scene()
+        hand = Blossoms.opened(pinched(0.72, 0.6, bent=(0, 0, 0, 0)))
+        flower = HeldFlower(Flower(1))
+        for i in range(20):
+            flower.follow(i / FPS, hand)
+        effect = Nest(room, mask, 1, wood=self.wood, flower=flower, seed=4)
+        self.assertLess(np.linalg.norm(effect.at[:effect.FIRST] - flower.top, axis=1).max(), 0.5 * flower.size)
+        at, _ = self.run_through(effect, lambda t: frame, mask)
+        x, y = np.int32(flower.top)
+        new = lambda when: np.abs(at(when)[y - 40:y + 40, x - 40:x + 40].astype(int)
+                                  - frame[y - 40:y + 40, x - 40:x + 40]).mean()
+        self.assertGreater(new(0.03), 25)  # it's still in your hand
+        effect = Nest(room, mask, 1, wood=self.wood, seed=4)
+        self.assertGreater(effect.at[:, 0].std(), 200)  # without a flower they're everywhere
+
+    def test_your_own_sound_can_be_shorter_or_longer(self):
+        room, frame, mask = scene()
+        for closes, rest in ((1.2, 0.0), (3.2, 0.6)):
+            effect = Nest(room, mask, -1, closes, rest, self.wood, seed=5)
+            effect.born[:] = 99  # no seeds
+            while effect.clock < closes:
+                picture = effect.step(frame, mask, 1 / FPS)
+            self.assertLess(picture[effect.cover < 60].max(), 16)  # it's dark behind the branches when it's closed
+            while not effect.finished:
+                picture = effect.step(frame, None, 1 / FPS)
+            self.assertAlmostEqual(effect.clock, closes + Nest.GONE + Nest.FADES + rest, delta=1.5 / FPS)
+            np.testing.assert_array_equal(picture, room)
+
+    def test_slow_steps_and_other_people(self):
+        for i, (width, height) in enumerate(((1280, 720), (1280, 720), (640, 480))):
+            room, frame, mask = (cv2.resize(one, (width, height)) for one in scene())
+            for who in (mask, 0 * mask, np.ones_like(mask)):
+                effect = Nest(room, who, 1, wood=self.wood, seed=i)
+                self.run_through(effect, lambda t: frame, who, (0.1, 1 / 12, 0.4)[i])
+
+    def test_its_pictures_are_there(self):
+        from characters import PICTURES
+        self.assertEqual({path.name for path in (PICTURES / "nest").iterdir()},
+                         {f"{i}.{kind}" for i in range(Branches.LAYERS) for kind in ("jpg", "png")})
+        credits = (PICTURES / "CREDITS.md").read_text("utf-8")
+        self.assertIn("`nest`", credits)
+        for colour, covers, when in self.wood.layers:
+            self.assertEqual((colour.shape, covers.shape, when.shape), ((720, 1280, 3), (720, 1280), (720, 1280)))
+        together = np.max([np.where(when <= Branches.ALL, covers, 0) for _, covers, when in self.wood.layers], axis=0)
+        self.assertGreater((together == 255).mean(), 0.88)
+        _, _, gaps, _ = cv2.connectedComponentsWithStats(np.uint8(together < 200))
+        self.assertLess(gaps[1:, cv2.CC_STAT_AREA].max(), 0.01 * together.size)  # there are only small gaps in it
+
+
 class Portals(unittest.TestCase):
     PLACE = np.full((720, 1280, 3), (60, 200, 40), np.uint8)  # nothing else in the scene is as green
 
@@ -3969,7 +4288,7 @@ class Portals(unittest.TestCase):
         from characters import PICTURES, DoctorStrange
         credits = (PICTURES / "CREDITS.md").read_text("utf-8")
         self.assertEqual({path.name for path in PICTURES.iterdir()},
-                         {"CREDITS.md", *(f"{place}.jpg" for place in DoctorStrange.PLACES)})
+                         {"CREDITS.md", "nest", *(f"{place}.jpg" for place in DoctorStrange.PLACES)})
         for place in DoctorStrange.PLACES:
             picture = cv2.imdecode(np.fromfile(PICTURES / f"{place}.jpg", np.uint8), cv2.IMREAD_COLOR)
             self.assertEqual(picture.shape, (720, 1280, 3), place)
@@ -5676,6 +5995,70 @@ class Leaving(unittest.TestCase):
                 self.assertEqual(gambit.effect(room, mask, -side, None).side, side)
                 self.assertIsNone(gambit.spell)
                 self.assertEqual(gambit.effect(room, mask, side, None).side, side)
+
+    def open_your_hand(self, seconds=1.5, stays=0.8):
+        """A fist is held up, opens in so many seconds, stays open for a while and is lowered."""
+        motion, begun = opening(seconds, 0.8), self.now
+        away = 0.8 + seconds + stays
+        for _ in range(round((away + 0.8) * FPS)):
+            t = self.now + 1 / FPS - begun
+            hands = motion(t) if t < away else {"Right": fist(y=0.5 + 0.8 * ease(t, away, 0.4), curl=0)}
+            hands = {name: hand for name, hand in hands.items() if hand[2] < 1.02}
+            self.frame = cv2.resize(arms(hands), (1280, 720))
+            self.app.eyes.hands.side_effect = lambda frame: hands
+            self.run_for(1 / FPS)
+            if self.app.state == "live":
+                self.flower_seen = self.flower_seen or np.abs(self.app.shown.astype(int) - self.frame).max() > 60
+
+    def test_groot_leaves_with_an_opening_hand(self):
+        app = self.app
+        for name, seconds, stays, flower, state in (("gambit", 1.5, 0.8, False, "live"),
+                                                    ("groot", 0.15, 0.4, False, "live"),
+                                                    ("groot", 1.5, -0.4, True, "live"),
+                                                    ("groot", 1.5, 0.8, True, "leaving")):
+            app.watcher.video_on = ["Discord"]
+            app.pick(name)
+            app.eyes.look_for_hands.assert_called_with(0.1, False)
+            self.flower_seen = False
+            self.open_your_hand(seconds, stays)
+            self.assertEqual((app.state, self.presses), (state, []), (name, seconds))
+            self.assertEqual(self.flower_seen, flower)  # the others see it too
+        self.assertIsInstance(app.effect, Nest)
+        self.assertGreater(app.effect.flower.grown, 0.9)  # it's still in your hand when the branches come
+        self.assertGreater(app.effect.flower.at[0], 640)
+        self.assertIsNot(app.character.flower, app.effect.flower)
+        self.run_for(7)
+        self.assertEqual((app.state, self.presses), ("idle", [("ctrl+shift+alt+l", "gone")]))
+        self.assertEqual(app.character.flower.grown, 0)
+
+    def test_the_nest_is_closed_when_its_sound_is_loudest(self):
+        from characters import CHARACTERS
+        import app
+        config = app.load_config(*[Path(__file__).parent / "config.toml"] * 2)
+        room, frame, mask = scene()
+        with tempfile.TemporaryDirectory() as folder:
+            groot = CHARACTERS["groot"](config)
+            samples = groot.sounds(Path(folder))
+            self.assertAlmostEqual(groot.closes, 2.0, delta=0.05)
+            self.assertAlmostEqual(groot.seconds, groot.closes + Nest.GONE + Nest.FADES)
+            self.assertLess(groot.rest, 0.6)
+            level = sound.levels(samples[1])
+            part = lambda first, last: level[int(first / sound.STEP):int(last / sound.STEP)].max() / level.max()
+            self.assertGreater(part(0.0, 0.25), 0.02)  # you hear at once that something begins
+            self.assertLess(part(0.0, 0.8), 0.5)
+            self.assertGreater(part(1.2, 1.9), part(0.0, 0.8))
+            self.assertLess(part(2.25, 2.4), 0.35)  # it's quiet in there
+            self.assertGreater(part(2.5, 3.0), part(2.25, 2.4))  # and then it opens
+            effect = groot.effect(room, mask, 1, None)  # without a flower, because you've clicked the button
+            self.assertEqual((effect.closes, effect.flower), (groot.closes, None))
+            self.assertIs(groot.draw(frame, 0.0), frame)
+            t = np.arange(3 * sound.RATE) / sound.RATE  # your own one is loudest after 1.5 seconds
+            tone = np.sin(2 * np.pi * 300 * t) * (0.2 + 0.7 * (np.abs(t - 1.5) < 0.05))
+            with wave.open(str(Path(folder) / "groot.wav"), "wb") as file:
+                file.setnchannels(1), file.setsampwidth(2), file.setframerate(sound.RATE)
+                file.writeframes(np.round(20000 * tone).astype("<i2").tobytes())
+            groot.sounds(Path(folder))
+            self.assertAlmostEqual(groot.closes, 1.5, delta=0.08)
 
     def move_to(self, there):
         """How far you've come in: 0 is outside of the picture, and 1 is in your chair."""

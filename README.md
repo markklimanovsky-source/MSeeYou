@@ -25,6 +25,7 @@ Make a character's gesture, disappear the way they would, and leave the call:
 | **Deadpool** | Make a heart with both hands | Two quick cuts go right through the picture, but nothing happens. A second later it falls apart like a cut-up photo, and nobody's behind it |
 | **Wolverine** | Hold up a fist, then swipe it in front of the camera | You hear his claws, and three slashes tear through the picture, the way your fist went. Its strips fly apart at once, and only the empty room is left |
 | **Gambit** | Hold up two fingers close together, as if there's a card between them, then throw it at the camera | A playing card appears at your fingertips and gets charged with pink light. You throw it, it spins through the air into the camera and explodes, and when the light fades, nobody's there |
+| **Groot** | Hold up a fist, then open it slowly, like a bud | A little flower grows out of your hand while you open it. Then branches grow in from all sides and weave a nest around you, with little glowing seeds in it. They pull back, and your chair is empty |
 
 One character is active at a time. Choose it in MSeeYou's window.
 
@@ -319,6 +320,16 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
   nothing happens.
 - There's no card if your fingers look like a V, or if you only hold up one.
 
+**Groot**
+
+- Hold up a fist for a moment. Then open it slowly, all fingers together, until your hand is wide open. One to three
+  seconds are right. Show the camera your palm or the back of your hand, or hold your palm up.
+- The flower shows you that it works: it grows as far as your hand is open, and wilts if you close it again. When it's
+  in full bloom, hold still for a moment, and the branches come.
+- If you open your hand quickly, keep it open: then the flower only comes a moment later.
+- Opening one finger after the other doesn't count, or you'd leave while you count on your fingers. Opening both hands
+  at once doesn't either.
+
 **Thanos**
 
 - Keep your hand in view and in one place, and snap so that it can be heard. The click has to match
@@ -339,8 +350,8 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
   Thing, `spiderman.mp3` for Spider-Man, `hulk.mp3` for the Hulk when he gets angry, `smash.mp3` for his slam,
   `panther.mp3` for Black Panther, `vision.mp3` for Vision, `captain.mp3` for Captain America, `strange.mp3` for Doctor
   Strange's ring, `rewind.mp3` for turning back time, `deadpool.mp3` for Deadpool, `wolverine.mp3` for
-  Wolverine or `gambit.mp3` for Gambit. WAV and M4A work too. The first 6 seconds are used. Then quit MSeeYou and open
-  it again.
+  Wolverine, `gambit.mp3` for Gambit or `groot.mp3` for Groot. WAV and M4A work too. The first 6 seconds are used. Then
+  quit MSeeYou and open it again.
 - Thor's, Cyclops' and Vision's beams start when their sound gets loud, and end when it stops being loud.
 - Ant-Man starts to shrink when his sound gets loud, and is gone about half a second later.
 - The Human Torch burns for as long as his sound is loud, between 1.7 and 3 seconds.
@@ -362,6 +373,8 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
 - Wolverine's slashes come right after the swipe. The strips fly apart when his sound is loudest, between 0.2 and 1
   second after it.
 - Gambit's card hits the camera when his sound is loudest, between 0.3 and 2 seconds after the throw.
+- Groot's nest is closed when his sound is loudest, between 1.2 and 3.2 seconds after the gesture. It opens again half a
+  second later.
 - Your voice breaks up and dies away in the call. Windows has one level per microphone, so this
   turns it down for every program for a few seconds, then puts it back. If MSeeYou is cut off in
   the middle, the level is put back the next time it starts.

@@ -16,13 +16,13 @@ import cv2
 import numpy as np
 
 import sound
-from effect import (Bifrost, Blast, Card, CardThrow, Dust, Flames, Glass, Glyph, HeldCard, Illusion, OpticBlast,
-                    Portal, Rewind, Rocks, Shockwave, Shrink, Slashes, Slices, Smash, StoneBlast, Stretch, Throw, Web,
-                    smoothstep)
-from hands import (WIDTH, BurstDetector, CatchDetector, CrossDetector, FlipDetector, ForeheadDetector, HeartDetector,
-                   PalmsDetector, PinchDetector, PullDetector, PunchDetector, RingDetector, SaluteDetector,
-                   SignDetector, SlamDetector, SwipeDetector, TearDetector, TempleDetector, ThrowDetector,
-                   TwistDetector, palm_length, sling_ring, three_fingers, web_sign)
+from effect import (Bifrost, Blast, Branches, Card, CardThrow, Dust, Flames, Flower, Glass, Glyph, HeldCard,
+                    HeldFlower, Illusion, Nest, OpticBlast, Portal, Rewind, Rocks, Shockwave, Shrink, Slashes, Slices,
+                    Smash, StoneBlast, Stretch, Throw, Web, smoothstep)
+from hands import (WIDTH, BloomDetector, BurstDetector, CatchDetector, CrossDetector, FlipDetector, ForeheadDetector,
+                   HeartDetector, PalmsDetector, PinchDetector, PullDetector, PunchDetector, RingDetector,
+                   SaluteDetector, SignDetector, SlamDetector, SwipeDetector, TearDetector, TempleDetector,
+                   ThrowDetector, TwistDetector, palm_length, sling_ring, three_fingers, web_sign)
 from smoke import Puff
 from snap import PALM, SnapConfirmer, SnapDetector, measure
 from suits import CrystalSuit, WovenSuit
@@ -797,6 +797,52 @@ class Gambit:
         return thrown
 
 
+class Groot:
+    name = "Groot"
+    gesture = "Hold up a fist, then open it slowly, like a bud"
+    farewell = "We are Groot"
+    uses_face = False
+    sure = 0.1
+
+    def __init__(self, config):
+        self.pause, self.closes, self.rest = 0.0, Nest.CLOSES, 0.0
+        self.seconds = self.closes + Nest.GONE + Nest.FADES
+        self.detector, self.flower, self.wood = BloomDetector(), HeldFlower(Flower()), None
+
+    def reset(self):
+        self.detector.reset()
+        self.flower.reset()
+        self.wood = self.wood or Branches(PICTURES / "nest")  # it takes too long to read them in the middle of it
+
+    def look(self, when, hands, heard, listening, face):
+        opened = self.detector.update(when, hands)
+        self.flower.follow(when, self.detector.opening)
+        if opened:
+            self.detector.reset()
+        return opened
+
+    def draw(self, frame, when):
+        """What others see before you leave: the flower that grows out of your hand while you open it."""
+        return self.flower.draw(frame)
+
+    def sounds(self, yours):
+        """The branches creak while they grow, and the nest is closed when that's loudest."""
+        wood = sound.yours(yours, "groot")
+        wood = sound.load(SOUNDS / "groot.wav", trim=False) if wood is None else wood
+        self.closes = loudest(wood, 1.2, 3.2, self.closes)
+        self.seconds = self.closes + Nest.GONE + Nest.FADES
+        over = min(len(wood) / sound.RATE, self.seconds + 1.0)
+        self.rest = max(0.0, over - self.seconds)
+        wood = sound.cut(wood, over, 0.5) * min(0.8 / np.abs(wood).max(), 0.25 / sound.levels(wood).max())
+        return {1: wood, -1: wood}
+
+    def effect(self, room, person, side, face):
+        if self.wood is None:
+            self.reset()
+        flower, self.flower = self.flower, HeldFlower(Flower())  # the next one looks a bit different
+        return Nest(room, person, side, self.closes, self.rest, self.wood, flower if flower.grown > 0 else None)
+
+
 class Threadline:
     name = "Threadline"
     gesture = "Hold up only your index and little finger"
@@ -901,7 +947,7 @@ CHARACTERS = {"thanos": Thanos, "loki": Loki, "thor": Thor, "cyclops": Cyclops, 
               "torch": HumanTorch, "fantastic": MrFantastic, "invisible": InvisibleWoman,
               "thing": TheThing, "spiderman": SpiderMan, "hulk": Hulk, "panther": BlackPanther, "vision": Vision,
               "captain": CaptainAmerica, "strange": DoctorStrange, "deadpool": Deadpool,
-              "wolverine": Wolverine, "gambit": Gambit}
+              "wolverine": Wolverine, "gambit": Gambit, "groot": Groot}
 # These three aren't from the MCU. They only show up after a code, so no text may give them away. That's why their
 # sounds are listed here: they're mixes of CC0 recordings from opengameart.org (Mechanical Sounds by BMacZero, Sci-Fi
 # Sounds by Kenney, Steam Release Sounds by bart, 50 and 60 CC0 Sci-Fi SFX and 40 CC0 water / splash / slime SFX by

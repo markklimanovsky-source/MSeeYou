@@ -1,7 +1,10 @@
 # Where the pictures come from
 
-Real photos of the places behind Doctor Strange's ring of sparks. All of them are from the
-[WordPress Photo Directory](https://wordpress.org/photos/) and free for any use (CC0). They're cut and made smaller.
+Everything here is free for any use (CC0).
+
+## The places behind Doctor Strange's ring of sparks
+
+Real photos from the [WordPress Photo Directory](https://wordpress.org/photos/), cut and made smaller.
 
 | Picture | What it shows | Photo by |
 | --- | --- | --- |
@@ -15,3 +18,15 @@ Real photos of the places behind Doctor Strange's ring of sparks. All of them ar
 | `sunrise.jpg` | Sunrise above the clouds | [Sandip lamichhane](https://wordpress.org/photos/photo/5086a17138/) |
 | `terraces.jpg` | Green terraces | [ririsayshello](https://wordpress.org/photos/photo/8566a28166/) |
 | `desert.jpg` | Desert | [Suraj Sutar](https://wordpress.org/photos/photo/8716846a24/) |
+
+## Groot's nest
+
+The branches in the `nest` folder are drawn by a program, with real bark and real leaves on them:
+
+- [Bark Brown 01](https://polyhaven.com/a/bark_brown_01) and [Bark Brown 02](https://polyhaven.com/a/bark_brown_02) by
+  Rob Tuytel, and [Bark Willow 02](https://polyhaven.com/a/bark_willow_02) by Charlotte Baglioni, from Poly Haven
+- [Leaf Set 005](https://ambientcg.com/a/LeafSet005) and [Leaf Set 024](https://ambientcg.com/a/LeafSet024) from
+  ambientCG
+
+For each layer there's a JPEG with its colours, and a PNG that says how much of the picture it covers and when each
+part of it has grown. The flower is modelled by MSeeYou itself.

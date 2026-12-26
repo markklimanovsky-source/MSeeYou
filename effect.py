@@ -4788,3 +4788,409 @@ class CardThrow(Vanishing):
             tone = [int(bright * one + (1 - fades) * pink) for one, pink in zip(own, Card.PINK)]
             cv2.fillConvexPoly(picture, eighths(at + shape), tone, cv2.LINE_AA, 3)
             cv2.polylines(picture, [eighths(at + shape)], True, Card.PINK, 2, cv2.LINE_AA, 3)
+
+
+def unit(way):
+    return way / (np.linalg.norm(way) + 1e-9)
+
+
+class Flower:
+    """A small white flower. It's modelled in space, so that it can be seen from any side: first a closed bud on a stem
+    with two leaves, and then it opens."""
+
+    PETALS, FINE = 5, 2  # it's drawn this many times larger first, so that its edges are smooth
+    INSIDE, OUTSIDE, BASE = (250, 247, 253), (222, 200, 250), (128, 220, 206)  # blue, green and red of its petals
+    GREEN, STEM, YELLOW, THREAD = (62, 138, 92), (58, 124, 96), (40, 188, 250), (150, 226, 214)
+    LIGHT = unit(np.array((-0.42, -0.70, -0.58)))  # where it comes from: the left, above, and the camera
+    LEAVES = (1, 5), (-1, 8)  # their side, and after how many of the 12 parts of its stem
+
+    def __init__(self, seed=None):
+        rng, n = np.random.default_rng(seed), self.PETALS
+        self.turns = 2 * np.pi * np.arange(n) / n + rng.normal(0, 0.07, n)
+        self.sizes, self.waves = 1 + rng.normal(0, 0.04, n), rng.uniform(0, 2 * np.pi, n)
+        # The yellow dots in the middle, evenly like the seeds of a sunflower
+        self.around, self.far = 2.4 * np.arange(13) + rng.normal(0, 0.2, 13), np.sqrt((np.arange(13) + 0.5) / 13)
+
+    @staticmethod
+    def bends(out, sway=0.0):
+        """Where its stem goes if it's 1 long: first `out` (to the right, down, and away from the camera), then up."""
+        out = unit(out)
+        return 0.45 * out, 0.42 * out + 0.62 * unit(np.array((0.10 + sway, -1.0, -0.42)))
+
+    def draw(self, picture, root, out, size, tall, opened, sway=0.0, there=1.0, light=1.0, hides=()):
+        """Draws it into the picture, growing out at `root`. `size` is how long its stem gets in pixels, `tall` how
+        much of it there is, and `opened` how far its bud is open, both from 0 to 1. `hides` are what can be in front
+        of it: points in space, seen from `root`, and how thick the line between them is."""
+        if tall <= 0.02 or there <= 0.01:
+            return
+        t = np.linspace(0, 1, 13)[:, None]
+        knee, end = (size * tall * one for one in self.bends(out, sway))
+        stem = 2 * t * (1 - t) * knee + t * t * end
+        axis = unit(unit(end - knee) - (0, 0, 0.75 * opened))  # the blossom looks at the camera
+        across = unit(np.cross(axis, (0.2, 0.1, 1.0)))
+        frame = np.stack([across, np.cross(axis, across), axis])
+        long = 0.50 * size * (0.35 + 0.65 * min(1.0, 1.1 * tall)) * (0.62 + 0.38 * opened)  # each petal
+        faces = [*self._stem(stem, size * (0.5 + 0.5 * tall)), *self._leaves(stem, size, tall)]
+        for i in range(self.PETALS):
+            mine = float(smoothstep(1.2 * opened - 0.05 * i))
+            petal = self._petal(self.turns[i], (58 - 26 * mine, -64 + 156 * mine), self.sizes[i], 0.40, self.waves[i],
+                                thick=1 + 0.025 * i)
+            faces.append(self._faces(petal @ frame * long + end, self.OUTSIDE, self.INSIDE, self.BASE, 0.10))
+            green = self._petal(self.turns[i] + 0.6, (66 + 16 * mine, -6 + 120 * mine), 0.40, 0.11, points=(6, 3),
+                                notch=0, thick=1.06)
+            faces.append(self._faces(green @ frame * long + end - 0.02 * long * axis, self.GREEN))
+        corners, colours = (np.concatenate(both) for both in zip(*faces))
+        self._paint(picture, np.float64(root), corners, np.clip(light * colours, 0, 255),
+                    self._threads(frame, long, end, opened), long, there, light, hides)
+
+    @staticmethod
+    def _petal(turn, leans, long, wide, wave=0.0, points=(9, 7), thick=1.0, notch=0.05, tip=0.46):
+        """Its points in space: to two sides, and along the blossom's axis. It `leans` away from that by these degrees
+        at its beginning and at its end."""
+        s = np.sin(np.linspace(0, np.pi / 2, points[0])) ** 1.3  # closer together at the round end
+        lean, steps = np.radians(leans[0] + (leans[1] - leans[0]) * s), long * np.diff(s)
+        away, high = (np.concatenate([[0], np.cumsum((one[1:] + one[:-1]) / 2 * steps)])
+                      for one in (np.sin(lean), np.cos(lean)))
+        across = np.linspace(-1, 1, points[1])
+        half = wide * np.where(s > 1 - tip, np.sqrt(np.maximum(0, 1 - ((s - 1 + tip) / tip) ** 2)),
+                               0.22 + 0.78 * smoothstep(s / (1 - tip)))
+        bent = np.arctan2(half, np.maximum(away, 0.09))[:, None] * across + turn
+        shorter = 1 - notch * np.exp(-(across / 0.25) ** 2) * s[:, None] ** 4
+        radius = (0.05 + away[:, None]) * thick * shorter
+        up = high[:, None] * shorter + 0.03 * long * np.sin(3 * across + wave) * s[:, None] ** 2
+        return np.stack([radius * np.cos(bent), radius * np.sin(bent), up], axis=2)
+
+    def _faces(self, points, colour, inner=None, base=None, rim=0.0):
+        """The four corners of each piece of a surface in space, and its colour in this light."""
+        a, b, c, d = points[:-1, :-1], points[1:, :-1], points[1:, 1:], points[:-1, 1:]
+        across = np.cross(c - a, d - b)
+        across /= np.linalg.norm(across, axis=2, keepdims=True) + 1e-9
+        light = 0.74 + 0.30 * np.abs(across @ self.LIGHT) - 0.12 * (1 - np.abs(across[..., 2]))
+        light[:, [0, -1]] -= rim  # or the petals couldn't be told apart
+        light[-1] -= rim
+        colour = np.broadcast_to(np.float32(colour), across.shape)
+        if inner is not None:  # the side that's inside of the bud has another colour
+            colour = np.where((across[..., 2] < 0)[..., None], np.float32(inner), colour)
+        if base is not None:
+            low = np.clip(1.25 - 3.4 * (np.arange(len(a)) + 0.5) / len(a), 0, 1)[:, None, None]
+            colour = colour * (1 - low) + np.float32(base) * low
+        return np.stack([a, b, c, d], axis=2).reshape(-1, 4, 3), (colour * light[..., None]).reshape(-1, 3)
+
+    def _stem(self, points, size):
+        """Three strips beside each other, and the one that's further away from the light is darker."""
+        wide = size * np.linspace(0.040, 0.026, len(points))[:, None]
+        along = np.gradient(points, axis=0)
+        beside = np.stack([along[:, 1], -along[:, 0], 0 * along[:, 0]], axis=1)
+        beside /= np.linalg.norm(beside, axis=1, keepdims=True) + 1e-9
+        for low, high, light in ((-1, -0.2, 1.18), (-0.2, 0.45, 0.95), (0.45, 1, 0.66)):
+            one, other = points + low * wide * beside, points + high * wide * beside
+            corners = np.stack([one[:-1], one[1:], other[1:], other[:-1]], axis=1)
+            yield corners, np.full((len(corners), 3), np.float32(self.STEM) * light)
+
+    def _leaves(self, stem, size, tall):
+        for side, at in self.LEAVES:
+            grown = float(smoothstep((tall - 0.30 - 0.04 * at) / 0.4))
+            if grown > 0.05:
+                way = unit(np.array((0.85 * side, -0.40, -0.35 * side)))
+                flat = unit(np.cross(way, (0.15 * side, 0.6, -0.8)))
+                leaf = self._petal(0, (88, 96), 1.0, 0.24, points=(8, 5), notch=0, tip=0.62)
+                x, y = leaf[..., 0], leaf[..., 1]
+                leaf = np.stack([x, y, -0.35 * np.abs(y) - 0.22 * x * x], axis=2)  # it hangs down a bit
+                leaf = leaf @ np.stack([way, flat, np.cross(way, flat)])
+                yield self._faces(0.36 * size * grown * leaf + stem[at], self.GREEN)
+
+    def _threads(self, frame, long, end, opened):
+        """The yellow dots in the middle: where their threads begin, and where each one ends."""
+        there = float(smoothstep((opened - 0.35) / 0.4))
+        if not there:
+            return None
+        lean = np.radians(8 + 46 * self.far * opened)
+        ends = np.stack([np.sin(lean) * np.cos(self.around), np.sin(lean) * np.sin(self.around), np.cos(lean)], axis=1)
+        ends *= 0.34 * there * (0.8 + 0.2 * self.far)[:, None]
+        return end + 0.05 * long * frame[2:], end + ends @ frame * long
+
+    def _paint(self, picture, root, corners, colours, threads, long, there, light, hides):
+        flat = corners[..., :2] + root
+        low = np.maximum(np.int32(np.floor(flat.min(axis=(0, 1)))) - 3, 0)
+        high = np.minimum(np.int32(np.ceil(flat.max(axis=(0, 1)))) + 3, picture.shape[1::-1])
+        if (high - low).min() < 4:
+            return
+        canvas = np.zeros((*(self.FINE * (high - low))[::-1], 4), np.uint8)
+        places, many = eighths(self.FINE * (flat - low)), len(colours)
+        colours = np.column_stack([colours, np.full(many, 255)]).tolist()
+        deep = np.concatenate([corners[..., 2].mean(axis=1), [part[:, 2].mean() for part, _ in hides],
+                               [] if threads is None else [threads[1][:, 2].mean() - 0.1 * long]])
+        for i in np.argsort(-deep):  # what's further away first
+            if i < many:
+                cv2.fillConvexPoly(canvas, places[i], colours[i], cv2.LINE_8, 3)
+            elif i < many + len(hides):  # there it's behind your hand
+                part, thick = hides[i - many]
+                part = eighths(self.FINE * (part[:, :2] + root - low))
+                if len(part) > 2:
+                    cv2.fillConvexPoly(canvas, part, (0, 0, 0, 0), cv2.LINE_8, 3)
+                cv2.polylines(canvas, [part], len(part) > 2, (0, 0, 0, 0), max(1, round(self.FINE * thick)),
+                              cv2.LINE_8, 3)
+            else:
+                self._dots(canvas, *(self.FINE * (one[:, :2] + root - low) for one in threads),
+                           self.FINE * long, light)
+        canvas = cv2.resize(cv2.blur(canvas, (3, 3)), (high - low).tolist(), interpolation=cv2.INTER_AREA)
+        canvas = canvas if there >= 1 else cv2.convertScaleAbs(canvas, alpha=there)
+        part, rest = picture[low[1]:high[1], low[0]:high[0]], cv2.bitwise_not(cv2.merge([canvas[..., 3]] * 3))
+        part[:] = cv2.add(cv2.multiply(part, rest, scale=1 / 255), canvas[..., :3])
+
+    def _dots(self, canvas, start, ends, long, light):
+        thread, shade, yellow = ([much * light * tone for tone in colour] + [255] for much, colour in
+                                 ((1, self.THREAD), (0.72, self.YELLOW), (1, self.YELLOW)))
+        for one in ends:
+            cv2.line(canvas, *(eighths(at).tolist() for at in (start[0], one)), thread, max(1, int(0.022 * long)),
+                     cv2.LINE_8, 3)
+        for one in ends:
+            cv2.circle(canvas, eighths(one).tolist(), int(8 * 0.040 * long), shade, -1, cv2.LINE_8, 3)
+            cv2.circle(canvas, eighths(one - 0.012 * long).tolist(), int(8 * 0.028 * long), yellow, -1, cv2.LINE_8, 3)
+
+
+class HeldFlower:
+    """The flower that grows out of your hand while it opens, in the picture that others see before you leave. It's on
+    the side of your hand that can be seen, and where your fingers are in front of it, they hide it."""
+
+    TALL = 1.35  # palm lengths that its stem gets long
+    LOST, WILTS, HURRIES = 0.2, 0.3, 0.2  # seconds that it waits for your hand, until it's gone after that, and until
+    # it's fully grown at least
+    FOLLOWS, TURNS = 0.04, 0.14  # seconds until it has mostly followed your hand, and until it has turned with it
+    SURE = 0.25  # the other side of your hand must be this much easier to see, or it stays on this one
+    FINGERS = (1, 2, 3, 4), (5, 6, 7, 8), (9, 10, 11, 12), (13, 14, 15, 16), (17, 18, 19, 20)
+    PALM = [0, 1, 5, 9, 13, 17]
+    THICK = 0.30, 0.27, 0.23  # palm lengths, for each part of a finger
+
+    def __init__(self, flower):
+        self.flower = flower
+        self.reset()
+
+    def reset(self):
+        self.when = self.seen = self.at = None
+        self.grown = self.sway = 0.0
+
+    def follow(self, when, hand):
+        """`hand` is what's known of the one that opens now, or None."""
+        dt = 0.0 if self.when is None else min(0.1, when - self.when)
+        self.when = when
+        if hand is not None:
+            self.seen = when
+            self.grown += float(np.clip(hand.grown - self.grown, -dt / self.WILTS, dt / self.HURRIES))
+        elif self.seen is not None and when - self.seen > self.LOST:
+            self.grown = max(0.0, self.grown - dt / self.WILTS)
+        if self.grown == 0:
+            self.at = None
+        elif hand is not None:
+            self._hold(hand, dt)
+
+    def _hold(self, hand, dt):
+        lies = hand.points - hand.points[self.PALM].mean(axis=0)
+        deep = lies[:, 2] * hand.size / np.linalg.norm(hand.points[9] - hand.points[0])
+        out = self._side(hand.points)
+        if self.at is None:
+            self.at, self.size, self.out, self.deep, self.speed = hand.at, hand.size, out, deep, 0.0
+        near, turn, before = 1 - np.exp(-dt / self.FOLLOWS), 1 - np.exp(-dt / self.TURNS), self.at
+        self.at = self.at + near * (hand.at - self.at)
+        self.size += turn * (hand.size - self.size)
+        self.out = unit(self.out + turn * (out - self.out))
+        self.deep = self.deep + max(near, 0.5) * (deep - self.deep)
+        if dt:  # it bends a little when your hand moves, and in the air
+            self.speed += turn * ((self.at - before)[0] / dt / self.size - self.speed)
+        self.sway = 0.05 * np.sin(1.9 * self.when) - float(np.clip(0.16 * self.speed, -0.4, 0.4))
+        self.parts = np.column_stack([hand.flat, self.deep])
+
+    def _side(self, points):
+        """The direction that the palm or the back of your hand faces: the one towards the camera, or the upper one."""
+        across = unit(np.cross(points[5] - points[0], points[17] - points[0]))
+        seen = across @ (0, -0.9, -1.0)
+        if self.at is not None and abs(seen) < self.SURE:
+            seen = across @ self.out
+        return across if seen > 0 else -across
+
+    @property
+    def root(self):
+        """Where it grows out of your skin, and not out of the middle of your hand."""
+        return self.at + 0.10 * self.size * self.out[:2]
+
+    @property
+    def top(self):
+        """Where its blossom is."""
+        return self.root + self.TALL * self.size * self.flower.bends(self.out, self.sway)[1][:2]
+
+    def draw(self, frame, there=1.0):
+        if self.grown <= 0:
+            return frame
+        picture, root = frame.copy(), self.root
+        light = np.percentile(frame[::16, ::16].max(axis=2), 92) / 235  # it's as bright as your room
+        spots, hides = self.parts - (*root, 0.10 * self.size * self.out[2]), []
+        for finger in self.FINGERS:
+            for one, other, thick in zip(finger, finger[1:], self.THICK):  # its side that's closer to the camera
+                hides.append((spots[[one, other]] - (0, 0, 0.08 * self.size), thick * self.size))
+        hides.append((spots[self.PALM], 0.20 * self.size))
+        self.flower.draw(picture, root, self.out, self.TALL * self.size, float(smoothstep(self.grown / 0.75 + 0.12)),
+                         float(smoothstep((self.grown - 0.42) / 0.58)), self.sway, there,
+                         float(np.clip(0.50 + 0.55 * light, 0.66, 1.0)), hides)
+        return picture
+
+
+class Branches:
+    """Woven branches in layers, each growing over the ones before it. For every pixel of a layer there's its colour,
+    how much the branch covers there, and when it has grown there."""
+
+    LAYERS, ALL = 6, 240  # after this many steps it's closed
+
+    def __init__(self, folder):
+        self.layers = []
+        for i in range(self.LAYERS):
+            colour, more = (cv2.imdecode(np.fromfile(folder / f"{i}.{kind}", np.uint8), cv2.IMREAD_COLOR)
+                            for kind in ("jpg", "png"))
+            self.layers.append((colour, more[..., 0].copy(), more[..., 1].copy()))
+
+
+class Nest(Vanishing):
+    """Branches grow in from all sides, first behind you and then around you, and weave together until you're inside of
+    a nest. Only little glowing seeds give light in there, and the first ones fly out of the flower in your hand. Then
+    the branches pull back, and your chair is empty."""
+
+    CLOSES = 2.0  # seconds until it's closed
+    OPENS, GONE, FADES = 0.45, 1.25, 0.55  # seconds from then until it opens, until the branches are gone, and after
+    # that until the last light has gone out
+    SMALL = 320, 180  # pixels of the pictures for light and shadows
+    SOFT = 5  # steps in which a pixel appears
+    SHADE, BRIGHT, INSIDE, MOST = 0.55, 1.0, 0.62, 1.6  # how dark the shadows are, how bright the wood is at first,
+    # and when it's closed, and how bright at most beside a light
+    SEEDS, FIRST = 52, 14  # how many there are, and how many of them come out of the flower
+    CORE, HALO = (190, 250, 255), (42, 122, 160)  # blue, green and red of a seed, and of the light around it
+    SIZES = (1.5, 9), (2.1, 14), (2.9, 21)  # pixels, of both
+
+    def __init__(self, room, person, side, closes=CLOSES, rest=0.0, wood=None, flower=None, seed=None):
+        """`flower` is the one in your hand, if there is one."""
+        super().__init__(room, person, side, closes + self.GONE + self.FADES, seed)
+        self.closes, self.rest, self.flower = closes, rest, flower
+        size, mirrored = (self.width, self.height), self.rng.random() < 0.5
+        self.layers = [[cv2.flip(one, 1) if mirrored else one for one in
+                        (one if one.shape[1::-1] == size else cv2.resize(one, size) for one in layer)]
+                       for layer in wood.layers]
+        self.first = [int(when.min()) for _, _, when in self.layers]
+        self.canvas, self.steps = np.zeros_like(room), None
+        self.you = np.zeros(self.SMALL[::-1], np.float32)
+        x, y = np.meshgrid(*(np.linspace(-1, 1, n, dtype=np.float32) for n in self.SMALL))
+        self.middle = 1 - np.minimum(1, np.hypot(x, y))
+        self._sow()
+
+    @property
+    def finished(self):
+        return self.clock >= self.seconds + max(0.0, self.rest)
+
+    @property
+    def needs_person(self):
+        return self.clock < 0.8 * self.closes  # later there's nothing left to see of you
+
+    def _sow(self):
+        """The seeds: where and when each one appears, how it drifts, how large it is, and how it flickers."""
+        n, many, rng = self.SEEDS, self.FIRST, self.rng
+        self.at = np.stack([rng.uniform(0.04, 0.96, n) * self.width, rng.uniform(0.10, 1.0, n) * self.height], axis=1)
+        self.born = rng.uniform(0.25, 1.0, n) * self.closes
+        self.drift = np.stack([rng.normal(0, 14, n), rng.uniform(-46, -14, n)], axis=1)
+        if self.flower is not None:
+            self.at[:many] = self.flower.top + rng.normal(0, 0.10 * self.flower.size, (many, 2))
+            self.born[:many] = rng.uniform(0.02, 0.45, many)
+            self.drift[:many] = np.stack([rng.normal(0, 210, many), rng.uniform(-330, 60, many)], axis=1)
+        self.large, self.phase = rng.choice(len(self.SIZES), n, p=(0.45, 0.35, 0.20)), rng.uniform(0, 2 * np.pi, n)
+        self.ends = self.closes + self.GONE + rng.uniform(-0.45, self.FADES, n)
+        self.lamps = []
+        for core, halo in self.SIZES:
+            y, x = np.mgrid[-2.4 * halo:2.4 * halo + 1, -2.4 * halo:2.4 * halo + 1].astype(np.float32)
+            far = (x * x + y * y)[..., None]
+            lamp = np.exp(-far / (0.77 * halo ** 2)) * np.float32(self.HALO)
+            self.lamps.append(np.uint8(np.minimum(255, lamp + np.exp(-far / (2 * core ** 2)) * np.float32(self.CORE))))
+        y, x = np.mgrid[-24:25, -24:25].astype(np.float32)
+        self.shine = np.exp(-(x * x + y * y) / 180)
+
+    def _grown(self, t):
+        """How far it has grown, from 0 to 1. It gets quicker, and it pulls back faster than it came."""
+        opens = self.closes + self.OPENS
+        if t < opens:
+            u = min(1.0, t / self.closes)
+            return 1.03 * (0.62 * u + 0.38 * u ** 2.2)
+        return 1.0 - 1.03 * min(1.0, (t - opens) / (self.GONE - self.OPENS)) ** 1.4
+
+    def step(self, frame, person, dt):
+        self.clock += dt
+        t = self.clock
+        if t >= self.seconds:
+            return self.room.copy()
+        if person is not None and t < self.closes:
+            self.you = cv2.resize(person, self.SMALL, interpolation=cv2.INTER_AREA)
+        picture, grown, lit = (frame if t < self.closes else self.room).copy(), self._grown(t), self._lit(t)
+        if self.flower is not None and t < 0.5:
+            picture = self.flower.draw(picture, 1 - float(smoothstep((t - 0.08) / 0.40)))
+        if grown > 0:
+            picture = self._weave(picture, grown, lit)
+        for at, large, much in lit:
+            place, lamp = self._overlap(picture, self.lamps[large], at)
+            if place is not None:
+                place[:] = cv2.add(place, cv2.convertScaleAbs(lamp, alpha=much))
+        return picture
+
+    def _lit(self, t):
+        """Every seed that can be seen now: where, how large, and how bright."""
+        age = np.maximum(t - self.born, 0)
+        much = np.minimum(age / 0.25, 1) * np.clip((self.ends - t) / 0.4, 0, 1)
+        much *= 0.78 + 0.22 * np.sin(self.phase + 6 * t)
+        at = self.at + self.drift * (0.47 * (1 - np.exp(-1.6 * age)) + 0.25 * age)[:, None]  # it slows down
+        at[:, 0] += 9 * np.sin(self.phase + 1.7 * t)
+        return [(at[i], self.large[i], float(much[i])) for i in np.nonzero(much > 0.02)[0]]
+
+    @staticmethod
+    def _overlap(picture, patch, at):
+        """The part of the picture that this square patch covers with its middle there, and which part of it does."""
+        x, y = (int(round(n)) - len(patch) // 2 for n in at)
+        left, right = max(0, x), min(picture.shape[1], x + len(patch))
+        top, bottom = max(0, y), min(picture.shape[0], y + len(patch))
+        if left >= right or top >= bottom:
+            return None, None
+        return picture[top:bottom, left:right], patch[top - y:bottom - y, left - x:right - x]
+
+    def _weave(self, picture, grown, lit):
+        """The branches as far as they've grown, with their shadows, around you and behind you."""
+        steps = grown * Branches.ALL
+        if steps != self.steps:  # they stay the same as long as the nest is closed
+            self._grow(steps)
+        shut = float(smoothstep((grown - 0.45) / 0.5))
+        light = np.full(self.SMALL[::-1], self.BRIGHT + (self.INSIDE - self.BRIGHT) * shut, np.float32)
+        for at, large, much in lit:
+            place, shine = self._overlap(light, self.shine, at * self.SMALL / (self.width, self.height))
+            if place is not None:
+                place += (0.16 + 0.12 * large) * much * shine
+        dark = 1 - 0.985 * smoothstep((grown - 0.52 - 0.32 * self.middle) / 0.20)  # it gets dark between them
+        wood, rest = (cv2.resize(np.uint8(one), (self.width, self.height)) for one in
+                      (np.minimum(light / self.MOST, 1) * self.light, dark * self.dim))
+        wood = cv2.multiply(wood, self.cover, scale=1 / 255)
+        rest = cv2.multiply(rest, cv2.bitwise_not(self.cover), scale=1 / 255)
+        return cv2.add(cv2.multiply(self.canvas, cv2.merge([wood] * 3), scale=self.MOST / 255),
+                       cv2.multiply(picture, cv2.merge([rest] * 3), scale=1 / 255))
+
+    def _grow(self, steps):
+        """`cover` is how much of the picture the branches hide, `light` how much light gets to them, and `dim` how
+        much gets past them."""
+        self.steps, self.cover = steps, np.zeros((self.height, self.width), np.uint8)
+        self.light, self.dim = (np.full(self.SMALL[::-1], 255, np.uint8) for _ in range(2))
+        table = np.uint8(255 * np.clip((steps - np.arange(256)) / self.SOFT, 0, 1))
+        free = np.uint8(255 * (1 - np.clip(1.2 * self.you, 0, 1) * (self.clock < self.closes)))
+        for i, (colour, covers, when) in enumerate(self.layers):
+            if steps <= self.first[i]:
+                continue
+            there = cv2.multiply(cv2.LUT(when, table), covers, scale=1 / 255)
+            if i == 0:  # these ones are behind you
+                there = cv2.multiply(there, cv2.resize(free, (self.width, self.height)), scale=1 / 255)
+            small = cv2.resize(there, self.SMALL, interpolation=cv2.INTER_AREA)
+            shade = cv2.warpAffine(cv2.blur(cv2.blur(small, (9, 9)), (9, 9)), np.float32([[1, 0, 2], [0, 1, 5]]),
+                                   self.SMALL)
+            shade = cv2.multiply(shade, free, scale=1 / 255) if i == 0 else shade
+            shade = cv2.bitwise_not(cv2.convertScaleAbs(shade, alpha=self.SHADE))
+            self.dim = cv2.multiply(self.dim, shade, scale=1 / 255)
+            self.light = cv2.max(cv2.multiply(self.light, shade, scale=1 / 255), small)
+            cv2.copyTo(colour, there, self.canvas)
+            self.cover = cv2.max(self.cover, there)
