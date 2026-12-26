@@ -431,8 +431,10 @@ def pids_of(calls):
 
 
 def open_for_calls():
-    """Which programs for calls are open, also in the tray. Their helper services don't count."""
-    running = {name for name, *_ in _processes(tuple(call.lower() for call in CALLS))}
+    """Which programs for calls are open, also in the tray. Their helper services don't count, and neither does Zoom
+    when it only looks for updates. Windows starts it for that every hour."""
+    running = {name for name, pid, _ in _processes(tuple(call.lower() for call in CALLS))
+               if name != "zoom.exe" or "--action=update" not in _command_line(pid).lower()}
     return [call for call, names in CALLS.items() if running.intersection(names)]
 
 

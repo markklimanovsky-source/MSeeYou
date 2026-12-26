@@ -16,8 +16,9 @@ import cv2
 import numpy as np
 
 import sound
-from effect import (Bifrost, Card, CardThrow, Dust, Flames, Glass, Glyph, HeldCard, Illusion, OpticBlast, Phasing,
-                    Portal, Rewind, Rocks, Shockwave, Shrink, Slashes, Slices, Smash, Stretch, Throw, Web, smoothstep)
+from effect import (Bifrost, Blast, Card, CardThrow, Dust, Flames, Glass, Glyph, HeldCard, Illusion, OpticBlast,
+                    Portal, Rewind, Rocks, Shockwave, Shrink, Slashes, Slices, Smash, StoneBlast, Stretch, Throw, Web,
+                    smoothstep)
 from hands import (WIDTH, BurstDetector, CatchDetector, CrossDetector, FlipDetector, ForeheadDetector, HeartDetector,
                    PalmsDetector, PinchDetector, PullDetector, PunchDetector, RingDetector, SaluteDetector,
                    SignDetector, SlamDetector, SwipeDetector, TearDetector, TempleDetector, ThrowDetector,
@@ -135,16 +136,16 @@ class Thor:
         return Bifrost(room, person, side, self.seconds, rest=self.rest)
 
 
-class Cyclops:
-    name = "Cyclops"
-    gesture = "Hold two fingers beside your eye"
-    farewell = "To me, my X-Men!"
+class Beam:
+    """What Cyclops and Vision share: a beam that covers the camera in the end."""
+
     uses_face = True
+    FILE = None  # its sound
+    LIGHTS = 0.4  # seconds that you see where it comes from light up first, at least
 
     def __init__(self, config):
-        self.pause, self.fires, self.ends, self.rest = 0.0, 0.4, 2.6, 0.0
+        self.pause, self.fires, self.ends, self.rest = 0.0, self.LIGHTS, 2.6, 0.0
         self.seconds = self.ends
-        self.detector = TempleDetector()
 
     def reset(self):
         self.detector.reset()
@@ -153,19 +154,30 @@ class Cyclops:
         return self.detector.update(when, hands, face)
 
     def sounds(self, yours):
-        blast = sound.yours(yours, "cyclops")
-        blast = sound.load(SOUNDS / "cyclops.mp3") if blast is None else blast
+        """The beam fires when it gets loud, and covers the camera when that's over."""
+        blast = sound.yours(yours, self.FILE.split(".")[0])
+        blast = sound.load(SOUNDS / self.FILE) if blast is None else blast
         level = sound.levels(blast)
         loud = np.nonzero(level > 0.45 * level.max())[0] * sound.STEP
-        # The beams fire when it gets loud, but your eyes light up first. So it may have to wait.
-        wait = max(0.0, 0.4 - float(loud[0]))
+        wait = max(0.0, self.LIGHTS - float(loud[0]))
         self.fires = float(loud[0]) + wait
         self.seconds = self.ends = self.fires + float(np.clip(loud[-1] + sound.STEP - loud[0], 1.2, 3.0))
         over = min(wait + len(blast) / sound.RATE, self.ends + 1.6)
-        self.rest = max(0.0, over - self.ends - OpticBlast.AFTER)
+        self.rest = max(0.0, over - self.ends - Blast.AFTER)
         blast = np.concatenate([np.zeros((round(wait * sound.RATE), 2), np.float32), blast])
         blast = sound.cut(blast, over, 1.2) * min(0.8, 0.25 / level.max())
         return {1: blast, -1: blast}
+
+
+class Cyclops(Beam):
+    name = "Cyclops"
+    gesture = "Hold two fingers beside your eye"
+    farewell = "To me, my X-Men!"
+    FILE = "cyclops.mp3"
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.detector = TempleDetector()
 
     def effect(self, room, person, side, face):
         return OpticBlast(room, person, side, self.fires, self.ends, rest=self.rest, face=face)
@@ -462,41 +474,20 @@ class BlackPanther:
         return Shockwave(room, person, side, self.bursts, rest=self.rest, heart=heart)
 
 
-class Vision:
+class Vision(Beam):
     name = "Vision"
     gesture = "Hold a fingertip to your forehead"
-    farewell = "Right through the floor"
-    uses_face = True
+    farewell = "Out of Vision"
     sure = 0.1  # a finger in front of a face is hard to see
-    SINKING = 1.25  # seconds
+    FILE, LIGHTS = "vision.wav", 0.7
 
     def __init__(self, config):
-        self.pause, self.seconds, self.rest = 0.0, 2.7, 0.0
+        super().__init__(config)
         self.detector = ForeheadDetector()
-
-    def reset(self):
-        self.detector.reset()
-
-    def look(self, when, hands, heard, listening, face):
-        return self.detector.update(when, hands, face)
-
-    def sounds(self, yours):
-        """You're out of the picture when it stops being loud."""
-        hum = sound.yours(yours, "vision")
-        hum = sound.load(SOUNDS / "vision.wav") if hum is None else hum
-        level = sound.levels(hum)
-        loud = np.nonzero(level > 0.4 * level.max())[0] * sound.STEP
-        self.seconds = float(np.clip(loud[-1] + sound.STEP, 2.4, 4.0))
-        over = min(len(hum) / sound.RATE, self.seconds + 1.0)
-        self.rest = max(0.0, over - self.seconds)
-        # A clear tone like his seems much louder than a rumble that's just as strong
-        hum = sound.cut(hum, over, 0.6) * min(0.8 / np.abs(hum).max(), 0.11 / level.max())
-        return {1: hum, -1: hum}
 
     def effect(self, room, person, side, face):
         before, self.detector.face = self.detector.face, None
-        return Phasing(room, person, side, self.seconds - self.SINKING, self.seconds, rest=self.rest, face=face,
-                       before=before)
+        return StoneBlast(room, person, side, self.fires, self.ends, rest=self.rest, face=face, before=before)
 
 
 class CaptainAmerica:

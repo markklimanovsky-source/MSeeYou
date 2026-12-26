@@ -18,7 +18,7 @@ Make a character's gesture, disappear the way they would, and leave the call:
 | **Spider-Man** | Make his web sign: index and little finger up, and the two between them folded onto your palm | A web shoots at the camera and sticks to it. When it falls off, nobody's there |
 | **Hulk** | Tear your shirt open, then slam both fists down | Your eyes light up, green creeps over your skin, and the camera comes closer. You stay like that until you slam your fists down. Then cracks race across the whole camera at once, it falls to pieces, and nobody's behind them |
 | **Black Panther** | Cross your arms on your chest, with both fists up | Purple light rushes into your arms, faster and faster. Then a shock wave bursts out, carries you off, and leaves an empty room |
-| **Vision** | Hold a fingertip to the middle of your forehead | An Infinity Stone lights up there and shines from behind your finger. From it you turn see-through, and then you sink through the floor |
+| **Vision** | Hold a fingertip to the middle of your forehead | An Infinity Stone lights up there and shines from behind your finger. Its yellow beam bursts out, swings up into the camera and covers it. When it's gone, so are you |
 | **Captain America** | Salute, with a flat hand at your eyebrow | A shield flies in from the side and past behind you. Then it comes back, slows down as it spins past the camera and flies on. Nobody's there behind it |
 | **Doctor Strange** | Hold up two fingers, as if you wear his sling ring, and draw a circle with two fingers of your other hand | A ring of orange sparks opens where you drew it and grows until it's behind you. You leave through it, to one of ten real places or into your own picture, and it closes |
 | **Doctor Strange**, his other spell | Hold up an open hand, then twist it, as if you turn a doorknob | A green glyph spins with your hand and grows over the whole picture. The Time Stone turns back time to before you came in, slower and slower, like a clock that's about to stop. You film that once with **Record yourself coming in** |
@@ -341,7 +341,7 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
   Strange's ring, `rewind.mp3` for turning back time, `deadpool.mp3` for Deadpool, `wolverine.mp3` for
   Wolverine or `gambit.mp3` for Gambit. WAV and M4A work too. The first 6 seconds are used. Then quit MSeeYou and open
   it again.
-- Thor's and Cyclops' beams start when their sound gets loud, and end when it stops being loud.
+- Thor's, Cyclops' and Vision's beams start when their sound gets loud, and end when it stops being loud.
 - Ant-Man starts to shrink when his sound gets loud, and is gone about half a second later.
 - The Human Torch burns for as long as his sound is loud, between 1.7 and 3 seconds.
 - Mr. Fantastic lets go when his sound is loudest, at most 1.5 seconds after he starts to stretch.
@@ -352,8 +352,6 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
   pieces when the second one is loudest, between 0.3 and 1 second after the slam.
 - Black Panther's shock wave bursts out when his sound is loudest, between 0.8 and 2.5 seconds after you've
   crossed your arms.
-- Vision is gone when his sound stops being loud, between 2.4 and 4 seconds after the touch. The stone shines
-  during the first 0.6 seconds.
 - Captain America's shield hits the camera when his sound is loudest, between 0.8 and 2.5 seconds after the salute. It
   passes behind you after a third of that time, and it's gone a second after it hit the camera.
 - Doctor Strange's ring has closed when his sound is loudest, between 1.8 and 5 seconds after you've drawn it.

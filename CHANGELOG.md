@@ -17,6 +17,8 @@ project had a repository.
 - New character: **Gambit**. Hold up two fingers close together, and a playing card appears at your fingertips. The
   others can see it too: it turns with your hand and glows pink, more and more. Then throw it at the camera. It spins
   through the air like a real card, hits the camera and explodes, and when the light fades, nobody's there.
+- **Vision** leaves in a new way. The stone on your forehead lights up as before, but now a yellow beam bursts out of it,
+  swings up into the camera and covers it. When it's gone, so are you.
 
 ## 0.7.2
 

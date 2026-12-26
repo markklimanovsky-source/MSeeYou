@@ -24,6 +24,13 @@ def grow(mask, pixels):
     return cv2.resize(small, mask.shape[::-1], interpolation=cv2.INTER_LINEAR)
 
 
+def mix(under, over, share):
+    """`over` covers this share of `under`, from 0 to 255."""
+    share = cv2.cvtColor(share, cv2.COLOR_GRAY2BGR)
+    return cv2.add(cv2.multiply(over, share, scale=1 / 255),
+                   cv2.multiply(under, cv2.bitwise_not(share), scale=1 / 255))
+
+
 class Room:
     """The empty background: saved while nobody's in view, or else pieced together meanwhile."""
 
@@ -630,40 +637,30 @@ class Bifrost(Vanishing):
                          rng.uniform(0.4, 1.0, n))
 
 
-class OpticBlast(Vanishing):
-    """Your eyes light up and a red beam bursts out of them, down past the edge of the picture. Then
-    it swings up right into the camera, which sees nothing else any more, and you're gone."""
+class Blast(Vanishing):
+    """A beam of light bursts out of you, down past the edge of the picture. Then it swings up right into the camera,
+    which sees nothing else any more, and you're gone. `_from`, `_heading` and `_kindle` say where it starts."""
 
     needs_person, needs_face = False, True  # you're there until the light covers everything
     SWING = 0.65  # seconds it takes from the edge to the camera
     BLIND = 0.15  # seconds that its middle shines right into the camera
     AFTER = 0.55  # seconds in which the last light fades
-    WHITE, PINK, RED = (np.float32(c) for c in ([250, 240, 255], [215, 120, 255], [38, 26, 250]))
+    THICK, STRIP, PALER = 1.45, 0.11, 0.22  # its radius in eye distances, and how far the white and the pale light
+    # around that reach, as shares of the radius
+    STARTS, OPENS = 1.0, 0.0  # how much of the radius it starts with, and after which share of the way it has all
+    FAR = 1.2  # how far from the camera it goes by at first, as seen at your distance, in widths of the picture
+    FLARE = 4.4  # how long the thin line of light is where it starts, in eye distances
+    DARKENS = 1.3, 1.3, 0.5  # how much of the blue, green and red around it gets lost
+    WHITE = PALE = COLOUR = EMBER = HOTTER = None  # from its middle to its edge, and its sparks
 
-    def __init__(self, room, person, side, fires=0.4, ends=2.6, seed=None, rest=0.0, face=None):
+    def __init__(self, room, person, side, fires=0.4, ends=2.6, seed=None, rest=0.0):
         """The beam fires at `fires` seconds. At `ends` it has filled the picture, and you're gone."""
         super().__init__(room, person, side, ends + self.AFTER, seed)
         self.fires, self.ends, self.rest = fires, ends, rest
-        _, x0, x1, y0, _ = self._extent(person)
-        if x1 <= x0:
-            x0, x1, y0 = 0.3 * self.width, 0.7 * self.width, 0.2 * self.height
-        apart, middle = 0.11 * (x1 - x0), (x0 + x1) / 2  # a guess, for when your face isn't found
-        eyes = y0 + 1.9 * apart
-        self.face = np.float32([(middle - apart / 2, eyes), (middle + apart / 2, eyes),
-                                (middle, eyes + 0.6 * apart)])
-        self.found = False
-        self.aim(face)
         self.y, self.x = (np.mgrid[0:self.height // 4, 0:self.width // 4] * 4 + 2).astype(np.float32)
         cloud = np.tile(self.rng.random((1, 512), dtype=np.float32), 3)  # so that its ends fit
         self.cloud = cv2.GaussianBlur(cloud, (0, 0), 3)[0, 512:1024]
         self.cloud = (self.cloud - self.cloud.mean()) / self.cloud.std()
-
-    def aim(self, face):
-        """Follow your eyes. `face` has the pixels of both eyes and the nose first, or is None."""
-        if face is not None:
-            face = np.float32(face[:3])
-            self.face = self.face + 0.6 * (face - self.face) if self.found else face
-            self.found = True
 
     @property
     def finished(self):
@@ -677,20 +674,20 @@ class OpticBlast(Vanishing):
         if t < self.ends:
             glow = float(smoothstep(t / self.fires))
             firing = float(smoothstep((t - self.fires) / 0.12))
-            dark = 0.25 * glow + 0.20 * firing  # everything else gets darker, and red
-            picture = cv2.multiply(picture, (1 - 1.3 * dark, 1 - 1.3 * dark, 1 - 0.5 * dark, 0))
-            self._eyes(picture, glow)
+            dark = 0.25 * glow + 0.20 * firing  # everything else gets darker, and has a bit of its colour
+            picture = cv2.multiply(picture, (*(1 - share * dark for share in self.DARKENS), 0))
+            self._kindle(picture, glow, firing)
             if firing > 0:
                 self._beam(picture, firing)
                 self._throw(dt)
         self._move_sparks(dt, jitter=200, gravity=160)
         if len(self.sparks):
             self._glow(picture, np.zeros((self.height // 4, self.width // 4, 3), np.float32))
-        after = t - self.ends  # the white of the beam cools down to red
+        after = t - self.ends  # the white of the beam cools down
         flash = 0.0 if after < 0 else 1 - float(smoothstep(after / self.AFTER))
         if flash > 0.01:
             cool = float(np.clip(1 - after / (0.6 * self.AFTER), 0, 1)) ** 1.5
-            light = np.full_like(picture, (self.RED + cool * (self.WHITE - self.RED)).astype(np.uint8))
+            light = np.full_like(picture, (self.COLOUR + cool * (self.WHITE - self.COLOUR)).astype(np.uint8))
             picture = cv2.addWeighted(picture, 1 - flash, light, flash, 0)
         shake = (7 * float(np.exp(-max(0.0, t - self.fires) / 0.5)) + 8 * self._swung()) \
             * (self.fires < t < self.ends)
@@ -700,12 +697,138 @@ class OpticBlast(Vanishing):
                                      (self.width, self.height), borderMode=cv2.BORDER_REPLICATE)
         return picture
 
-    def _size(self):
-        return max(24.0, float(np.linalg.norm(self.face[1] - self.face[0])))
+    def _from(self):
+        """How large an eye distance is, and the pixels where the beam starts."""
+        raise NotImplementedError
 
-    def _eyes(self, picture, glow):
+    def _heading(self):
+        """The direction of the beam in the picture: down, and a bit to where your nose points."""
+        way = np.float32([1.2 * np.clip(self._turned(), -0.5, 0.5), 1])
+        return way / np.linalg.norm(way)
+
+    def _turned(self):
+        """How far your nose is to the right of the middle between your eyes, in eye distances."""
+        raise NotImplementedError
+
+    def _kindle(self, picture, glow, firing):
+        """The light where the beam starts, which comes first. Both go from 0 to 1."""
+        raise NotImplementedError
+
+    def _swung(self):
+        """How far the beam has turned: 0 is down, 1 is with its middle right at the camera."""
+        start = self.ends - self.BLIND - self.SWING
+        return float(np.clip((self.clock - start) / self.SWING, 0, 1)) ** 1.2
+
+    @staticmethod
+    def _disc(ahead, side, past):
+        """A beam in perspective is a row of discs that look larger the closer they are. `past` is how
+        far from the camera it goes by, as seen at your distance. For each pixel, this finds the disc
+        that covers it best (1 is at your eye, 0 at the camera) and how far from its middle it is."""
+        ahead = ahead + past
+        disc = np.clip(ahead * past / (ahead * ahead + side * side + 1e-3), 0, 1)
+        return disc, cv2.sqrt((ahead * disc - past) ** 2 + (side * disc) ** 2)
+
+    def _beam(self, picture, firing):
+        """A white strip from each place where it starts, in one coloured glow. Once a beam goes by the camera at less
+        than its own radius, the camera is inside it. At the end that's true for the strips as well, so
+        they fill the picture, and it isn't over before that."""
+        (size, starts), swung, heading = self._from(), self._swung(), self._heading()
+        middle = starts.mean(axis=0)
+        radius = float(max(41.0, size) * self.THICK * (0.6 + 0.4 * firing) * (1 + 0.03 * np.sin(self.clock * 31)))
+        far = self.FAR * self.width  # it looks twice as large when it's twice as close, at a steady pace
+        past = float(far * (0.02 * radius / far) ** swung)
+        part = np.s_[:]
+        if past > 4 * radius:  # until it opens up, there's nothing far above your head
+            above = int(np.clip((middle[1] - 4 * size) / 4, 0, self.height // 4 - 1))
+            part, picture = np.s_[above:], picture[above * 4:]
+        x, y = self.x[part] - float(middle[0]), self.y[part] - float(middle[1])
+        hx, hy = float(heading[0]), float(heading[1])
+        ahead, side = x * hx + y * hy, y * hx - x * hy
+        disc, across = self._disc(ahead, side, past)
+        if self.STARTS < 1:
+            radius = radius * (self.STARTS + (1 - self.STARTS) * smoothstep((1 - disc) / self.OPENS))
+        across, side = across / radius, side * disc
+        strip = None
+        for start in starts - middle:
+            forward, aside = float(start @ heading), float(start[1] * hx - start[0] * hy)
+            _, away = self._disc(ahead - forward, side / np.maximum(disc, 1e-3) - aside, past)
+            strip = away if strip is None else np.minimum(strip, away)
+        strip = strip / radius
+        # Fine threads in the colour, which race along the beam
+        thread = self.cloud[(side / radius * 90).astype(np.int32) & 511]
+        rush = self.cloud[(ahead * 0.12 - self.clock * 700 + 40 * thread).astype(np.int32) & 511]
+        shown = np.clip((firing * 1.3 * self.width - ahead) / 90, 0, 1)
+        tint = shown * cv2.exp(-(across * across) ** 2)
+        # You show through it near your face, until it turns towards the camera
+        thick = 0.40 + 0.52 * smoothstep(ahead / (1.8 * size))
+        solid = tint * (thick + (1 - thick) * swung)
+        core = (strip / (self.STRIP + 0.009 * rush * (1 - swung))) ** 2
+        white, pale = shown * cv2.exp(-core * core), shown * cv2.exp(-(strip / self.PALER) ** 2)
+        for start in starts - middle:
+            white = np.maximum(white, 1.2 * firing * cv2.exp(
+                -((x - float(start[0])) ** 2 + (y - float(start[1])) ** 2) / (0.28 * size) ** 2))
+        line = cv2.exp(-(y / (0.035 * size + 2)) ** 2) * np.clip(1 - np.abs(x) / (self.FLARE * size), 0, 1)
+        white = np.clip(white + 0.45 * firing * line * (1 - swung), 0, 1)
+        light = np.clip(1 + (0.05 * thread + 0.04 * rush) * (1 - white), 0.6, 1.3)
+        colour = (self.COLOUR * light[..., None] * (1 - pale[..., None]) + self.PALE * pale[..., None])
+        colour += white[..., None] * (self.WHITE - colour)
+        solid = np.maximum(solid, np.clip(np.maximum(white, 0.9 * pale), 0, 1))
+        glow = shown * cv2.exp(-1.3 * across) * (1 - solid) * 0.8
+        layer = colour * solid[..., None] + glow[..., None] * self.COLOUR
+        size = picture.shape[1::-1]
+        layer = cv2.resize(np.clip(layer, 0, 255).astype(np.uint8), size, interpolation=cv2.INTER_LINEAR)
+        dim = cv2.merge([cv2.resize(((1 - solid) * 255).astype(np.uint8), size)] * 3)
+        picture[:] = cv2.add(cv2.multiply(picture, dim, scale=1 / 255), layer)
+
+    def _throw(self, dt):
+        """Embers that fly along with the beam. The last ones are still falling when you're gone."""
+        n = self.rng.poisson((240 + 900 * (self.clock > self.ends - 0.3)) * dt)
+        if n:
+            rng, (size, starts), heading = self.rng, self._from(), self._heading()
+            at = starts.mean(axis=0) + heading * rng.uniform(0.3 * size, 0.8 * self.height, (n, 1))
+            at += rng.normal(0, 1.1 * size + 0.25 * self.height * self._swung(), (n, 2))
+            at = at[((at > 5) & (at < (self.width - 6, self.height - 6))).all(axis=1)]
+            n = len(at)
+            speed = heading * rng.uniform(30, 500, (n, 1)) + rng.normal(0, 90, (n, 2))
+            hot = rng.random((n, 1)) ** 2
+            self._add_sparks(at[:, 0], at[:, 1], speed[:, 0], speed[:, 1], rng.uniform(0.3, 0.9, n),
+                             self.EMBER + hot * self.HOTTER, rng.uniform(0.4, 1.0, n))
+
+
+class OpticBlast(Blast):
+    """Your eyes light up first, and a red beam bursts out of them."""
+
+    WHITE, PALE, COLOUR = (np.float32(c) for c in ([250, 240, 255], [215, 120, 255], [38, 26, 250]))
+    EMBER, HOTTER = np.float32([30, 60, 255]), np.float32([90, 150, 0])
+
+    def __init__(self, room, person, side, fires=0.4, ends=2.6, seed=None, rest=0.0, face=None):
+        super().__init__(room, person, side, fires, ends, seed, rest)
+        _, x0, x1, y0, _ = self._extent(person)
+        if x1 <= x0:
+            x0, x1, y0 = 0.3 * self.width, 0.7 * self.width, 0.2 * self.height
+        apart, middle = 0.11 * (x1 - x0), (x0 + x1) / 2  # a guess, for when your face isn't found
+        eyes = y0 + 1.9 * apart
+        self.face = np.float32([(middle - apart / 2, eyes), (middle + apart / 2, eyes),
+                                (middle, eyes + 0.6 * apart)])
+        self.found = False
+        self.aim(face)
+
+    def aim(self, face):
+        """Follow your eyes. `face` has the pixels of both eyes and the nose first, or is None."""
+        if face is not None:
+            face = np.float32(face[:3])
+            self.face = self.face + 0.6 * (face - self.face) if self.found else face
+            self.found = True
+
+    def _from(self):
+        return max(24.0, float(np.linalg.norm(self.face[1] - self.face[0]))), self.face[:2]
+
+    def _turned(self):
+        return (self.face[2][0] - self.face[:2, 0].mean()) / self._from()[0]
+
+    def _kindle(self, picture, glow, firing):
         """The light in your eyes, which joins up into one line, like his visor."""
-        size, middle = self._size(), self.face[:2].mean(axis=0)
+        size, middle = self._from()[0], self.face[:2].mean(axis=0)
         reach = int(2.2 * size)
         x0, y0 = np.maximum(0, middle.astype(int) - reach)
         x1, y1 = min(self.width, int(middle[0]) + reach), min(self.height, int(middle[1]) + reach)
@@ -721,96 +844,11 @@ class OpticBlast(Vanishing):
             light = light + 1.3 * glow * cv2.exp(-(away / (0.10 + 0.10 * glow)) ** 2)
             halo = halo + 0.55 * glow * cv2.exp(-away / 0.42)
         halo = halo * np.clip(1.6 - np.hypot(x - bx, y - by) / (1.35 * size), 0, 1)
-        layer = np.clip(light + halo, 0, 1)[..., None] * self.RED \
-            + np.clip(light - 0.45, 0, 1)[..., None] * (self.WHITE - self.RED)
+        layer = np.clip(light + halo, 0, 1)[..., None] * self.COLOUR \
+            + np.clip(light - 0.45, 0, 1)[..., None] * (self.WHITE - self.COLOUR)
         part = picture[y0:y1, x0:x1]
         layer = cv2.resize(np.clip(layer, 0, 255).astype(np.uint8), (x1 - x0, y1 - y0))
         cv2.add(part, layer, part)
-
-    def _swung(self):
-        """How far the beam has turned: 0 is down, 1 is with its middle right at the camera."""
-        start = self.ends - self.BLIND - self.SWING
-        return float(np.clip((self.clock - start) / self.SWING, 0, 1)) ** 1.2
-
-    def _heading(self):
-        """The direction of the beam in the picture: down, and a bit to where your nose points."""
-        turned = (self.face[2][0] - self.face[:2, 0].mean()) / self._size()
-        way = np.float32([1.2 * np.clip(turned, -0.5, 0.5), 1])
-        return way / np.linalg.norm(way)
-
-    @staticmethod
-    def _disc(ahead, side, past):
-        """A beam in perspective is a row of discs that look larger the closer they are. `past` is how
-        far from the camera it goes by, as seen at your distance. For each pixel, this finds the disc
-        that covers it best (1 is at your eye, 0 at the camera) and how far from its middle it is."""
-        ahead = ahead + past
-        disc = np.clip(ahead * past / (ahead * ahead + side * side + 1e-3), 0, 1)
-        return disc, cv2.sqrt((ahead * disc - past) ** 2 + (side * disc) ** 2)
-
-    def _beam(self, picture, firing):
-        """A white strip from each eye, in one red glow. Once a beam goes by the camera at less than
-        its own radius, the camera is inside it. At the end that's true for the strips as well, so
-        they fill the picture, and it isn't over before that."""
-        size, swung, heading = self._size(), self._swung(), self._heading()
-        middle = self.face[:2].mean(axis=0)
-        radius = float(max(60.0, 1.45 * size) * (0.6 + 0.4 * firing) * (1 + 0.03 * np.sin(self.clock * 31)))
-        far = 1.2 * self.width  # it looks twice as large when it's twice as close, at a steady pace
-        past = float(far * (0.02 * radius / far) ** swung)
-        part = np.s_[:]
-        if past > 4 * radius:  # until it opens up, there's nothing far above your head
-            above = int(np.clip((middle[1] - 4 * size) / 4, 0, self.height // 4 - 1))
-            part, picture = np.s_[above:], picture[above * 4:]
-        x, y = self.x[part] - float(middle[0]), self.y[part] - float(middle[1])
-        hx, hy = float(heading[0]), float(heading[1])
-        ahead, side = x * hx + y * hy, y * hx - x * hy
-        disc, across = self._disc(ahead, side, past)
-        across, side = across / radius, side * disc
-        strip = None
-        for eye in self.face[:2] - middle:
-            forward, aside = float(eye @ heading), float(eye[1] * hx - eye[0] * hy)
-            _, away = self._disc(ahead - forward, side / np.maximum(disc, 1e-3) - aside, past)
-            strip = away if strip is None else np.minimum(strip, away)
-        strip = strip / radius
-        # Fine threads in the red, which race along the beam
-        thread = self.cloud[(side / radius * 90).astype(np.int32) & 511]
-        rush = self.cloud[(ahead * 0.12 - self.clock * 700 + 40 * thread).astype(np.int32) & 511]
-        shown = np.clip((firing * 1.3 * self.width - ahead) / 90, 0, 1)
-        red = shown * cv2.exp(-(across * across) ** 2)
-        # You show through it near your eyes, until it turns towards the camera
-        thick = 0.40 + 0.52 * smoothstep(ahead / (1.8 * size))
-        solid = red * (thick + (1 - thick) * swung)
-        core = (strip / (0.11 + 0.009 * rush * (1 - swung))) ** 2
-        white, pink = shown * cv2.exp(-core * core), shown * cv2.exp(-(strip / 0.22) ** 2)
-        for eye in self.face[:2] - middle:
-            white = np.maximum(white, 1.2 * firing * cv2.exp(
-                -((x - float(eye[0])) ** 2 + (y - float(eye[1])) ** 2) / (0.28 * size) ** 2))
-        line = cv2.exp(-(y / (0.035 * size + 2)) ** 2) * np.clip(1 - np.abs(x) / (4.4 * size), 0, 1)
-        white = np.clip(white + 0.45 * firing * line * (1 - swung), 0, 1)
-        light = np.clip(1 + (0.05 * thread + 0.04 * rush) * (1 - white), 0.6, 1.3)
-        colour = (self.RED * light[..., None] * (1 - pink[..., None]) + self.PINK * pink[..., None])
-        colour += white[..., None] * (self.WHITE - colour)
-        solid = np.maximum(solid, np.clip(np.maximum(white, 0.9 * pink), 0, 1))
-        glow = shown * cv2.exp(-1.3 * across) * (1 - solid) * 0.8
-        layer = colour * solid[..., None] + glow[..., None] * self.RED
-        size = picture.shape[1::-1]
-        layer = cv2.resize(np.clip(layer, 0, 255).astype(np.uint8), size, interpolation=cv2.INTER_LINEAR)
-        dim = cv2.merge([cv2.resize(((1 - solid) * 255).astype(np.uint8), size)] * 3)
-        picture[:] = cv2.add(cv2.multiply(picture, dim, scale=1 / 255), layer)
-
-    def _throw(self, dt):
-        """Embers that fly along with the beam. The last ones are still falling when you're gone."""
-        n = self.rng.poisson((240 + 900 * (self.clock > self.ends - 0.3)) * dt)
-        if n:
-            rng, size, heading = self.rng, self._size(), self._heading()
-            at = self.face[:2].mean(axis=0) + heading * rng.uniform(0.3 * size, 0.8 * self.height, (n, 1))
-            at += rng.normal(0, 1.1 * size + 0.25 * self.height * self._swung(), (n, 2))
-            at = at[((at > 5) & (at < (self.width - 6, self.height - 6))).all(axis=1)]
-            n = len(at)
-            speed = heading * rng.uniform(30, 500, (n, 1)) + rng.normal(0, 90, (n, 2))
-            hot = rng.random((n, 1)) ** 2
-            self._add_sparks(at[:, 0], at[:, 1], speed[:, 0], speed[:, 1], rng.uniform(0.3, 0.9, n),
-                             np.float32([30, 60, 255]) + hot * np.float32([90, 150, 0]),
-                             rng.uniform(0.4, 1.0, n))
 
 
 class Shrink(Vanishing):
@@ -1202,41 +1240,11 @@ class Flames(Vanishing):
                              rng.uniform(0.4, 1.0, n))
 
 
-class SeeThrough(Vanishing):
-    """What the ways to show the empty room through you share."""
-
-    WIDE, HIGH = 480, 270  # where you are, and how far this has got, is worked out in a smaller picture
-
-    def _spread(self, starts, rough=0.12):
-        """When it reaches each part of you, from 0 to 255: the nearer to one of these pixels, the sooner."""
-        solid, *_ = self._extent(self.person)
-        self.rows, self.columns = np.mgrid[:self.HIGH, :self.WIDE].astype(np.float32)
-        away = np.min([cv2.magnitude(self.columns - float(x), self.rows - float(y)) for x, y in starts], axis=0)
-        noise = cv2.resize(self.rng.random((5, 8), np.float32), (self.WIDE, self.HIGH), interpolation=cv2.INTER_CUBIC)
-        self.order = cv2.convertScaleAbs(self._evenly(away / self.HIGH + rough * noise, solid), alpha=255)
-
-    def _behind(self, frame, through, settle):
-        """The empty room where you're see-through already, and still the webcam elsewhere."""
-        if settle >= 1:
-            return self.room.copy()
-        around = cv2.dilate(cv2.convertScaleAbs(self.person, alpha=400), np.ones((9, 9), np.uint8))
-        gone = cv2.add(cv2.multiply(through, around, scale=1 / 255),
-                       cv2.convertScaleAbs(around, alpha=-settle, beta=255 * settle))  # what's around you
-        gone = cv2.resize(cv2.blur(gone, (5, 5)), (self.width, self.height))
-        return self._mix(frame, self.room, gone)
-
-    @staticmethod
-    def _mix(under, over, share):
-        """`over` covers this share of `under`, from 0 to 255."""
-        share = cv2.cvtColor(share, cv2.COLOR_GRAY2BGR)
-        return cv2.add(cv2.multiply(over, share, scale=1 / 255),
-                       cv2.multiply(under, cv2.bitwise_not(share), scale=1 / 255))
-
-
-class Glass(SeeThrough):
+class Glass(Vanishing):
     """From your hands on, you turn to glass: the empty room bends and shimmers through you. Then even that
     calms down, and only a faint blue outline is left of you, until it fades too."""
 
+    WIDE, HIGH = 480, 270  # where you are, and how far this has got, is worked out in a smaller picture
     SPREAD = 0.45  # seconds until all of you is glass
     LINGER = 0.60  # seconds that the outline stays after the glass
     BLUE, LIGHT = (255, 190, 100), (255, 240, 214)  # visible in front of dark things and white walls
@@ -1271,6 +1279,24 @@ class Glass(SeeThrough):
         picture = self._behind(frame, glass, float(smoothstep((front - 0.2) / 0.9)))
         self._cast(picture, glass, front)
         return picture
+
+    def _spread(self, starts, rough=0.12):
+        """When it reaches each part of you, from 0 to 255: the nearer to one of these pixels, the sooner."""
+        solid, *_ = self._extent(self.person)
+        self.rows, self.columns = np.mgrid[:self.HIGH, :self.WIDE].astype(np.float32)
+        away = np.min([cv2.magnitude(self.columns - float(x), self.rows - float(y)) for x, y in starts], axis=0)
+        noise = cv2.resize(self.rng.random((5, 8), np.float32), (self.WIDE, self.HIGH), interpolation=cv2.INTER_CUBIC)
+        self.order = cv2.convertScaleAbs(self._evenly(away / self.HIGH + rough * noise, solid), alpha=255)
+
+    def _behind(self, frame, through, settle):
+        """The empty room where you're see-through already, and still the webcam elsewhere."""
+        if settle >= 1:
+            return self.room.copy()
+        around = cv2.dilate(cv2.convertScaleAbs(self.person, alpha=400), np.ones((9, 9), np.uint8))
+        gone = cv2.add(cv2.multiply(through, around, scale=1 / 255),
+                       cv2.convertScaleAbs(around, alpha=-settle, beta=255 * settle))  # what's around you
+        gone = cv2.resize(cv2.blur(gone, (5, 5)), (self.width, self.height))
+        return mix(frame, self.room, gone)
 
     def _notice(self, frame, person):
         """A new picture from the webcam: where you are, and the shape that the glass gets from it."""
@@ -1316,7 +1342,7 @@ class Glass(SeeThrough):
             seen = cv2.remap(self.room, cv2.resize(across * (self.columns[small] + 0.5) - 0.5 - right * bend, size),
                              cv2.resize(down * (self.rows[small] + 0.5) - 0.5 - below * bend, size),
                              cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101)
-            seen = self._mix(picture[box], seen, cover)
+            seen = mix(picture[box], seen, cover)
             lean = 2.6 * clear * mine * (0.55 * right + 0.83 * below)  # the light comes from the top left
             light = np.clip(0.85 * lean - 0.06, 0, 0.85)
             keep *= 1 - np.clip(-0.45 * lean, 0, 0.45)
@@ -1332,20 +1358,16 @@ class Glass(SeeThrough):
                                cv2.resize(added, size))
 
 
-class Phasing(SeeThrough):
-    """You touch your forehead, and a yellow stone lights up there and shines, behind your finger. From there on you
-    turn see-through. Then nothing holds you anymore, and you sink straight down out of the picture. You can still
-    move meanwhile."""
+class StoneBlast(Blast):
+    """You touch your forehead, and a yellow stone lights up there and shines, behind your finger. Then its yellow
+    beam bursts out."""
 
-    FADES = 0.60  # seconds until you start to fade
-    SPREAD = 0.55  # seconds after that until all of you is see-through
-    SOFT = 0.35  # how much of you is changing at a time
-    SOLID, LAST = 0.50, 0.32  # how solid you are then, and when you're almost out of the picture
-    BAND, OUTLINE = 0.42, 0.22  # how bright you are where you're changing, and your outline afterwards
-    LIGHT, WARM = (255, 246, 236), (175, 232, 255)
+    WHITE, PALE, COLOUR = (np.float32(c) for c in ([238, 253, 255], [120, 232, 255], [12, 190, 255]))
+    EMBER, HOTTER = np.float32([20, 150, 255]), np.float32([110, 90, 0])
+    DARKENS = 1.5, 0.9, 0.7
+    THICK, STRIP, PALER, STARTS, OPENS, FAR, FLARE = 0.95, 0.15, 0.32, 0.36, 0.30, 0.8, 3.2
     # The colours of the stone's light, blue, green and red: where it's faint, brighter and brightest
     GOLD = (0, 90, 190, 255), ((25, 70, 165, 225), (145, 200, 242, 252), (255, 255, 255, 255))
-    DIMS = 0.20  # how much darker everything else gets while it shines
     STONE = 0.27  # from its middle to its tip, in eye distances
     HIGH_UP = 0.72  # how far above your eyes it is, in times the distance from there to your mouth
     NOSE = 0.35  # how much further to the side it is when you turn your head, compared to the tip of your nose
@@ -1355,82 +1377,50 @@ class Phasing(SeeThrough):
     KEEP, SAME = 0.6, 8.0  # seconds that a lost hand stays if the picture there still looks the same, and how much so
     SURE = 3  # times in a row that a new hand has to be seen, because the camera can take a face for one
 
-    def __init__(self, room, person, side, sinks=1.45, ends=2.7, seed=None, rest=0.0, face=None, before=None):
-        """You start to sink at `sinks` seconds, and are out of the picture at `ends`. `before` is your face
-        without a hand in front of it, a moment ago."""
-        super().__init__(room, person, side, ends, seed)
-        self.sinks, self.rest = sinks, rest
-        self.person = cv2.resize(person, (self.WIDE, self.HIGH), interpolation=cv2.INTER_AREA)
-        self.order = self.latest = self.seen = self.grey = None
-        self.top = self.height  # of you, in the picture
+    def __init__(self, room, person, side, fires=0.75, ends=2.5, seed=None, rest=0.0, face=None, before=None):
+        """`before` is your face without a hand in front of it, a moment ago."""
+        super().__init__(room, person, side, fires, ends, seed, rest)
+        self.seen = self.grey = None
         self.steps, self.lost = 0, False
         self.hand, self.often = None, self.SURE  # what your hand covers, and how often in a row it was seen
         self.looked, self.waited = True, False  # whether it was looked for in this picture, and not in the last one
         self.went = np.zeros(2, np.float32)  # how far your head has moved since then
         self.stone, self.size, self.lean = self._first(person, face, before)
+        self.nose = 0.0 if face is None and before is None else self._nose(face if before is None else before)
         self.shift = None if face is None else self._off(face)  # because of the hand in front of your face
         self.facets = self._facets()
         self.halo, self.rays = self._lights()
         self.tones = [np.interp(np.arange(256), self.GOLD[0], levels).astype(np.uint8) for levels in self.GOLD[1]]
 
     @property
-    def needs_person(self):
-        return self.clock > self.FADES - 0.2
-
-    @property
     def needs_face(self):
-        return self.stone is not None and (self.lost or self.steps % 3 == 0)  # it takes time, so not always
+        return self.lost or self.steps % 3 == 0  # it takes time, so not always
 
     @property
     def needs_hands(self):
-        return self.stone is not None and self.waited  # in every second picture of the webcam
-
-    @property
-    def finished(self):
-        return self.clock >= self.seconds + max(0.1, self.rest)
+        return self.waited and self.clock < self.fires  # in every second picture of the webcam
 
     def step(self, frame, person, dt):
-        """The next picture. `person` can be None when it isn't needed."""
-        self.clock += dt
+        """The next picture. `person` isn't used."""
         self.steps += 1
-        if self.clock >= self.seconds:
-            return self.room.copy()
-        if self.stone is not None and frame is not self.seen:
+        if self.clock + dt < self.ends and frame is not self.seen:
             self.lost = not self._follow(frame)
             self._cover(frame)
         self.seen = frame
-        if person is not None and person is not self.latest:
-            self._notice(person)
-        front = (1 + self.SOFT) * (self.clock - self.FADES) / self.SPREAD
-        sunk = max(0.0, (self.clock - self.sinks) / (self.seconds - self.sinks))
-        down = round(sunk ** 1.8 * (self.height - self.top))
-        picture = frame if front <= 0 or self.latest is None else self._fade(frame, front, sunk, down)
-        if self.stone is None:
-            return picture.copy() if picture is frame else picture
-        t = self.clock
-        flare = float(smoothstep((t - 0.05) / 0.27) * (1 - 0.70 * smoothstep((t - 0.45) / 0.45)))
-        picture = cv2.convertScaleAbs(picture, alpha=1 - self.DIMS * max(0.0, flare - 0.3) / 0.7)
-        solid = 1 - (1 - self.SOLID - (self.LAST - self.SOLID) * sunk) * float(smoothstep(front / self.SOFT))
-        self._shine(picture, down, flare, 1 - float(smoothstep((sunk - 0.75) / 0.25)), solid)
-        return picture
+        return super().step(frame, person, dt)
 
-    def _fade(self, frame, front, sunk, down):
-        """You, as far as you've turned see-through and sunk."""
-        if self.order is None:
-            _, x0, x1, y0, y1 = self._extent(self.person)
-            self._spread([((x0 + x1) / 2, y0 + 0.1 * (y1 - y0)) if self.stone is None
-                          else self.stone * self.WIDE / self.width], rough=0.05)
-        through = cv2.LUT(self.order, (255 * smoothstep((front - self.LEVELS) / self.SOFT)).astype(np.uint8))
-        picture = self._behind(frame, through, float(smoothstep((front - 0.3) / 0.9)))
-        light = cv2.multiply(self.edge, through, scale=self.OUTLINE / 255)
-        band = None
-        if front < 1.6:  # it goes over you
-            band = self.BAND * np.exp(-((self.LEVELS - front + self.SOFT / 2) / 0.09) ** 2)
-            band = cv2.multiply(self.shape, cv2.LUT(self.order, (255 * band).astype(np.uint8)), scale=1 / 255)
-        self._draw(picture, frame, through, light, band, sunk, down)
-        return picture
+    def _from(self):
+        return self.size, self.stone[None]
 
-    # -- the stone
+    def _turned(self):
+        return self.nose
+
+    @staticmethod
+    def _nose(face):
+        """How far the nose is to the right of the middle between the eyes, in eye distances."""
+        return float((face[2][0] - face[:2, 0].mean()) / max(12.0, np.linalg.norm(face[1] - face[0])))
+
+    # -- where the stone is
 
     def _place(self, face):
         """The pixel in the middle of your forehead, how large an eye distance is, and how far your head leans."""
@@ -1445,9 +1435,9 @@ class Phasing(SeeThrough):
         """Where the stone appears. A hand in front of your face shifts where the camera sees it, so it's better
         to know where your forehead was before that, and how far your face has moved."""
         if face is None and before is None:
-            solid, x0, x1, y0, _ = self._extent(person)
-            if solid.all():
-                return None, 0.0, 0.0  # nobody's there
+            _, x0, x1, y0, _ = self._extent(person)
+            if x1 <= x0:
+                x0, x1, y0 = 0.3 * self.width, 0.7 * self.width, 0.2 * self.height
             apart = 0.11 * (x1 - x0)
             return np.float32([(x0 + x1) / 2, y0 + 1.1 * apart]), max(12.0, float(apart)), 0.0
         stone, size, lean = self._place(face if before is None else before)
@@ -1467,8 +1457,9 @@ class Phasing(SeeThrough):
     def aim(self, face):
         """Your face, as the camera sees it now, or None. It isn't exact, so it only counts for a little, unless
         the stone couldn't follow you or is far off."""
-        if face is None or self.stone is None:
+        if face is None:
             return
+        self.nose += 0.5 * (self._nose(face) - self.nose)
         off = self._off(face)
         if self.hand is None and self.steps:
             self.shift = None
@@ -1545,13 +1536,15 @@ class Phasing(SeeThrough):
                      for grey, (x, y) in ((self.then, self.corner / 2), (self.grey, (self.corner + self.went) / 2)))
         return cv2.mean(cv2.absdiff(then, now), there)[0] < self.SAME
 
-    def _covered(self, corner, wide, small=None, down=0):
+    def _covered(self, corner, wide, small=None):
         """What your hand covers of the square with this corner, as a picture that is `small` pixels wide."""
         small = small or wide
         scale = wide / small
-        x, y = corner - (0, down) - self.corner - self.went + (scale - 1) / 2
+        x, y = corner - self.corner - self.went + (scale - 1) / 2
         return cv2.warpAffine(self.hand, np.float32([[scale, 0, x], [0, scale, y]]), (small, small),
                               flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
+
+    # -- how it looks
 
     def _facets(self):
         """The surfaces of the stone, each as how steep it is and its corners."""
@@ -1584,27 +1577,29 @@ class Phasing(SeeThrough):
             rays.append(light * edge)
         return cv2.convertScaleAbs(halo, alpha=255), [cv2.convertScaleAbs(light, alpha=255) for light in rays]
 
-    def _shine(self, picture, down, flare, left, solid):
-        """The stone, and its light. `left` goes to 0 at the end. `solid` is how much your finger hides of it."""
-        t, at = self.clock, self.stone + (0, down)
+    def _kindle(self, picture, glow, firing):
+        """The stone and its light. It shines when you touch it, and most of all when the beam leaves it. Then your
+        finger can't hold much of it back any more."""
+        t, at = self.clock, self.stone
         there = float(smoothstep(t / 0.18))
-        flare *= 1 + 0.07 * np.sin(11 * t)
+        flare = (0.62 * float(smoothstep((t - 0.05) / 0.27)) + 0.38 * glow ** 4) * (1 + 0.07 * np.sin(11 * t))
+        hides = 1 - 0.8 * firing
         around = self.halo
         for light, share, turns in zip(self.rays, (0.75, 0.45), (10, -26)):
             turned = cv2.getRotationMatrix2D((127.5, 127.5), turns * t, 1)
             around = cv2.addWeighted(around, 1, cv2.warpAffine(light, turned, (256, 256)), share * flare, 0)
-        around = cv2.convertScaleAbs(around, alpha=left * there * (0.5 + 0.55 * flare))
+        around = cv2.convertScaleAbs(around, alpha=there * (0.5 + 0.55 * flare))
         wide = round(self.size * (1.3 + 2.1 * flare)) * 2
         if self.hand is not None:
-            hand = cv2.blur(self._covered(at - wide / 2, wide, 256, down), (3, 3))
-            hand = cv2.convertScaleAbs(hand, alpha=-self.BLOCKS * solid, beta=255)
+            hand = cv2.blur(self._covered(at - wide / 2, wide, 256), (3, 3))
+            hand = cv2.convertScaleAbs(hand, alpha=-self.BLOCKS * hides, beta=255)
             around = cv2.multiply(around, hand, scale=1 / 255)
         colours = cv2.merge([cv2.LUT(around, table) for table in self.tones])
         self._lay(picture, *(cv2.resize(part, (wide, wide)) for part in (colours, around)), *(at - wide / 2))
-        colours, covers, *corner = self._cut(at, (0.6 + 0.4 * there) * self.STONE * self.size, flare, left * there)
+        colours, covers, *corner = self._cut(at, (0.6 + 0.4 * there) * self.STONE * self.size, flare, there)
         if self.hand is not None:
-            hand = self._covered(np.float32(corner), len(covers), down=down)
-            covers = cv2.multiply(covers, cv2.convertScaleAbs(hand, alpha=-solid, beta=255), scale=1 / 255)
+            hand = self._covered(np.float32(corner), len(covers))
+            covers = cv2.multiply(covers, cv2.convertScaleAbs(hand, alpha=-hides, beta=255), scale=1 / 255)
         self._lay(picture, colours, covers, *corner)
 
     def _cut(self, at, large, lit, there):
@@ -1630,7 +1625,7 @@ class Phasing(SeeThrough):
             0.42 * large * fine * np.float32(self.CUT) @ turned + middle).astype(np.int32), 255)
         soft = 2 * round(0.16 * large * fine) + 1  # the light comes from inside
         inside = cv2.blur(cv2.blur(inside, (soft, soft)), (soft, soft))
-        colours = self._mix(colours, np.full_like(colours, (215, 252, 255)),
+        colours = mix(colours, np.full_like(colours, (215, 252, 255)),
                             cv2.convertScaleAbs(inside, alpha=0.05 + 0.90 * min(1, lit)))
         colours, covers = (cv2.resize(part, (wide, wide), interpolation=cv2.INTER_AREA) for part in (colours, covers))
         return colours, cv2.convertScaleAbs(covers, alpha=there), *corner
@@ -1642,44 +1637,7 @@ class Phasing(SeeThrough):
         inside = np.s_[max(0, -y):min(high, self.height - y), max(0, -x):min(wide, self.width - x)]
         if inside[0].stop > inside[0].start and inside[1].stop > inside[1].start:
             part = picture[y + inside[0].start:y + inside[0].stop, x + inside[1].start:x + inside[1].stop]
-            part[:] = self._mix(part, colours[inside], covers[inside])
-
-    # -- you
-
-    def _notice(self, person):
-        """A new picture from the webcam: where you are now."""
-        self.latest = person
-        fresh = cv2.resize(person, (self.WIDE, self.HIGH), interpolation=cv2.INTER_AREA)
-        self.person = cv2.addWeighted(self.person, 0.4, fresh, 0.6, 0)  # your outline flickers a bit
-        # Only what's near a part that's surely you, or bits of your chair would come along
-        sure = cv2.erode(cv2.compare(self.person, 0.85, cv2.CMP_GT), np.ones((3, 3), np.uint8))
-        sure = cv2.dilate(sure, np.ones((9, 9), np.uint8))
-        sure = cv2.blur(sure, (3, 3))
-        body, self.shape = (cv2.convertScaleAbs(cv2.max(part, 0.4), alpha=638, beta=-255)  # from 0.4 to 0.8
-                            for part in (person, self.person))
-        self.body = cv2.min(body, cv2.resize(sure, (self.width, self.height)))
-        self.shape = cv2.min(self.shape, sure)
-        edge = cv2.subtract(self.shape, cv2.erode(self.shape, np.ones((5, 5), np.uint8)))
-        self.edge = cv2.GaussianBlur(edge, (5, 5), 0)
-        x, y, w, h = cv2.boundingRect(sure)
-        self.box = [round(n * self.width / self.WIDE) for n in (x, y, x + w, y + h)]
-        self.top = min(self.top, self.box[1])
-
-    def _draw(self, picture, frame, through, light, band, sunk, down):
-        """You, as solid as you still are, with your outline and with the light that goes over you."""
-        x0, y0, x1, y1 = self.box
-        y1 = min(y1, self.height - down)
-        if x1 - x0 < 8 or y1 - y0 < 8:
-            return
-        box, there = np.s_[y0:y1, x0:x1], np.s_[y0 + down:y1 + down, x0:x1]
-        solid = self.SOLID + (self.LAST - self.SOLID) * sunk
-        share = cv2.resize(cv2.convertScaleAbs(through, alpha=solid - 1, beta=255), (self.width, self.height))[box]
-        you = self._mix(picture[there], frame[box], cv2.multiply(self.body[box], share, scale=1 / 255))
-        for part, colour in ((light, self.LIGHT), (band, self.WARM)):
-            if part is not None:
-                part = cv2.resize(part, (self.width, self.height))[box]
-                you = cv2.add(you, cv2.merge([cv2.convertScaleAbs(part, alpha=c / 255) for c in colour]))
-        picture[there] = you
+            part[:] = mix(part, colours[inside], covers[inside])
 
 
 class Covering(Vanishing):
