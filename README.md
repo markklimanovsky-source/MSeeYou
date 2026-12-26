@@ -323,7 +323,8 @@ press **Quit**, open the other `MSeeYou.exe` and turn **Start with Discord** bac
 **Groot**
 
 - Hold up a fist for a moment. Then open it slowly, all fingers together, until your hand is wide open. One to three
-  seconds are right. Show the camera your palm or the back of your hand, or hold your palm up.
+  seconds are right. Show the camera your palm or the back of your hand. If you'd rather hold your palm up, tilt it
+  towards the camera a bit.
 - The flower shows you that it works: it grows as far as your hand is open, and wilts if you close it again. When it's
   in full bloom, hold still for a moment, and the branches come.
 - If you open your hand quickly, keep it open: then the flower only comes a moment later.

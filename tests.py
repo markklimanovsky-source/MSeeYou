@@ -1922,6 +1922,7 @@ class Blooms(unittest.TestCase):
                 "Right": fist(curl=0.95 - 0.95 * ease(t, 1, 1.0) + 0.95 * ease(t, 2.05, 0.4))},
             "waving with your fingers": lambda t: {"Right": fist(curl=0.5 - 0.45 * np.cos(t * 2 * np.pi / 0.6))},
             "counting on your fingers": lambda t: one_by_one(t, 0.45),
+            "counting quickly": lambda t: one_by_one(t, 0.3),
             "counting slowly": lambda t: one_by_one(t, 0.7),
             "pointing, and then opening your hand": lambda t: self.fingers(0, *[0.95 - 0.95 * ease(t, 1, 1)] * 3),
             "both hands, like for a headset": lambda t: {

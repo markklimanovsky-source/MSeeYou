@@ -2084,7 +2084,7 @@ class OpeningHand:
     BLOOMS, WILTS = 0.9, 0.35  # seconds that the flower takes at least, and until it's gone again
     STAYS, CALM, STEADY = 0.35, 0.40, 0.16  # seconds that it stays open at the end, how far it may move meanwhile,
     # and how much its fingers may
-    ONE, COUNTS = (0.25, 0.55), 0.58  # you're counting if one finger is a fist's and another isn't for some seconds
+    ONE, COUNTS = (0.25, 0.55), 0.42  # you're counting if one finger is a fist's and another isn't for some seconds
     SHUT, AGAIN = 0.18, 0.25  # it's a fist again if it's less open than this for some seconds
     FAST = 4.0  # palm lengths a second. A hand that goes further has something else to do
 
